@@ -2633,13 +2633,38 @@ Strip trailing digits and separators from named variants (`slow-0` → `large`),
 - Collect per-leg median duration of a matrix base across sampled runs; flag an atomic-unit ratio of at least 1.6×, or a plain imbalance if `max_leg_median / min_leg_median > 3` (**lower to 2x** when the slow leg is the workflow's long pole).
 - **Classify the case**: without a named family, the matrix is *sharded* (case 1) only when the varying axis token is an explicit `shard`/`partition` marker. A prefix-varying / named-package / named-config axis is *heterogeneous* (case 2). Bare-number axes (node versions, etc.) are treated as heterogeneous (they are not interchangeable shards).
 - **Static early warning**: inspect repository sharding scripts for a sorted test list assigned by position (`names[index::count]`, or a sorted JavaScript list filtered by `index % count`). Inserting one test reshuffles most existing assignments even before sampled legs cross the imbalance threshold. A stable name hash, or a list whose sort key/comparator demonstrably reads measured timings or weights, stays quiet: dealing a timing-sorted list is already timing-based. A custom key or comparator alone is not proof: name-derived ordering such as `key=str.lower`, `key=len`, or `a.length - b.length` still warns. The key reads timings when it names a timings, durations, or weights map or field, including as part of a compound name (`weights_map[name]`, `test_durations.get(name, 0)`, `testTimings[a]`, `b.durationMs`), or calls a helper defined in the same script that does. A key or comparator imported from another module, or a module attribute, cannot be read, so the scan cannot classify it and withholds the warning.
+- A matrix using Vitest or Jest `--shard=i/n` also gets an early warning when
+  it uses the default file assignment or a readable custom shard sorter without
+  a measured sort key. The scanner reads Vitest
+  `test.sequence.sequencer` or Jest `testSequencer`. The same measured-key rule
+  applies. A computed config, an unfollowable sequencer, a Jest preset other
+  than ts-jest, or a shard packer that reads recorded times elsewhere stays
+  unclassified.
 
 **Fix — case 1 (sharded suite), achievable by redistribution**:
 
 - Hash-based partitioning (nextest): increase shard count to dilute hot shards.
 - Explicit test lists: rebalance based on measured per-test runtimes.
 - Timing-based sharding (pytest-split, nextest timing data): enable it.
-- Runner distributes by whole file (Jest `--shard`, Playwright `--shard` without `fullyParallel: true`, file-granular splitters): the imbalance is one oversized file, so find it from measured per-file runtime and split it before adding shards; more shards cannot spread one file. Playwright with `fullyParallel: true` shards individual tests, so this does not apply there.
+- For [Vitest](https://vitest.dev/config/sequence) and
+  [Jest](https://jestjs.io/docs/configuration#testsequencer-string), upload
+  per-file durations from every CI shard using Vitest's
+  `--reporter=json --outputFile=shard-$N.json` or Jest's `--json`.
+  Add a custom `shard()` sequencer that sorts files longest-first, breaks ties
+  by path and assigns each file to the currently lightest shard. Estimate new
+  files by size until CI measures them. Refresh a committed timing file on a
+  schedule from full default-branch runs and average each new measurement with
+  the previous value. PRs only read the file. For every supported shard count,
+  check that the union is the full file list with no duplicates. If one file
+  exceeds the per-shard target, use the atomic-unit split above. The public
+  examples cited in
+  [starslingdev/skills#509](https://github.com/starslingdev/skills/issues/509)
+  show the packing and an hourly timing refresh from main. Their author
+  reported ten duration-balanced shards at about 150 s each on a lockfile
+  bump, with no sample size or statistic stated.
+- When a whole-file splitter is dominated by one oversized file, find it
+  from measured per-file runtime and split it before adding shards. Playwright
+  with `fullyParallel: true` can shard individual tests.
 - Sizing: the slow shard can drop toward the mean leg duration → `Δwc ≈ slow − mean(legs)`.
 - For a hand-written positional splitter, place every unlisted test by a stable hash of its test name. Keep a checked-in list of measured slow tests and pack those heaviest first onto the currently lightest shard. Take weights from the per-test timings printed by CI shards, not local runs, and exclude per-shard constants such as a one-time build paid by the first caller. Every test must land on exactly one shard: listed tests only through the packing, unlisted tests only through the hash, and a listed name that no longer exists is dropped; add a check that the union of all shards equals the full test listing with no duplicates. The same existing jobs still execute the same tests, so the runner-minute effect is roughly neutral for passing runs; any saving from fewer shard timeouts and reruns is unsized, and the wall-clock saving remains unsized until CI timings measure the imbalance. Public examples show that a net +2 tests moved 1,949 existing assignments under the stride rule and zero under the hash rule in [openclaw/crabbox#2826](https://github.com/openclaw/crabbox/pull/2826), with weights then taken from CI timings in [openclaw/crabbox#2832](https://github.com/openclaw/crabbox/pull/2832).
 
