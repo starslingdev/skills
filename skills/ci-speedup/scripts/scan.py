@@ -31,6 +31,7 @@ import functools
 import json
 import logging
 import os
+import posixpath
 import re
 import shlex
 import subprocess
@@ -7650,8 +7651,132 @@ def _static_cache_family(
     return "declared-cache"
 
 
+_BUN_CACHE_ENV = "BUN_INSTALL_CACHE_DIR"
+_BUN_CACHE_DEFAULT = "~/.bun/install/cache"
+_BUN_INSTALL_RE = re.compile(r"^\s*(bun[ \t]+(?:install|i|ci))(?=\s|$)")
+_BUN_PERSIST_ACTION_RE = re.compile(r"sticky-?disk", re.I)
+
+
+def _bun_literal_dir(value: object, cwd: str = ".") -> str | None:
+    if not isinstance(value, str) or not value or re.search(r"[\n\r\$`%*?\[\]{}]", value):
+        return None
+    path = value.strip().replace("\\", "/")
+    if not path or (path.startswith("~") and not path.startswith("~/")):
+        return None
+    if path.startswith(("/", "~/")) or re.match(r"^[A-Za-z]:/", path):
+        return posixpath.normpath(path)
+    return posixpath.normpath(posixpath.join(cwd, path))
+
+
+def _bun_config_cache_dir(root: Path, cwd: str) -> str | None:
+    """The literal `[install.cache] dir`, "" when none is set, None when unreadable."""
+    # Read the config next to the install, falling back to the checkout config.
+    for directory in dict.fromkeys((root / cwd, root)):
+        path = directory / "bunfig.toml"
+        try:
+            path.lstat()
+            text = _read_config_text(path)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return None
+        if text is None:
+            return None
+        try:
+            import tomllib
+        except ImportError:  # Older supported Python cannot safely parse this config.
+            return None
+        try:
+            install = tomllib.loads(text).get("install", {})
+        except tomllib.TOMLDecodeError:
+            return None
+        if not isinstance(install, dict):
+            return None
+        cache = install.get("cache", {})
+        if not isinstance(cache, dict) or cache.get("disable") is True:
+            return None
+        if "dir" not in cache:
+            return ""
+        return _bun_literal_dir(cache.get("dir"), cwd)
+    return ""
+
+
+def _bun_home_path_covers(saved: str, source: str) -> bool:
+    """Whether an absolute saved path may spell the runner home part of `~/...`."""
+    if not source.startswith("~/") or not (
+            saved.startswith("/") or re.match(r"^[a-z]:/", saved, re.I)):
+        return False
+    parts = source[2:].split("/")
+    return any(saved.casefold().endswith("/" + "/".join(parts[:count]).casefold())
+               for count in range(1, len(parts) + 1))
+
+
+def _bun_missing_cache(doc: dict, job: dict, root: Path,
+                       cache_paths: list[str]) -> tuple[str, str] | None:
+    if _is_self_hosted(job):
+        return None
+    saved = [_bun_literal_dir(path) for path in cache_paths]
+    for step in _steps(job):
+        uses = _uses(step)
+        if uses.startswith("./"):
+            return None  # A local action may persist the cache itself.
+        values = step.get("with") if isinstance(step.get("with"), dict) else {}
+        if _BUN_PERSIST_ACTION_RE.search(uses) and values.get("path") is not None:
+            saved.extend(_bun_literal_dir(line.strip())
+                         for line in str(values.get("path")).splitlines() if line.strip())
+    if None in saved:
+        return None
+    for step in _steps(job):
+        run = _run(step)
+        # A preceding shell write can override the YAML or the checkout config.
+        if ("GITHUB_ENV" in run or "BUN_INSTALL" in run or "XDG_CACHE_HOME" in run
+                or "bunfig.toml" in run
+                or re.search(r"(?:^|[;&\n])\s*(?:cd|pushd|Set-Location)\s", run)):
+            return None
+        for line in run.splitlines():
+            install = _BUN_INSTALL_RE.match(line)
+            if not install:
+                continue
+            if re.search(r"(?:^|\s)(?:--config|--cwd|--no-cache|--help|-h|-g|--global)"
+                         r"(?:[=\s]|$)", line) or re.search(r"[\$`\\]", line):
+                continue
+            cwd = _script_working_directory(job, step, doc)
+            cwd = _bun_literal_dir(cwd)
+            if (cwd is None or cwd.startswith(("/", "~")) or ":" in cwd
+                    or ".." in cwd.split("/") or not _inside_scan_root(root / cwd)):
+                continue
+            env: dict[str, object] = {}
+            for scope in (doc.get("env"), job.get("env"), step.get("env")):
+                if isinstance(scope, dict):
+                    env.update({str(name): value for name, value in scope.items()})
+            # Bun's order: BUN_INSTALL_CACHE_DIR, bunfig.toml, then
+            # <BUN_INSTALL>/install/cache, <XDG_CACHE_HOME>/.bun/install/cache, ~.
+            configured = _bun_config_cache_dir(root, cwd)
+            if _BUN_CACHE_ENV in env:
+                source = _bun_literal_dir(env[_BUN_CACHE_ENV], cwd)
+            elif configured != "":
+                source = configured
+            elif "BUN_INSTALL" in env:
+                base = _bun_literal_dir(env["BUN_INSTALL"], cwd)
+                source = None if base is None else posixpath.join(base, "install/cache")
+            elif "XDG_CACHE_HOME" in env:
+                base = _bun_literal_dir(env["XDG_CACHE_HOME"], cwd)
+                source = None if base is None else posixpath.join(base, ".bun/install/cache")
+            else:
+                source = _BUN_CACHE_DEFAULT
+            if source is None:
+                continue
+            # A restored node_modules already holds the installed packages.
+            modules = posixpath.normpath(posixpath.join(cwd, "node_modules"))
+            if any(_cache_path_covers(path, source) or _cache_path_covers(path, modules)
+                   or _bun_home_path_covers(path, source) for path in saved):
+                continue
+            return install.group(1), source
+    return None
+
+
 def _detect_opt61(
-    doc: dict, raw: str, *, saved_keys: list[str] | None = None,
+    doc: dict, raw: str, *, saved_keys: list[str] | None = None, root: Path | None = None,
 ) -> list[Hit]:
     """Find cache declarations whose own workflow shape prevents useful reuse."""
     hits: list[Hit] = []
@@ -7689,6 +7814,18 @@ def _detect_opt61(
             cache_paths_by_step[id(cache_step)] = step_cache_paths
         blob = "\n".join((_job_run_blob(job), _job_env_blob(job, doc)))
         reasons: list[tuple[str, str, str]] = []
+        bun = _bun_missing_cache(doc, job, root, cache_paths) if root is not None else None
+        if bun is not None:
+            command, path = bun
+            hits.append(Hit(
+                line=_line_of_in_job(raw, job_name, command),
+                affected_jobs=[job_name],
+                evidence=(f"job `{job_name}` runs `{command}` without a cache action "
+                          f"covering Bun's install cache at `{path}`"),
+                match_text=command,
+                facts={"static_cache_lint": True, "cache_family": "bun",
+                       "bun_install_cache_missing": True},
+            ))
 
         for step in cache_steps:
             values = step.get("with") if isinstance(step.get("with"), dict) else {}
@@ -13190,7 +13327,7 @@ def scan(root: Path, catalog_path: Path, default_branch: str | None = None) -> d
             # not-yet-implemented (already counted in unmatched_patterns above).
             fn = _DETECTORS.get(entry.pattern)
             if entry.pattern == "OPT61":
-                hits = list(_detect_opt61(doc, raw, saved_keys=repo_cache_saved_keys))
+                hits = list(_detect_opt61(doc, raw, saved_keys=repo_cache_saved_keys, root=root))
             elif entry.pattern == "OPT32":
                 hits = list(_detect_opt32(
                     doc, raw, root=root, default_branch=default_branch))

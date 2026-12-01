@@ -6003,6 +6003,14 @@ title_template: "Missing Dependency Caching"
    - Go: `go build`, `go test` → check for `actions/setup-go` with `cache: true` or `actions/cache` targeting `GOMODCACHE`
    - Java: `mvn`, `gradle` → check for `actions/cache` targeting `~/.m2` or `~/.gradle`
    - JS: `npm ci`, `pnpm install`, `yarn install` → check for `actions/setup-node` with `cache:` or `actions/cache`
+   - Bun: `bun install`, `bun i`, `bun ci` → check whether a cache action covers
+     Bun's install cache: the literal directory set by `BUN_INSTALL_CACHE_DIR` or
+     `[install.cache] dir` in `bunfig.toml`, else `$BUN_INSTALL/install/cache`,
+     else `$XDG_CACHE_HOME/.bun/install/cache`, else `~/.bun/install/cache`.
+     A cached `node_modules` for the install directory also counts as persisted.
+     Hold the finding when the directory cannot be resolved or a local action
+     may persist it. `actions/setup-node` caching does not cover this directory,
+     and `oven-sh/setup-bun` caches only the Bun executable.
    - C++: `cmake`, `make`, `ninja` → check for `actions/cache` targeting build dir, or `ccache`/`sccache`
 2. Flag if the ecosystem's build/install commands are present but no corresponding cache action exists.
 3. Count total jobs affected — in sharded/matrix workflows, the waste multiplies.
@@ -6031,6 +6039,24 @@ cache budget. In multi-job workflows, use one key family per compilation mode so
 incompatible artifacts cannot overwrite or restore each other. Give only one job
 permission to save each mode's cache, such as with a `save-if` condition; the
 other jobs restore it without racing to publish separate entries.
+
+For Bun, persist the install cache with `actions/cache`, key it by OS and
+`hashFiles('bun.lock')`, and use a stable Bun/OS restore prefix. Restore from
+pull requests and save from the default branch so later PRs can find the entry
+(see OPT96). Compare cold and warm installs on the same runner class and
+measure actual hit rate from sampled runs before crediting runner-minute
+savings. A sample without a warm install is unsized.
+
+If the repository already uses `[install] linker = "isolated"`, benchmark
+`globalStore = true` as a follow-up only. It puts shared package installations
+under the same cache directory. With that directory persisted, time installs
+after deleting `node_modules`, with and without the setting, on the same
+commit and runner class. The single comparison linked in #512 does not identify
+the repo, machine, or cache state.
+[Bun global cache](https://bun.com/docs/pm/global-cache) ·
+[bunfig.toml](https://bun.com/docs/runtime/bunfig) ·
+[Isolated installs](https://bun.com/docs/pm/isolated-installs) ·
+[Bun in CI](https://bun.com/docs/guides/runtime/cicd)
 
 ---
 
