@@ -42,7 +42,7 @@ def test_opt61_detects_bun_without_a_persisted_install_cache(tmp_path, command):
           cache: npm
       - uses: actions/cache@v4
         with:
-          path: node_modules
+          path: .next/cache
           key: deps
       - run: {command}
 """)
@@ -54,15 +54,17 @@ def test_opt61_detects_bun_without_a_persisted_install_cache(tmp_path, command):
 @pytest.mark.parametrize(("config", "env", "saved_path", "expected"), [
     ("", "", "~/.bun/install/cache", False),
     ("", "", "~/.bun/install", False),
-    ("", "", "node_modules", True),
+    ("", "", ".next/cache", True),
     ('[install.cache]\ndir = ".ci/bun-cache"\n', "", ".ci/bun-cache", False),
     ('[install.cache]\ndir = ".ci/bun-cache"\n', "", "~/.bun/install/cache", True),
-    ('[install.cache]\ndir = "$DYNAMIC_DIR"\n', "", "node_modules", False),
-    ('[install.cache]\ndir = [\n', "", "node_modules", False),
+    ('[install.cache]\ndir = "$DYNAMIC_DIR"\n', "", ".next/cache", False),
+    ('[install.cache]\ndir = [\n', "", ".next/cache", False),
+    ('[install.cache]\ndisable = false\n', "", ".next/cache", True),
     ("", "          BUN_INSTALL_CACHE_DIR: .ci/bun-cache\n",
      "${{ env.BUN_INSTALL_CACHE_DIR }}", False),
     ("", "          BUN_INSTALL_CACHE_DIR: .ci/bun-cache\n", "~/.bun/install/cache", True),
-    ("", "          BUN_INSTALL_CACHE_DIR: ${{ matrix.cache }}\n", "node_modules", False),
+    ("", "          BUN_INSTALL_CACHE_DIR: ${{ matrix.cache }}\n", ".next/cache", False),
+    ("", "          BUN_INSTALL: /opt/bun\n", "~/.bun/install/cache", True),
     ("", "", "${{ steps.cache-dir.outputs.path }}", False),
 ])
 def test_opt61_bun_checks_the_install_cache_path(tmp_path, config, env, saved_path, expected):
@@ -78,6 +80,110 @@ def test_opt61_bun_checks_the_install_cache_path(tmp_path, config, env, saved_pa
     rows = _scan(tmp_path, steps)
     bun = [row for row in rows if row["pattern"] == "OPT61" and row.get("cache_family") == "bun"]
     assert bool(bun) is expected
+
+
+def _bun_rows(rows: list[dict]) -> list[dict]:
+    return [row for row in rows if row["pattern"] == "OPT61" and row.get("cache_family") == "bun"]
+
+
+@pytest.mark.parametrize("steps", [
+    # An absolute spelling of the runner's home directory.
+    """      - uses: actions/cache@v4
+        with:
+          path: /root/.bun/install/cache
+          key: bun
+      - run: bun install
+""",
+    # Bun resolves BUN_INSTALL/install/cache before the home directory.
+    """      - uses: actions/cache@v4
+        with:
+          path: /opt/bun/install/cache
+          key: bun
+      - run: bun install
+        env:
+          BUN_INSTALL: /opt/bun
+""",
+    # Bun resolves XDG_CACHE_HOME/.bun/install/cache before the home directory.
+    """      - uses: actions/cache@v4
+        with:
+          path: /tmp/xdg/.bun/install/cache
+          key: bun
+      - run: bun install
+        env:
+          XDG_CACHE_HOME: /tmp/xdg
+""",
+    # A computed BUN_INSTALL cannot be classified.
+    """      - run: bun install
+        env:
+          BUN_INSTALL: ${{ runner.temp }}/bun
+""",
+    # A local action may persist the cache.
+    """      - uses: ./.github/actions/setup-bun-cache
+      - run: bun install
+""",
+    # A restored node_modules already persists the installed packages.
+    """      - uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: modules-${{ hashFiles('bun.lock') }}
+      - run: bun install --frozen-lockfile
+""",
+    # Restore and save split across the two cache sub-actions.
+    """      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ hashFiles('bun.lock') }}
+      - run: bun install
+      - uses: actions/cache/save@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ hashFiles('bun.lock') }}
+""",
+    # A sticky disk mounted at the cache directory persists it.
+    """      - uses: useblacksmith/stickydisk@v1
+        with:
+          key: bun
+          path: ~/.bun/install/cache
+      - run: bun install
+""",
+    # Shell-variable and glob spellings cannot be compared statically.
+    """      - uses: actions/cache@v4
+        with:
+          path: $HOME/.bun/install/cache
+          key: bun
+      - run: bun install
+""",
+    """      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/**
+          key: bun
+      - run: bun install
+""",
+    # A shell export of BUN_INSTALL changes the directory at run time.
+    """      - run: |
+          export BUN_INSTALL=/opt/bun
+          bun install
+""",
+    # A global tool install is not the project's dependency install.
+    """      - run: bun install -g typescript
+""",
+    """      - run: bun i --global typescript
+""",
+])
+def test_opt61_bun_withholds_persisted_or_unclassifiable_caches(tmp_path, steps):
+    assert _bun_rows(_scan(tmp_path, steps)) == []
+
+
+def test_opt61_bun_fires_with_setup_bun_and_no_install_cache(tmp_path):
+    # setup-bun's built-in cache stores only the Bun executable.
+    rows = _scan(tmp_path, """      - uses: oven-sh/setup-bun@v2
+      - uses: actions/cache@v4
+        with:
+          path: .next/cache
+          key: next
+      - run: bun install --frozen-lockfile
+""")
+    assert len(_bun_rows(rows)) == 1
 
 
 @pytest.mark.parametrize("command", ["bun run install", 'echo "bun install"', "bun install --help"])

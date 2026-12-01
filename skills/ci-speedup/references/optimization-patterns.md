@@ -6004,10 +6004,13 @@ title_template: "Missing Dependency Caching"
    - Java: `mvn`, `gradle` → check for `actions/cache` targeting `~/.m2` or `~/.gradle`
    - JS: `npm ci`, `pnpm install`, `yarn install` → check for `actions/setup-node` with `cache:` or `actions/cache`
    - Bun: `bun install`, `bun i`, `bun ci` → check whether a cache action covers
-     `~/.bun/install/cache` or the literal directory set by
-     `BUN_INSTALL_CACHE_DIR` or `[install.cache] dir` in `bunfig.toml`.
-     Hold the finding when the directory cannot be resolved. Neither
-     `actions/setup-node` caching nor a `node_modules` cache covers this directory.
+     Bun's install cache: the literal directory set by `BUN_INSTALL_CACHE_DIR` or
+     `[install.cache] dir` in `bunfig.toml`, else `$BUN_INSTALL/install/cache`,
+     else `$XDG_CACHE_HOME/.bun/install/cache`, else `~/.bun/install/cache`.
+     A cached `node_modules` for the install directory also counts as persisted.
+     Hold the finding when the directory cannot be resolved or a local action
+     may persist it. `actions/setup-node` caching does not cover this directory,
+     and `oven-sh/setup-bun` caches only the Bun executable.
    - C++: `cmake`, `make`, `ninja` → check for `actions/cache` targeting build dir, or `ccache`/`sccache`
 2. Flag if the ecosystem's build/install commands are present but no corresponding cache action exists.
 3. Count total jobs affected — in sharded/matrix workflows, the waste multiplies.
