@@ -17,8 +17,10 @@ license: MIT
 
 # ci-speedup — CI Optimization Audit for GitHub Actions
 
-Audits GitHub Actions workflows against the [generated catalog](references/optimization-patterns.md),
-covering **hygiene/data-driven** and **structural / critical-path** patterns.
+Audits GitHub Actions workflows against the
+[generated catalog](references/optimization-patterns.md),
+covering **hygiene/data-driven** and **structural / critical-path**
+patterns.
 It produces a **root-cause-analysis** report with measured impact on two
 axes — developer wall-clock wait and runner-minutes (cloud bill). The
 report opens with a **Long poles** section — the checks that gate the

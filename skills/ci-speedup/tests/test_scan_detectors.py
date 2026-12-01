@@ -8171,37 +8171,11 @@ def test_catalog_pattern_count_matches_doc_claims():
                 f"{count} — reconcile the doc with references/patterns/")
 
 
-def test_catalog_pattern_count_breakdown_sums_to_the_total():
-    """The headline count is followed, in both shipped docs, by a hygiene +
-    structural breakdown. Bumping only the total leaves the very sentence a
-    reader uses to check the number contradicting itself — which is exactly what
-    the total-only guard above cannot see."""
-    import sys as _sys
-    _sys.path.insert(0, str(_SKILL_DIR / "scripts"))
-    import scan  # noqa: E402
-
-    catalog = scan.load_catalog(_CATALOG_PATH)
-    count = len(catalog)
-    real_structural = sum(1 for e in catalog if e.finding_class == "structural")
-    breakdown = re.compile(
-        r"(\d+)[- ]pattern\s*\n?catalog\s*[—-]\s*(\d+)\s+\*\*hygiene/data-driven\*\*"
-        r".*?plus\s+(\d+)\s+\*\*structural",
-        re.S)
+def test_skill_and_architecture_point_to_the_generated_catalog():
     for rel in ("SKILL.md", "ARCHITECTURE.md"):
         text = (_SKILL_DIR / rel).read_text(encoding="utf-8")
-        m = breakdown.search(text)
-        assert m, f"{rel} no longer states a hygiene + structural breakdown to check"
-        total, hygiene, structural = (int(g) for g in m.groups())
-        assert total == count, f"{rel} headline count {total} != real count {count}"
-        assert hygiene + structural == total, (
-            f"{rel} breaks down its {total}-pattern catalog as {hygiene} hygiene + "
-            f"{structural} structural = {hygiene + structural} — the breakdown must "
-            f"sum to the total")
-        # A split that sums to the total can still be wrong (76 + 10 for a
-        # catalog with 11 structural entries); pin it to the real class count.
-        assert structural == real_structural, (
-            f"{rel} claims {structural} structural patterns but the catalog has "
-            f"{real_structural} `class: structural` entries")
+        assert "[generated catalog](references/optimization-patterns.md)" in text
+        assert not re.search(r"\b\d+[- ]pattern\s+catalog", text), rel
 
 
 # =============================================================================
