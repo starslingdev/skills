@@ -12145,6 +12145,61 @@ def _opt97_job(doc: dict[str, Any], name: str) -> tuple[str, dict[str, Any]] | N
     return candidates[0] if len(candidates) == 1 else None
 
 
+# Workflow file -> head SHAs whose copy of that file is byte-identical to the
+# YAML this collection parsed (`collect` fills it once per collection). A run
+# from any other revision may carry jobs the current YAML no longer declares,
+# so an output-named matrix never claims that run's unnamed jobs (#514).
+_OUTPUT_MATRIX_CURRENT_HEADS: dict[str, set[str]] = {}
+
+
+def _git_blob_sha(data: bytes) -> str:
+    """The git blob id of `data`, the identity the contents API reports."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _job_head_sha(job: dict[str, Any]) -> str:
+    return str(job.get("head_sha") or job.get("_run_head_sha") or "")
+
+
+def _static_matrix_job_names(spec: dict[str, Any]) -> set[str] | None:
+    """Every name a `name: ${{ matrix.<key> }}` job over a literal matrix can
+    render, or None when the matrix cannot be read without guessing."""
+    name = spec.get("name")
+    key = _re.fullmatch(r"\s*\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}\s*",
+                        name) if isinstance(name, str) else None
+    strategy = spec.get("strategy")
+    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+    if key is None or not isinstance(matrix, dict):
+        return None
+
+    def render(value: Any) -> str | None:
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        if isinstance(value, int) or (isinstance(value, str) and "${{" not in value):
+            return str(value)
+        return None
+
+    names: set[str] = set()
+    values = matrix.get(key[1])
+    if values is not None:
+        if not isinstance(values, list) or not values:
+            return None
+        names.update(render(v) for v in values)
+    include = matrix.get("include")
+    if include is not None:
+        if not isinstance(include, list):
+            return None
+        for entry in include:
+            if not isinstance(entry, dict):
+                return None
+            if key[1] in entry:
+                names.add(render(entry[key[1]]))
+            elif values is None or set(matrix) - {key[1], "include", "exclude"}:
+                # The entry may form a new leg with no `key` value at all.
+                return None
+    return names if names and None not in names else None
+
+
 def _output_named_matrix_job(job: dict[str, Any]) -> bool:
     name = job.get("name")
     return (not job.get("uses") and isinstance(name, str)
@@ -12154,8 +12209,14 @@ def _output_named_matrix_job(job: dict[str, Any]) -> bool:
 
 def _output_matrix_matches(
     doc: dict[str, Any], run: list[dict[str, Any]],
+    current_heads: "set[str] | frozenset[str] | None",
 ) -> dict[int, tuple[str, dict[str, Any]]]:
-    """Bind otherwise unclaimed jobs using the producer in this job list."""
+    """Bind otherwise unclaimed jobs using the producer in this job list.
+
+    Only for a run whose head ran the same workflow file as `doc`
+    (`current_heads`); without that proof nothing is bound."""
+    if not current_heads:
+        return {}
     jobs = doc.get("jobs")
     if not isinstance(jobs, dict):
         return {}
@@ -12185,6 +12246,14 @@ def _output_matrix_matches(
     def claims(key: str, spec: dict[str, Any], name: str) -> bool:
         display = str(spec.get("name") or key)
         strategy = spec.get("strategy")
+        if _name_template_is_degenerate(display):
+            # A placeholder-only name over a literal matrix claims only the
+            # names that matrix renders; any other placeholder-only name
+            # could render anything, so it claims every job.
+            rendered = _static_matrix_job_names(spec)
+            return (rendered is None or name in rendered
+                    or bool(spec.get("uses")) and any(
+                        name.startswith(leg + " / ") for leg in rendered))
         return (display == name
                 or _name_template_regex(display).fullmatch(name) is not None
                 or _static_matrix_leg_match(
@@ -12202,6 +12271,9 @@ def _output_matrix_matches(
     if len(upstream) != 1:
         return {}
     parent = upstream[0]
+    parent_head = _job_head_sha(parent)
+    if parent_head not in current_heads:
+        return {}
     parent_run = run_id(parent)
     parent_end = _parse_dt(parent.get("completed_at"))
     if not parent_run or parent_end is None:
@@ -12213,6 +12285,7 @@ def _output_matrix_matches(
         child_attempt = job.get("run_attempt") or job.get("_run_attempt")
         parent_attempt = parent.get("run_attempt") or parent.get("_run_attempt")
         if (name and job.get("conclusion") != "skipped" and run_id(job) == parent_run
+                and _job_head_sha(job) == parent_head
                 and started is not None and started > parent_end
                 and (child_attempt is None or parent_attempt is None
                      or child_attempt == parent_attempt)
@@ -12261,7 +12334,8 @@ def _opt97_intervals(wf_path, run, doc):
     the group frees), else the job's created_at, moved past the last needed
     upstream completion. None when an upstream completion is unknown. Unresolved
     jobs (no single YAML job) keep their created_at and carry no group."""
-    matrix_matches = _output_matrix_matches(doc, run)
+    matrix_matches = _output_matrix_matches(
+        doc, run, _OUTPUT_MATRIX_CURRENT_HEADS.get(wf_path))
     resolved = {id(j): _opt97_job(doc, str(j.get("name", ""))) or matrix_matches.get(id(j))
                 for j in run}
     out = []
@@ -21217,6 +21291,13 @@ def _check_to_job_node(
         for jid, info in jobs.items():           # exact display-name match
             if (info.get("name") or jid) == check:
                 return (wf, jid)
+        if m[1] == check:
+            # A run-proven output-named matrix leg (no other job's name claims
+            # it) outranks another job's placeholder-only template.
+            observed = (output_nodes.get((wf, check)) if output_nodes is not None
+                        else (crit_by_wf[wf].get("output_matrix_job_nodes") or {}).get(check))
+            if observed is not None and jobs.get(observed, {}).get("output_named_matrix"):
+                return wf, observed
         for jid, info in jobs.items():           # matrix-template match
             if info.get("output_named_matrix"):
                 continue  # a placeholder-only name is not attribution evidence
@@ -21238,11 +21319,6 @@ def _check_to_job_node(
         for jid, info in jobs.items():           # static-name matrix-leg match
             if _static_matrix_leg_match(info.get("name") or jid, info.get("matrix"), check):
                 return (wf, jid)
-        if m[1] == check:
-            observed = (output_nodes.get((wf, check)) if output_nodes is not None
-                        else (crit_by_wf[wf].get("output_matrix_job_nodes") or {}).get(check))
-            if observed is not None and jobs.get(observed, {}).get("output_named_matrix"):
-                return wf, observed
     # 2. Same-workflow templated/plain match WITHOUT a sampled anchor (the scan saw the job
     #    but a triage-skipped workflow left no sampled job to anchor). Scan-only, template-
     #    aware, and bails to None on cross-file ambiguity — this binds a SINGLE-producer
@@ -36679,6 +36755,51 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         client, repo, set(crit_by_wf) | set(jobs_per_run_by_wf), root=root,
         source_counts=workflow_yaml_source)
     _graph = findings_doc.get("workflow_job_graph") or {}
+    _OUTPUT_MATRIX_CURRENT_HEADS.clear()
+    _output_matrix_blobs: dict[str, str | None] = {}
+    _output_matrix_checked: set[tuple[str, str]] = set()
+
+    def _prove_output_matrix_heads(wf: str, runs: list[list[dict[str, Any]]]) -> None:
+        """Record which sampled heads ran the very workflow file parsed here: one
+        contents read per unique head, only for a workflow with an output-named
+        matrix job. A head that cannot be compared stays unproven."""
+        wf_doc = _wf_docs.get(wf, {})
+        specs = wf_doc.get("jobs") if isinstance(wf_doc, dict) else None
+        if not isinstance(specs, dict) or not any(
+                isinstance(spec, dict) and _output_named_matrix_job(spec)
+                for spec in specs.values()):
+            return
+        if wf not in _output_matrix_blobs:
+            current = None
+            local = _read_local_workflow(root, wf)
+            try:
+                import yaml as _yaml
+                same = local is not None and _yaml.safe_load(local) == wf_doc
+            except Exception:  # noqa: BLE001 — an unreadable copy proves nothing
+                same = False
+            if same and root is not None:
+                try:
+                    current = _git_blob_sha((root.resolve() / wf).read_bytes())
+                except (OSError, ValueError):
+                    current = None
+            elif not same:
+                listing = client.json(f"repos/{repo}/contents/{wf}", allow_missing=True)
+                if isinstance(listing, dict) and listing.get("sha"):
+                    current = str(listing["sha"])
+            _output_matrix_blobs[wf] = current
+        current = _output_matrix_blobs[wf]
+        if current is None:
+            return
+        for run_jobs in runs:
+            for head in {_job_head_sha(job) for job in run_jobs} - {""}:
+                if (wf, head) in _output_matrix_checked:
+                    continue
+                _output_matrix_checked.add((wf, head))
+                if _workflow_blob_at(client, repo, wf, head) == current:
+                    _OUTPUT_MATRIX_CURRENT_HEADS.setdefault(wf, set()).add(head)
+
+    for _wf_path, _wf_runs in jobs_per_run_by_wf.items():
+        _prove_output_matrix_heads(_wf_path, _wf_runs)
 
     def _record_output_matrix_nodes(wf: str) -> None:
         wf_doc = _wf_docs.get(wf, {})
@@ -36698,7 +36819,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         # occurrence of that exact name resolved to the same node.
         observed: dict[str, set[str | None]] = defaultdict(set)
         for run_jobs in jobs_per_run_by_wf.get(wf, []):
-            matches = _output_matrix_matches(wf_doc, run_jobs)
+            matches = _output_matrix_matches(
+                wf_doc, run_jobs, _OUTPUT_MATRIX_CURRENT_HEADS.get(wf))
             for job in run_jobs:
                 name = str(job.get("name") or "")
                 match = matches.get(id(job))
@@ -36994,6 +37116,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                 # Refresh landed: real job timing replaces the triaged stub, the crown's spine
                 # flips to `workflow_jobs`, and it drops out of `triaged_fast_workflows`.
                 jobs_per_run_by_wf[_crown_wf] = _cr_crit_runs
+                _prove_output_matrix_heads(_crown_wf, _cr_crit_runs)
                 _record_output_matrix_nodes(_crown_wf)
                 events_jobs_by_wf[_crown_wf] = _cr_jbe
                 # Deliberately NOT stashed into `deepen_stash`: the deepen pass already ran above,
@@ -37241,7 +37364,9 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             if not _run_jobs:
                 _missing.add(_wf)
                 continue
-            _run_matrix_matches = _output_matrix_matches(_wf_docs.get(_wf, {}), _run_jobs)
+            _prove_output_matrix_heads(_wf, [_run_jobs])
+            _run_matrix_matches = _output_matrix_matches(
+                _wf_docs.get(_wf, {}), _run_jobs, _OUTPUT_MATRIX_CURRENT_HEADS.get(_wf))
             _completed_here = False
             for _job in _run_jobs:
                 _started_dt = _parse_dt(str(_job.get("started_at") or ""))

@@ -303,7 +303,15 @@ jobs:
 
 
 class _DynamicMatrixClient(cw._TwoWorkflowClient):
+    # The workflow file each sampled head ran; `stale` makes the heads run
+    # another revision of it than the one in the checkout.
+    workflow_text = _DYNAMIC_WORKFLOW
+    stale = False
+
     def json(self, endpoint: str, allow_missing: bool = False):
+        if endpoint.startswith(f"repos/o/r/contents/{_CHAIN_WF}?ref="):
+            text = self.workflow_text + ("# older revision\n" if self.stale else "")
+            return {"sha": cr._git_blob_sha(text.encode("utf-8"))}
         if endpoint.startswith("repos/o/r/actions/workflows?"):
             return {"workflows": [{"id": 1, "path": _CHAIN_WF, "name": "first"}]}
         if re.match(r"repos/o/r/actions/workflows/1/runs\?", endpoint):
@@ -330,9 +338,20 @@ class _DynamicMatrixClient(cw._TwoWorkflowClient):
                 cw._job("work 1/2", 101, 62, 120),
                 cw._job("work 2/2", 101, 65, 125)]
         for ident, job in enumerate(jobs, start=1):
-            job.update(id=ident, run_id=101, conclusion="success",
+            job.update(id=ident, run_id=101, conclusion="success", head_sha=cw._SHA,
                        status="completed", created_at=job["started_at"])
         return jobs
+
+
+def _collect_dynamic(monkeypatch, tmp_path, client, raw=_DYNAMIC_WORKFLOW):
+    workflow = tmp_path / _CHAIN_WF
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text(raw, encoding="utf-8")
+    monkeypatch.setattr(cr, "GhClient", client)
+    monkeypatch.setattr(cr, "_root_is_clone_of", lambda root, repo: True)
+    doc = scan.scan(tmp_path, cw.SCRIPTS.parent / "references" / "optimization-patterns.md")
+    doc["findings"].append({"id": "seed", "workflow_file": _CHAIN_WF})
+    return cr.collect(doc, "o/r", max_runs=1, shallow_runs=1, root=tmp_path)
 
 
 def test_output_named_matrix_keeps_planner_on_the_critical_path(monkeypatch, tmp_path):
@@ -356,7 +375,8 @@ def test_output_named_matrix_keeps_planner_on_the_critical_path(monkeypatch, tmp
     assert any(pole["job"] == "plan" for pole in critical["poles"])
 
 
-def test_output_named_matrix_has_no_unmatched_jobs():
+def test_output_named_matrix_has_no_unmatched_jobs(monkeypatch):
+    monkeypatch.setitem(cr._OUTPUT_MATRIX_CURRENT_HEADS, _CHAIN_WF, {cw._SHA})
     notes = [0, 0]
     rows = cr._opt97_samples(_CHAIN_WF, [_DynamicMatrixClient.jobs()],
                              yaml.safe_load(_DYNAMIC_WORKFLOW), notes)
@@ -388,6 +408,8 @@ def test_output_named_matrix_does_not_guess(reason, monkeypatch, tmp_path):
     workflow.write_text(raw, encoding="utf-8")
 
     class Client(_DynamicMatrixClient):
+        workflow_text = raw
+
         @staticmethod
         def jobs():
             jobs = _DynamicMatrixClient.jobs()
@@ -406,6 +428,89 @@ def test_output_named_matrix_does_not_guess(reason, monkeypatch, tmp_path):
     result = cr.collect(doc, "o/r", max_runs=1, shallow_runs=1, root=tmp_path)
     projected = result["pr_critical_path"]["commit_wall_clock"]["facts"][0]["job_projections"]
     assert next(row["node"] for row in projected if row["name"] == "work 2/2") is None
+
+
+_EARLIER_PLACEHOLDER_JOB = """  os:
+    name: ${{ matrix.os }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: [linux]
+    steps:
+      - run: true
+"""
+
+
+def test_output_named_matrix_keeps_the_planner_behind_an_earlier_placeholder_job(
+        monkeypatch, tmp_path):
+    # A literal-matrix job named only `${{ matrix.os }}`, declared before `work`,
+    # used to take every unnamed leg by template order. `work 2/2` then had no
+    # `needs: plan` edge: the planner fell off the chain and out of the poles.
+    raw = _DYNAMIC_WORKFLOW.replace("  work:\n", _EARLIER_PLACEHOLDER_JOB + "  work:\n", 1)
+
+    class Client(_DynamicMatrixClient):
+        workflow_text = raw
+
+        @staticmethod
+        def jobs():
+            jobs = _DynamicMatrixClient.jobs()
+            linux = dict(jobs[0], id=9, name="linux")
+            return [*jobs, linux]
+
+    result = _collect_dynamic(monkeypatch, tmp_path, Client, raw)
+    critical = result["pr_critical_path"]
+    projected = critical["commit_wall_clock"]["facts"][0]["job_projections"]
+    nodes = {row["name"]: row["node"] for row in projected}
+    assert nodes["work 1/2"] == nodes["work 2/2"] == "work"
+    assert nodes["linux"] == "os"
+    assert critical["chain_summary"]["modal_chain"] == ["plan", "work 2/2"]
+    assert any(pole["job"] == "plan" for pole in critical["poles"])
+
+
+def test_output_named_matrix_ignores_runs_of_another_workflow_revision(
+        monkeypatch, tmp_path):
+    # `docs-deploy` exists only in the older revision the head ran. Nothing in the
+    # current YAML names it, and it started after the planner finished, so only
+    # the revision check keeps it off `work`.
+    class Client(_DynamicMatrixClient):
+        stale = True
+
+        @staticmethod
+        def jobs():
+            jobs = _DynamicMatrixClient.jobs()
+            return [*jobs, dict(jobs[1], id=9, name="docs-deploy")]
+
+    result = _collect_dynamic(monkeypatch, tmp_path, Client)
+    projected = result["pr_critical_path"]["commit_wall_clock"]["facts"][0]["job_projections"]
+    nodes = {row["name"]: row["node"] for row in projected}
+    assert nodes["docs-deploy"] is None
+    assert nodes["work 1/2"] is None and nodes["work 2/2"] is None
+
+
+def test_output_named_matrix_binds_nothing_without_a_proven_revision(monkeypatch):
+    doc = yaml.safe_load(_DYNAMIC_WORKFLOW)
+    jobs = _DynamicMatrixClient.jobs()
+    jobs.append(dict(jobs[1], id=9, name="docs-deploy"))
+    assert cr._output_matrix_matches(doc, jobs, None) == {}
+    assert cr._output_matrix_matches(doc, jobs, {"0" * 40}) == {}
+    assert len(cr._output_matrix_matches(doc, jobs, {cw._SHA})) == 3
+
+
+@pytest.mark.parametrize(("spec", "names"), [
+    ({"name": "${{ matrix.os }}", "strategy": {"matrix": {"os": ["linux", 3, True]}}},
+     {"linux", "3", "true"}),
+    ({"name": "${{ matrix.os }}", "strategy": {"matrix": {
+        "os": ["linux"], "include": [{"os": "mac"}, {"extra": 1}]}}}, {"linux", "mac"}),
+    ({"name": "${{ matrix.os }}", "strategy": {"matrix": {"include": [{"extra": 1}]}}}, None),
+    ({"name": "${{ matrix.os }}", "strategy": {"matrix": {
+        "os": ["linux"], "py": [3], "include": [{"py": 4}]}}}, None),
+    ({"name": "${{ matrix.os }}", "strategy": {"matrix": {"os": "${{ fromJSON(x) }}"}}}, None),
+    ({"name": "${{ matrix.os }}", "strategy": {"matrix": {"os": [1.5]}}}, None),
+    ({"name": "${{ matrix.os }}", "strategy": {"matrix": "${{ fromJSON(x) }}"}}, None),
+    ({"name": "${{ matrix.a }}-${{ matrix.b }}", "strategy": {"matrix": {"a": [1]}}}, None),
+])
+def test_static_matrix_job_names_reads_only_literal_matrices(spec, names):
+    assert cr._static_matrix_job_names(spec) == names
 
 
 def test_commit_projection_bound_keeps_the_chain_floor():
