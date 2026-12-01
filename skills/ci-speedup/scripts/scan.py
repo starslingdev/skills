@@ -196,7 +196,7 @@ _PATTERN_H1_RE = re.compile(r"^# (OPT\d+) — (.+?)$", re.M)
 _FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n", re.S)
 _INDEX_LINE_RE = re.compile(r"^- (OPT\d+) — ", re.M)
 # Frontmatter keys that describe the source file, not the pattern's METADATA.
-PATTERN_FILE_KEYS = ("category", "status", "aliases", "alias_note")
+PATTERN_FILE_KEYS = ("category", "status", "aliases", "alias_note", "detector_module")
 
 
 def parse_pattern_file(path: Path) -> tuple[dict, str, str, str]:

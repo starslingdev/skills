@@ -7,8 +7,8 @@
 Sources, all under `skills/ci-speedup/references/patterns/`:
 
   opt<N>-<slug>.md  one pattern: YAML frontmatter (the METADATA keys in their
-                    order, then `category`, optional `status`, `aliases`,
-                    `alias_note`), then `# OPT<N> — Title` and the body.
+                    order, then `category`, optional `detector_module`,
+                    `status`, `aliases`, `alias_note`), then `# OPT<N> — Title` and the body.
   INDEX.md          a `## Category N — Name` line per category and one line
                     per pattern, `- OPT<N> — Title (IMPACT, class) — clause`;
                     the line order is the compiled order.

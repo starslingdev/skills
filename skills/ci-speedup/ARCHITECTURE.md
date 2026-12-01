@@ -4189,7 +4189,10 @@ order of preference:
 A new detector defines `PATTERN` in `scripts/detectors/opt<N>_<name>.py`.
 The record owns the OPT ID, dispatch kind, detector callable, fix metadata,
 sizing model or callable, and whether it relies on proving a step is absent.
-The installed file inventory controls which modules can be imported.
+The pattern's own doc names it with `detector_module: opt<N>_<name>` in its
+frontmatter, and the loader imports only that regular file for an indexed,
+active pattern. Any other module under `scripts/detectors/`, such as an old
+name left by an upgrade, is never imported and is reported as an extra file.
 
 Static and per-file detectors return scanner hits and are assigned IDs by
 the scanner. Log and measured detectors consume the collected workflow,

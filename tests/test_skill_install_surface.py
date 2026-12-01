@@ -89,6 +89,10 @@ def test_pattern_modules_and_catalog_entries_have_directory_inventory():
                    for path in files)
 
 
+_DECLARED = ("---\npattern: OPT123\ndetector_module: opt123_test\n---\n"
+             "# OPT123 — A test pattern\n")
+
+
 def test_directory_inventory_matches_catalog_and_reports_extra_files(tmp_path, monkeypatch):
     import json
     monkeypatch.syspath_prepend(str(_SKILL / "scripts"))
@@ -104,7 +108,7 @@ def test_directory_inventory_matches_catalog_and_reports_extra_files(tmp_path, m
     ]}))
     (patterns / "INDEX.md").write_text("- OPT123 — A test pattern\n")
     pattern = patterns / "opt123-test.md"
-    pattern.write_text("---\npattern: OPT123\n---\n# OPT123 — A test pattern\n")
+    pattern.write_text(_DECLARED)
     (scripts / "opt123_test.py").touch()
     (scripts / "__init__.py").touch()
     (scripts / ".DS_Store").touch()
@@ -122,8 +126,18 @@ def test_directory_inventory_matches_catalog_and_reports_extra_files(tmp_path, m
     assert not has_extra_files(tmp_path)
     (scripts / "opt123_test.py").touch()
     assert has_extra_files(tmp_path)
-    pattern.write_text("---\npattern: OPT123\n---\n# OPT123 — A test pattern\n")
+    pattern.write_text(_DECLARED)
     (scripts / "opt123_link.py").symlink_to(scripts / "opt123_test.py")
+    assert has_extra_files(tmp_path)
+    (scripts / "opt123_link.py").unlink()
+    assert not has_extra_files(tmp_path)
+    # A second module for a declared pattern, such as an old name left behind
+    # by an upgrade, is not the declared module.
+    (scripts / "opt123_renamed.py").touch()
+    assert has_extra_files(tmp_path)
+    (scripts / "opt123_renamed.py").unlink()
+    # A pattern doc that declares no module authorizes none.
+    pattern.write_text("---\npattern: OPT123\n---\n# OPT123 — A test pattern\n")
     assert has_extra_files(tmp_path)
 
 

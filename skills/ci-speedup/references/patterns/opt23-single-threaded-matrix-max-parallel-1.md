@@ -7,6 +7,7 @@ affected_files: '.github/workflows/*.yml,.github/workflows/*.yaml'
 fix_strategy: single-threaded-matrix-max-parallel-1
 title_template: 'Single-Threaded Matrix (`max-parallel: 1`)'
 category: 4
+detector_module: opt23_serial_matrix
 ---
 
 # OPT23 — Single-Threaded Matrix (`max-parallel: 1`)

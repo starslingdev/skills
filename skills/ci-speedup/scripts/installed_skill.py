@@ -29,11 +29,16 @@ _PATTERN_DOC = re.compile(r"opt([1-9]\d*)-[a-z0-9][a-z0-9_-]*\.md")
 _DETECTOR_MODULE = re.compile(r"opt([1-9]\d*)_[a-z0-9_]+\.py")
 _INDEXED_PATTERN = re.compile(r"^- OPT([1-9]\d*) — ", re.M)
 _RETIRED_PATTERN = re.compile(r"^status:\s*(?:cut|removed)\s*$", re.M)
+# The one detector module a pattern doc lets the loader import. Nothing else
+# under scripts/detectors/ is imported, so an old module left by an upgrade or
+# a stray file stays inert and is reported as extra.
+_DECLARED_MODULE = re.compile(r"^detector_module:\s*(opt([1-9]\d*)_[a-z0-9_]+)\s*$", re.M)
 
 
 class PatternDocument(NamedTuple):
     name: str
     active: bool
+    module: str | None = None
 
 
 def inventory_path(path: PurePosixPath) -> bool:
@@ -76,7 +81,9 @@ def indexed_pattern_files(root: Path) -> dict[str, PatternDocument]:
             text = _read_metadata(path)
             frontmatter = text.split("\n---\n", 1)[0] if text else ""
             active = frontmatter.startswith("---\n") and not _RETIRED_PATTERN.search(frontmatter)
-            files.setdefault(match[1], []).append(PatternDocument(path.name, active))
+            declared = _DECLARED_MODULE.search(frontmatter)
+            module = declared[1] if declared and declared[2] == match[1] else None
+            files.setdefault(match[1], []).append(PatternDocument(path.name, active, module))
     return {pid: docs[0] for pid, docs in files.items() if len(docs) == 1}
 
 
@@ -92,7 +99,7 @@ def inventory_covers(path: PurePosixPath, entries: set[str],
             return True
         match = _DETECTOR_MODULE.fullmatch(path.name)
         doc = patterns.get(match[1]) if match else None
-        return bool(doc and doc.active)
+        return bool(doc and doc.active and doc.module == path.stem)
     if entry == PATTERN_DIRECTORY:
         match = _PATTERN_DOC.fullmatch(path.name)
         doc = patterns.get(match[1]) if match else None
