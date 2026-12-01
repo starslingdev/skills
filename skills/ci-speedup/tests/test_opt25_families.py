@@ -72,6 +72,21 @@ def test_matrix_producer_command_names_numeric_planner_knob():
     assert "--shards 10" not in finding["measured_evidence"]["note"]
 
 
+@pytest.mark.parametrize("matrix", [
+    {"include": "${{ fromJSON(needs.plan.outputs.matrix) }}"},
+    "${{ fromJson(needs.plan.outputs.matrix) }}",
+])
+def test_include_and_mixed_case_planner_output_names_the_knob(matrix):
+    # GitHub expressions are case-insensitive, and `matrix.include` is the
+    # usual home for a planner's leg list; both forms read the same producer.
+    workflow = {"jobs": {
+        "plan": {"outputs": {"matrix": "${{ steps.make.outputs.matrix }}"},
+                 "steps": [{"id": "make", "run": "python plan.py --split-shards 4"}]},
+        "test": {"name": "Test", "needs": "plan", "strategy": {"matrix": matrix}},
+    }}
+    assert cr._opt25_planner_knobs("Test", workflow) == ["--split-shards 4"]
+
+
 @pytest.mark.parametrize("name", ["Test", "Test (Shard ${{ matrix.shard }})"])
 @pytest.mark.parametrize("command", [
     'matrix=$(python plan.py --split-shards 4)\necho "matrix=$matrix" >> "$GITHUB_OUTPUT"',
