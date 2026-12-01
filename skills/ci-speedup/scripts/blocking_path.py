@@ -42,6 +42,7 @@ if str(_DIR) not in sys.path:
     sys.path.insert(0, str(_DIR))
 
 import pr_lifecycle
+from detectors import PATTERNS as _REGISTERED_PATTERNS, registered_mapping
 from installed_skill import release_suffix
 
 import claims  # same-skill module; typed claims layer (increment 1: headline family)
@@ -5055,7 +5056,7 @@ _VERIFICATION_BAR_LINES = [
 ]
 
 
-_FIX_META: dict[str, dict[str, Any]] = {
+_LEGACY_FIX_META: dict[str, dict[str, Any]] = {
     "xcode-ci-build-shape": {
         "cause": "The CI Xcode build writes an index store no later step reads, or a generic simulator destination leaves more than one architecture in the build.",
         "look": "Inspect the exact xcodebuild action, destination, runner architecture and whether any later step consumes the index store. Separate simulator test builds from archive/release builds.",
@@ -5885,11 +5886,21 @@ _FIX_META: dict[str, dict[str, Any]] = {
 # Test and build duplicates share the investigation recipe but retain distinct
 # leaf identities so category reconciliation and report verification cannot let
 # one kind crown the other's measured pole.
-_FIX_META["within-job-duplicate-test"] = _FIX_META["within-job-duplicate-work"]
-_FIX_META["within-job-duplicate-build"] = _FIX_META["within-job-duplicate-work"]
-_FIX_META["per-item-build-startup"] = _FIX_META["per-invocation-startup"]
-_FIX_META["per-item-scan-startup"] = _FIX_META["per-invocation-startup"]
-_FIX_META["per-case-worker-pool-startup"] = _FIX_META["per-invocation-startup"]
+_LEGACY_FIX_META["within-job-duplicate-test"] = _LEGACY_FIX_META["within-job-duplicate-work"]
+_LEGACY_FIX_META["within-job-duplicate-build"] = _LEGACY_FIX_META["within-job-duplicate-work"]
+_LEGACY_FIX_META["per-item-build-startup"] = _LEGACY_FIX_META["per-invocation-startup"]
+_LEGACY_FIX_META["per-item-scan-startup"] = _LEGACY_FIX_META["per-invocation-startup"]
+_LEGACY_FIX_META["per-case-worker-pool-startup"] = _LEGACY_FIX_META["per-invocation-startup"]
+
+
+def _with_registered_fixes(legacy: dict[str, dict[str, Any]],
+                           registered: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return registered_mapping((*legacy.items(), *registered.items()))
+
+
+_FIX_META = _with_registered_fixes(_LEGACY_FIX_META, registered_mapping(
+    item for pattern in _REGISTERED_PATTERNS.values() for item in pattern.fix_meta.items()
+))
 
 
 def _fix_meta_for_leaf(leaf: dict[str, Any] | None) -> dict[str, Any] | None:

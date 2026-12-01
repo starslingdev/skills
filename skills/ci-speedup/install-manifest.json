@@ -134,6 +134,8 @@
     "scripts/blocking_path.py",
     "scripts/claims.py",
     "scripts/collect_runs.py",
+    "scripts/detectors/__init__.py",
+    "scripts/detectors/opt23_serial_matrix.py",
     "scripts/gate_frequency_contract.py",
     "scripts/installed_skill.py",
     "scripts/joint_scenario.py",
