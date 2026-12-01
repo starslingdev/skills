@@ -79,3 +79,19 @@ def test_scan_cli_shares_one_module_with_its_detector_modules(tmp_path):
     reimports = [line for line in proc.stderr.splitlines()
                  if line.startswith("import time:") and line.rsplit("|", 1)[-1].strip() == "scan"]
     assert not reimports, reimports
+
+
+def test_every_scanner_record_is_reachable_from_the_static_pass():
+    """The per-file pass dispatches only catalog entries of class `static`.
+
+    A `static` or `per-file` record whose catalog entry has another class
+    would never run, and every other test would stay green.
+    """
+    catalog = scan.load_catalog(Path(scan.__file__).parents[1] / "references" / "patterns")
+    scan.validate_registered_dispatch(catalog)
+    from dataclasses import replace
+
+    structural = [replace(entry, finding_class="structural") if entry.pattern == "OPT23"
+                  else entry for entry in catalog]
+    with pytest.raises(ValueError, match="OPT23.*static"):
+        scan.validate_registered_dispatch(structural)

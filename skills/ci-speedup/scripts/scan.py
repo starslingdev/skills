@@ -8830,6 +8830,21 @@ def validate_pattern_ownership(catalog_ids: set[str],
         raise ValueError(f"{', '.join(missing)} registered without a catalog entry")
 
 
+def validate_registered_dispatch(catalog: list[CatalogEntry]) -> None:
+    """Fail when a scanner record could never be dispatched.
+
+    The per-file pass runs only catalog entries of class `static`, so a
+    `static` or `per-file` record whose entry has another class would never run.
+    """
+    classes = {entry.pattern: entry.finding_class for entry in catalog}
+    unreachable = sorted(
+        pattern.id for pattern in _REGISTERED_PATTERNS.values()
+        if pattern.kind in {"static", "per-file"} and classes.get(pattern.id) != "static")
+    if unreachable:
+        raise ValueError(f"{', '.join(unreachable)} must be catalogued as class static "
+                         "to reach the per-file pass")
+
+
 # =============================================================================
 # Declarative detectors (ci-secure model) — single-condition patterns whose
 # detection is a regex or a yaml-path lookup, driven entirely by METADATA

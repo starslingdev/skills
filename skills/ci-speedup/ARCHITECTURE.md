@@ -4198,6 +4198,9 @@ run only when the capture pass returned logs.
 
 The ownership test checks every catalog ID against the legacy owners and
 the module records. Remove the legacy entries when migrating a pattern.
+A static or per-file record must be catalogued as `class: static`,
+because the per-file pass dispatches only those entries; a second test
+fails otherwise.
 OPT23 is the first migration.
 
 ## 13. Cross-references
