@@ -7089,6 +7089,10 @@ The Data sources row **tool swap: held back** names up to five dropped candidate
 Type-check scripts reached through a readable Turbo or Nx task resolve projects from
 the script's own package directory. A literal `nx run project:target` can resolve
 through a unique project configuration with an explicit `nx:run-script` target.
+Under `nx run-many`, a package's script counts only when Nx would run that script:
+no `nx.json` plugins, no `targetDefaults` command or options for the task, and no
+`project.json` or package.json `nx` target of that name other than a plain
+`nx:run-script` for it.
 Opaque tasks and unreadable project configs stay held back.
 
 What "not in the table" covers depends on the repo. In a repo with no JavaScript manifest at all, a generic runner (`make`, `just`, `pre-commit`, `concurrently`, `ng`, `gulp`, `docker` and the like) and any `uses:` action are this verdict, while a direct leaf such as `npx prettier --check .` still fires. In a repo with a JavaScript manifest, a generic runner may run any of the table's tools behind its own configuration, so it is held back (below), and so is an action this audit does not know; only an action on the known allow-list (checkout, `setup-*`, cache, CodeQL, Docker and similar, none of which lints, formats or type-checks) is the verdict. A manifest that exists but cannot be read is held back, never this verdict. A nameless step GitHub names `Run <command>` whose command runs only non-JavaScript tools (`cargo clippy`, `go test`, `uv sync`; a wrapper such as `sudo`, `uv run` or `bundle exec` is read through to what it runs) is this verdict in any repo, even when the step itself cannot be matched in its job (an expression in the command, or two steps sharing that name), but never when the workflow file or the job cannot be matched; when the step is not matched only the first line of its `run:` is visible, so a later line that runs a table tool goes unseen.

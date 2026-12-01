@@ -18310,6 +18310,61 @@ def _rl_nx_script_target(
     return choices[0] if len(choices) == 1 else None
 
 
+def _rl_nx_runs_script(root: Path, directory: str, task: str) -> bool:
+    """Whether `nx run-many -t <task>` runs `directory`'s package.json script.
+
+    Nx prefers a project.json target, a package.json `nx` target and the
+    targets plugins infer over the script of the same name, and nx.json
+    `targetDefaults` can supply a command. Anything other than a plain script
+    target, or a config that cannot be read, is not proof."""
+    def _doc(path: Path) -> "dict | None":
+        real = path.resolve()
+        if not real.is_relative_to(base):
+            raise ValueError("Nx config outside the checkout")
+        if not real.exists():
+            return None
+        if not real.is_file() or real.stat().st_size > 256 * 1024:
+            raise ValueError("Nx config unreadable")
+        doc = json.loads(real.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict):
+            raise ValueError("Nx config is not an object")
+        return doc
+
+    try:
+        base = root.resolve(strict=True)
+        nx = _doc(base / "nx.json") or {}
+        if nx.get("plugins"):
+            return False
+        defaults = nx.get("targetDefaults") or {}
+        if not isinstance(defaults, dict):
+            return False
+        spec = defaults.get(task)
+        if isinstance(spec, dict) and {"executor", "command", "options"} & set(spec):
+            return False
+        pkg = _doc(base / directory / "package.json") or {}
+        nx_block = pkg.get("nx")
+        if nx_block is not None:
+            if not isinstance(nx_block, dict) or not isinstance(nx_block.get("targets", {}), dict):
+                return False
+            if task in (nx_block.get("targets") or {}):
+                return False
+        project = _doc(base / directory / "project.json")
+        if project is None:
+            return True
+        targets = project.get("targets", {})
+        if not isinstance(targets, dict):
+            return False
+        spec = targets.get(task)
+        if spec is None:
+            return True
+        options = spec.get("options") if isinstance(spec, dict) else None
+        return (isinstance(spec, dict) and spec.get("executor") == "nx:run-script"
+                and not spec.get("configurations") and not spec.get("defaultConfiguration")
+                and isinstance(options, dict) and options == {"script": task})
+    except (OSError, ValueError, AttributeError, RuntimeError):
+        return False
+
+
 def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
              scripts_unreadable: "frozenset[str]",
              relevant: "Callable[[str], bool] | None",
@@ -18465,11 +18520,14 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
                     or not selector_flags <= {"-t", "--target", "--targets", "--all"})))
             for d, task in targets:
                 body = scripts_by_dir[d][task]
+                # Nx may run a configured or inferred target, not this script.
+                script_unproven = (tool == "nx" and acc.nx_project_root is not None
+                                   and not _rl_nx_runs_script(acc.nx_project_root, d, task))
                 _rl_walk(body + (" " + shlex.join(tr_fwd) if tr_fwd else ""), d,
                          scripts_by_dir, scripts_unreadable, relevant, stop,
                          chain + [f"{tool} run {task} ({d or '.'})"], depth + 1,
                          pm_runner, acc, tool, stack | {(d, task)}, effective_env,
-                         unknown_selection)
+                         unknown_selection or script_unproven)
             continue
         dlg = _opt82_delegator(toks)
         if relevant is None and dlg in _RL_NON_JS_DELEGATORS:

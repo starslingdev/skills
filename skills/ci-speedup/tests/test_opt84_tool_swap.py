@@ -490,6 +490,46 @@ def test_opt84_withholds_a_computed_turbo_package_selection(monkeypatch, tmp_pat
     assert doc["opt84_withheld_by_gate"]["delegated_script_unresolved"] == 1
 
 
+@pytest.mark.parametrize("configs", [
+    # Nx runs the project.json target, not the package.json script of that name.
+    {"work/project.json": '{"name":"work","targets":{"typecheck":{"executor":'
+                          '"nx:run-commands","options":{"command":"tsc -p tsconfig.lib.json"}}}}'},
+    {"work/project.json": '{"name":"work","targets":{"typecheck":{"command":"tsc -b"}}}'},
+    {"work/project.json": "{ not json"},
+    # A package.json "nx" block can redefine the target too.
+    {"work/package.json": '{"name":"work","scripts":{"typecheck":"tsc"},'
+                          '"nx":{"targets":{"typecheck":{"command":"tsc -p tsconfig.lib.json"}}}}'},
+    # Plugins infer targets (a TypeScript plugin infers `typecheck`) this read cannot see.
+    {"nx.json": '{"plugins":["@nx/js/typescript"]}'},
+    {"nx.json": '{"targetDefaults":{"typecheck":{"command":"tsc -p tsconfig.lib.json"}}}'},
+    {"nx.json": "{ not json"},
+])
+def test_opt84_withholds_an_nx_task_whose_target_is_not_the_script(monkeypatch, tmp_path,
+                                                                   configs):
+    doc, _ = _collect_configured_typecheck(
+        monkeypatch, tmp_path, "npx nx run-many -t typecheck", {
+            "tsconfig.json": '{"compilerOptions":{"noEmit":true}}',
+            "work/package.json": '{"name":"work","scripts":{"typecheck":"tsc"}}',
+            "work/tsconfig.json": '{"compilerOptions":{"noEmit":true}}',
+            "work/tsconfig.lib.json": '{"compilerOptions":{"noEmit":false}}',
+            **configs,
+        })
+    assert not any(f.get("pattern") == "OPT84" for f in doc["findings"])
+    assert doc["opt84_withheld_by_gate"]["delegated_script_unresolved"] == 1
+
+
+def test_opt84_reads_an_nx_script_target_with_plain_nx_config(monkeypatch, tmp_path):
+    doc, _ = _collect_configured_typecheck(
+        monkeypatch, tmp_path, "npx nx run-many -t typecheck", {
+            "nx.json": '{"targetDefaults":{"build":{"dependsOn":["^build"]}}}',
+            "tsconfig.json": '{"compilerOptions":{"noEmit":true}}',
+            "work/package.json": '{"name":"work","scripts":{"typecheck":"tsc"}}',
+            "work/project.json": '{"name":"work","targets":{"build":{"command":"vite build"}}}',
+            "work/tsconfig.json": '{"compilerOptions":{"noEmit":true}}',
+        })
+    assert any(f.get("pattern") == "OPT84" for f in doc["findings"]), doc["opt84_withheld_by_gate"]
+
+
 def test_opt84_respects_an_override_to_emit(monkeypatch, tmp_path):
     doc, _report = _collect_configured_typecheck(monkeypatch, tmp_path, "tsc -p types", {
         "types/tsconfig.json": '{"extends": ["../base", "./build.json"]}',
