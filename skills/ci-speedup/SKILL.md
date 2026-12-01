@@ -275,24 +275,22 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
      upstream member), or omits the next-biggest lever as a second finding.
      The dead-end ban (4a) and 5a are instances; generalize the instinct so an
      *unanticipated* goal-failure is caught by you, not only by the operator.
-   - **5/5a/5b are an INTERNAL gate — run them, never narrate them.** The
-     verification run, the symmetric-pole check, and the self-audit are quality
-     controls for *you*, not output. Never tell the user "all checks passed",
-     name the phases, or call the report "complete / trustworthy" — that is
-     skill-mechanics noise. If a check fails, fix it and re-render once, silently;
-     only ever surface a limitation that affects *their result* (e.g. a data
-     coverage gap), never the gate itself. This covers intermediate step
-     narration too — don't announce "now the internal verification gate" or
-     "the report is verified"; just run it.
-   - **Intermediate/progress lines follow the same rule — about their CI, or
-     silent.** The status text you emit *between* tool calls is user-facing too,
-     so it must never leak internal machinery. No "No dead-end poles.", no "The
-     data pass resolved a single gating check.", no "Let me read the report / re-render
-     with the exact command it printed" pipeline-handoff narration — those name
-     internal gates and phase hand-offs the user doesn't have. A neutral,
-     CI-facing line ("analyzing your CI…") is fine; naming the internal
-     gates/phases/poles is not. When in doubt, stay silent and let the close
-     speak.
+   - **5/5a/5b are quality checks on the report — keep them out of the summary,
+     not out of sight.** The verification run, the symmetric-pole check, and the
+     self-audit check the report before the user reads it. The close is about the
+     user's CI, so don't make these checks its subject: no "all checks passed", no
+     phase names, no calling the report "complete / trustworthy". If a check fails,
+     fix it and re-render once; when the fix changed what the report says, say so
+     in one line. Always surface a limitation that affects *their result* (e.g. a
+     data coverage gap). If the user asks what ran or how the report was checked,
+     answer plainly and completely: nothing about these steps is secret.
+   - **Intermediate/progress lines: short, plain, and about their CI.** The status
+     text you emit *between* tool calls is user-facing too, so write it in the
+     user's words, not the skill's internal vocabulary. No "No dead-end poles.", no
+     "The data pass resolved a single gating check.", no "Let me read the report /
+     re-render with the exact command it printed" — those use internal gate and
+     phase names the user doesn't have. Plain lines such as "analyzing your CI…"
+     or "checking the report against your run data…" are fine.
 6. **Present & hand off — lead with the result, not the machinery.** The
    closing message is short and is *about their CI*, never about the skill.
    **Write it in plain English for a non-engineer.** NEVER surface an internal
@@ -321,8 +319,8 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    report is **opt-in** (issue #18), one of the fix options below, not the default
    deliverable. It is still **rendered and verify-gated internally** every run (phases 4–5,
    unconditional); opting in merely copies the verified artifact. **Quote the report's
-   merge-wait figure verbatim** — one canonical value everywhere in the close; never re-round or restyle (`8m36s` stays `8m36s`). Do NOT explain how the report was built
-   or narrate phases/verification. Then ask which pole to fix **via the interaction
+   merge-wait figure verbatim** — one canonical value everywhere in the close; never re-round or restyle (`8m36s` stays `8m36s`). Keep the close about their CI rather than
+   a walkthrough of how the report was built; if the user asks, explain it plainly. Then ask which pole to fix **via the interaction
    contract above (AskUserQuestion where available) — ONE question, ONE page, never
    multiple questions** (extra questions render as hidden tabs — a real run buried the
    save option in one). If any `pole_gate_prompt` claim has `gate_order_supported: false` (legacy fallback: the report says **pole order is not supported**), the close calls the frequencies an unordered set and lists the **per-pole fix options** alphabetically by check name, never as first/top/biggest (the always-last save rule still applies); otherwise slots 1..3 are fix options: **per-pole, top pole first** — each
@@ -357,12 +355,12 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    pre-commit pause) — restate the report's remaining findings as the next-step
    question: one orienting line plus the still-open options, so remaining levers never
    silently evaporate after a fix arc.
-   - **Maintainer carve-out (phase 4c).** The one exception to "never narrate
-     machinery": in maintainer source context with captured gaps, you DID run 4c
+   - **Maintainer carve-out (phase 4c).** The one exception to "keep the skill's
+     machinery out of the close": in maintainer source context with captured gaps, you DID run 4c
      (drafted detectors via the subagent) — surface its **ask once** as its own
      question, *after* the CI hand-off. It is a maintainer action on the *skill*
      (promote these gaps to the catalog?), separate from the user's CI result, not
-     a silent quality gate — so it is not suppressed by the 5/5a/5b silent-close rule.
+     an internal quality check — so the 5/5a/5b keep-it-out-of-the-close rule does not apply.
 
 7. **Verify the speedup after an authorized push.** Start only after the user authorized the commit and push, the remote branch resolves to an exact head SHA, and that head's first complete CI cohort finished.
    Re-run `run.py` with `--verify-branch <branch>` and one `--verify-changed-file <path>` per changed file; it resumes beside the scratch findings, counts the first cohort as sample one, prints wall-clock and runner-minute cost before rerunning, reuses completed samples, and discards samples when the head moves.
@@ -483,13 +481,13 @@ The scannable rule list; each is detailed in the section named in parentheses.
   or write the prose (an external-gate repo falls back to the PR-floor, not a dead-end).
 - **Prescribe the fix** — root-cause + a per-finding agent prompt, never a baked-in diff
   or "Fix" recipe (`verify_report.py` enforces this).
-- **Narrate the skill's own machinery — close OR mid-run, final OR intermediate.**
-  The phase-5 gate, symmetric-pole check, and self-audit are INTERNAL: never announce
-  them ("now the verification gate"), say "all checks passed / report is trustworthy", or
-  editorialize that findings "ship a prompt" / the skill "doesn't prescribe the fix". This
-  covers the progress lines between tool calls too — no "No dead-end poles.", "The data
-  pass resolved a gating check.", or "let me read the report / re-render" hand-off
-  narration; status text is about their CI or is silent (phases 5–6).
+- **Make the skill's own machinery the subject — close OR mid-run.** The phase-5 gate,
+  symmetric-pole check, and self-audit are quality checks on the report; the messages
+  are about the user's CI, so don't announce them as milestones ("now the verification
+  gate"), claim "all checks passed / report is trustworthy", or editorialize that
+  findings "ship a prompt" / the skill "doesn't prescribe the fix". Progress lines use
+  plain CI-facing words, not internal names ("No dead-end poles.", "The data pass
+  resolved a gating check."). If the user asks what ran, tell them (phases 5–6).
 - **Speak engineer in the chat close.** No internal OPT-ids (`OPT7x`) in the user-facing
   message, no unglossed "pole" / "runner-minutes" / "lever" / "critical path", and no
   "pole" or OPT-id in a question label (AskUserQuestion or the plain-message fallback) —
