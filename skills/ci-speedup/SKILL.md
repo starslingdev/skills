@@ -4,7 +4,7 @@ description: >-
   Audits a repository's GitHub Actions workflows for CI optimization
   opportunities — missing caches, redundant setup, sleep-based readiness,
   long test jobs without sharding, full-history checkout, dead env vars,
-  build-cache misconfig, and ~60 more patterns across caching,
+  build-cache misconfig, and other patterns across caching,
   redundancy, parallelization, conditional execution, trigger scope, and
   hidden failures. Use when: (1) analyzing a repo's CI for optimization
   opportunities, (2) producing a prioritized report with measured
@@ -17,9 +17,10 @@ license: MIT
 
 # ci-speedup — CI Optimization Audit for GitHub Actions
 
-Audits a repository's GitHub Actions workflows against a 109-pattern
-catalog — 97 **hygiene/data-driven** patterns plus 12 **structural /
-critical-path** patterns routed from the measured long pole — and
+Audits a repository's GitHub Actions workflows against the
+[generated catalog](references/optimization-patterns.md), which covers
+**hygiene/data-driven** patterns and **structural / critical-path** patterns
+routed from the measured long pole. It
 produces a **root-cause-analysis** report with measured impact on two
 axes — developer wall-clock wait and runner-minutes (cloud bill). The
 report opens with a **Long poles** section — the checks that gate the
@@ -97,10 +98,10 @@ clean repository-wide JS/TS Node-output backstop; its interval stays uncredited 
 
 ## Structural / critical-path findings (the high-leverage track)
 
-On real repos almost every hygiene hit (OPT1–OPT9, OPT11–OPT66, OPT68, OPT69, OPT76, OPT77, OPT79–OPT82, OPT86, OPT88–OPT91, OPT93, OPT94, OPT96–OPT98, OPT100–OPT103, OPT105–OPT114 — mostly declarative)
+On real repos almost every hygiene hit
 moves **~0 developer wall-clock** — the true bottleneck is usually a check working
 as intended that is simply the slowest thing gating the merge, with no catalog
-match. The **structural track** (`class: structural`: OPT70–OPT75, OPT78, OPT83–OPT85, OPT87, OPT104) attacks that: a second
+match. The **structural track** (`class: structural`) addresses that with a second
 finding class **routed from the measured critical path** in `collect_runs.py` (the
 long-pole job decomposed to steps, required checks cross-referenced, shared cluster
 work detected; OPT78 via a config-gated vitest log leaf; OPT74/85/87 have no router yet), not a YAML match — still
@@ -417,14 +418,14 @@ severity calibration, ≥2-pass agreement; a one-pass-only finding is cut or esc
 
 ## Pattern catalog
 
-Patterns live one per file in `references/patterns/opt<N>-*.md` (109 patterns
-in 14 categories, from Caching to **Structural / Critical-Path Levers**). Each
+Patterns live one per file in `references/patterns/opt<N>-*.md`. Each
 file's frontmatter declares the id, impact tier, finding class (`static` /
 `data-driven` / `structural`), detector and fix strategy slug; structural
 entries add a `risk` rating + mandatory guardrail/rollout. When a finding,
 prompt or review names `OPT<N>`, read that one file in full; read
 `references/patterns/INDEX.md` only to find which pattern covers a stack.
-Never open `references/optimization-patterns.md`: it is the generated public copy.
+The [generated catalog](references/optimization-patterns.md) is the public
+combined reference. Use the index and individual files during an audit.
 
 Adding or cutting a pattern (catalog entry + detector registration, coverage
 bookkeeping, the intentionally-cut OPT49/50/51 / router-less OPT74, OPT78 and OPT87 cases) is a
