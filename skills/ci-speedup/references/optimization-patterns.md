@@ -6641,7 +6641,7 @@ Use that same base for `turbo run build test --filter="...[$base]"`, `nx affecte
 - Generated code or the inputs that regenerate it, such as an API schema.
 - Runtime-read inputs no test imports, such as environment files, filesystem fixtures, or data loaded from disk.
 
-For Vitest, include these repository-specific paths and globs in [`forceRerunTriggers`](https://vitest.dev/config/forcereruntriggers), preserving any existing triggers. For other runners, use a path check before the selected run to decide whether to run everything. Treat an unreadable diff or an unclassifiable shared input as requiring the full run.
+For Vitest, include these repository-specific paths and globs in [`forceRerunTriggers`](https://vitest.dev/config/forcereruntriggers). Setting the option replaces Vitest's defaults (the `package.json` and Vitest/Vite config triggers), so keep them by spreading `configDefaults.forceRerunTriggers` from `vitest/config`, along with any triggers already configured. For other runners, use a path check before the selected run to decide whether to run everything. Treat an unreadable diff or an unclassifiable shared input as requiring the full run.
 
 **A full run after merge:** run the unscoped full suite on every push to the default branch, or at least on a schedule. Follow [OPT90's post-merge guardrail](#opt90--every-pull-request-pays-for-coverage-that-could-run-after-merge): every merged commit must be covered, failures must reach an owner, and a release must not ship a commit the full suite has not passed.
 
@@ -6665,7 +6665,7 @@ For Vitest, include these repository-specific paths and globs in [`forceRerunTri
 
 **Sizing**: population-weighted Δ wall-clock = (dominant-step p50 − the scoped-run floor) × the share of PRs whose diff is narrow enough to scope, capped at the cross-workflow critical-path floor (the next-slowest check still gates the PR). Never size this off the single best-case PR.
 
-**Evidence**: The two public examples linked in [issue #510's evidence](https://github.com/starslingdev/skills/issues/510) describe different selector setups. The Vitest post describes using the merge base with full runs for non-imported inputs, in the merge queue, and on the default branch. The Bun post reports passing the PR's Git merge base to `bun test --changed=<base>`. Neither post measures a separate saving from that selector.
+**Evidence**: Two public posts linked in [issue #510's evidence](https://github.com/starslingdev/skills/issues/510) describe these selectors. The Vitest post describes using the merge base with full runs for non-imported inputs, in the merge queue, and on the default branch. The Bun post reports passing the PR's Git merge base to `bun test --changed=<base>`. Neither post measures a separate saving from that selector.
 
 **Risk**: **HIGH** — correctness exposure. NEVER list as a quick win.
 

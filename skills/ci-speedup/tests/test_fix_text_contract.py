@@ -90,3 +90,12 @@ def test_opt70_bypasses_selection_for_each_shared_input(trigger):
     assert trigger.lower() in full_run.lower()
     assert "forceRerunTriggers" in full_run
     assert "path check before the selected run" in full_run
+
+
+def test_opt70_keeps_vitest_default_rerun_triggers():
+    # Setting forceRerunTriggers replaces Vitest's defaults (package.json and
+    # the Vitest/Vite config); the recipe must say to keep them.
+    full_run = _pattern(70).split("**Run everything when the ground shifts:**", 1)[1].split(
+        "**A full run after merge:**", 1)[0]
+    assert "replaces Vitest's defaults" in full_run
+    assert "configDefaults.forceRerunTriggers" in full_run

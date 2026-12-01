@@ -1,1 +1,1 @@
-- **2026-12-01** — Document Bun's changed-test selector and require full runs for shared inputs an import graph may miss (#510).
+- **2026-12-01** — Document Bun's changed-test selector and require full runs for shared inputs an import graph may miss, keeping Vitest's default rerun triggers when `forceRerunTriggers` is set (#517).
