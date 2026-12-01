@@ -12257,7 +12257,8 @@ _OUTPUT_MATRIX_CURRENT_HEADS: dict[str, set[str]] = {}
 
 def _git_blob_sha(data: bytes) -> str:
     """The git blob id of `data`, the identity the contents API reports."""
-    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+    # SHA-1 is the git object-id algorithm: a content identity, not a security check.
+    return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
 
 
 def _job_head_sha(job: dict[str, Any]) -> str:
