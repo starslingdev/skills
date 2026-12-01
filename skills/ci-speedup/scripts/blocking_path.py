@@ -9656,7 +9656,11 @@ def _withheld_candidates_line(doc: dict[str, Any] | None, key: str,
                 where += f" ({step})"
             reason = reasons.get(str(r.get("gate")), _WITHHELD_UNMAPPED_PHRASE)
             entries.add(f"{where}: {reason}")
-        return f"{len(entries)} {noun} held back: " + "; ".join(sorted(entries)) + "."
+        ordered = sorted(entries)
+        shown = "; ".join(ordered[:_WITHHELD_JOBS_SHOWN])
+        if len(ordered) > _WITHHELD_JOBS_SHOWN:
+            shown += f", and {len(ordered) - _WITHHELD_JOBS_SHOWN} more"
+        return f"{len(ordered)} {noun} held back: {shown}."
     if not rows:
         return None
     counts: dict[str, int] = {}
@@ -13469,9 +13473,13 @@ def _opt84_card(f: dict[str, Any], catalog_url: str) -> list[str]:
         rng = (_flatten_cell(rng) if isinstance(rng, str) and rng.strip()
                else "not stamped")
         mig = t.get("migration_docs_url")
+        vue = row == "tsc" and any(".vue files" in reason
+                                  for reason in t.get("fit_reasons") or [])
+        replacement = ("is a benchmark candidate with Vue-compatible tooling"
+                       if vue else _OPT84_REPLACEMENT)
         line = (f"- **{src} → {tgt}:** runs "
                 f"`{_flatten_cell(str(t.get('leaf_command') or ''))}`; {tgt} "
-                f"{_OPT84_REPLACEMENT} (published range {rng}, "
+                f"{replacement} (published range {rng}, "
                 f"the catalog's number, not this repo's); fit: {_opt84_fit_words(t)}; "
                 f"docs: {_flatten_cell(str(t.get('docs_url') or ''))}"
                 + (f"; migration guide: {_flatten_cell(mig)}"
@@ -13486,7 +13494,17 @@ def _opt84_card(f: dict[str, Any], catalog_url: str) -> list[str]:
     bench = _opt84_bench_pairs(tools)
     if any(str(t.get("row") or "") == "install" for t in tools):
         out.append(f"- **{_OPT84_INSTALL_RECIPE}.**")
+    monthly_ceiling = _num(f.get("runner_min_saving_ceiling"))
+    if monthly_ceiling is not None and monthly_ceiling > 0:
+        minute_effect = (f"runner-minute saving: at most {monthly_ceiling:.1f} min/mo "
+                         f"(step median × {ts['workflow_runs_30d']} workflow runs in 30 days; "
+                         "assuming one step per run; uncredited ceiling)")
+    else:
+        reason = f.get("runner_min_unsized_reason") or (
+            "the 30-day workflow run count is unavailable")
+        minute_effect = f"runner-minute saving: unsized ({_flatten_cell(str(reason))})"
     out += [ceil_line,
+            f"- **Runner minutes:** {minute_effect}.",
             f"- **Rail:** {_OPT84_RAIL}.",
             f"- **{_OPT84_BENCHMARK}.**" + (f" {'; '.join(bench)}." if bench else ""),
             f"- **Catalog:** {url}", ""]

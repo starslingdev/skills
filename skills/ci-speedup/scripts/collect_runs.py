@@ -17636,6 +17636,7 @@ class ResolvedLeaves:
     # False when the scan's manifest walk stopped early: the OPT84 binary read
     # then trusts only a package.json read in the step's own directory.
     walk_complete: bool = True
+    nx_project_root: Path | None = None
 
 
 def _resolve_run_leaves(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
@@ -17644,7 +17645,8 @@ def _resolve_run_leaves(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, s
                         stop: "Callable[..., tuple | None] | None" = None,
                         chain: "list[str] | None" = None, depth: int = 0,
                         runner: str = "npx",
-                        walk_complete: bool = True) -> ResolvedLeaves:
+                        walk_complete: bool = True,
+                        nx_project_root: Path | None = None) -> ResolvedLeaves:
     """Every leaf command `cmd` runs: split on `&&`, `||`, `;`, `|` and newlines,
     package-manager script calls followed into `scripts_by_dir[wd]` up to
     `_OPT82_MAX_SCRIPT_DEPTH`, runner wrappers unwrapped. A literal `cd` is
@@ -17658,7 +17660,8 @@ def _resolve_run_leaves(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, s
     `_opt82_script_ref`).
     `stop(rest, wd, runner, chain)` ends the walk at the first leaf it returns
     a tuple for (OPT82's ESLint leaf); the result is then `verdict`."""
-    acc = ResolvedLeaves([], [], walk_complete=walk_complete)
+    acc = ResolvedLeaves([], [], walk_complete=walk_complete,
+                         nx_project_root=nx_project_root)
     acc.verdict = _rl_walk(cmd, wd, scripts_by_dir, scripts_unreadable, relevant,
                            stop, chain, depth, runner, acc)
     return acc
@@ -18265,6 +18268,48 @@ def _rl_effective_scripts(wd: str, scripts_by_dir: dict[str, dict[str, str]],
         d = posixpath.dirname(d)
 
 
+def _rl_nx_script_target(
+    root: Path, address: str, scripts_by_dir: dict[str, dict[str, str]],
+) -> tuple[str, str] | None:
+    """Resolve a literal Nx project:target backed by an explicit run-script executor."""
+    match = _re.fullmatch(r"([@\w./-]+):([\w.-]+)", address)
+    if match is None:
+        return None
+    project, target = match.groups()
+    choices = []
+    try:
+        base = root.resolve(strict=True)
+        for directory in scripts_by_dir:
+            config = (base / directory / "project.json").resolve()
+            if not config.is_relative_to(base):
+                return None
+            if not config.exists():
+                continue
+            if not config.is_file() or config.stat().st_size > 256 * 1024:
+                return None
+            config_doc = json.loads(config.read_text(encoding="utf-8"))
+            if not isinstance(config_doc, dict):
+                return None
+            if config_doc.get("name") != project:
+                continue
+            if config_doc.get("root", directory) != directory:
+                return None
+            spec = config_doc.get("targets", {}).get(target)
+            if not isinstance(spec, dict) or spec.get("executor") != "nx:run-script":
+                return None
+            if spec.get("configurations") or spec.get("defaultConfiguration"):
+                return None
+            options = spec.get("options")
+            script = (options.get("script") if isinstance(options, dict)
+                      and set(options) == {"script"} else None)
+            if not isinstance(script, str) or script not in scripts_by_dir[directory]:
+                return None
+            choices.append((directory, script))
+    except (OSError, ValueError, AttributeError, RuntimeError):
+        return None
+    return choices[0] if len(choices) == 1 else None
+
+
 def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
              scripts_unreadable: "frozenset[str]",
              relevant: "Callable[[str], bool] | None",
@@ -18272,7 +18317,8 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
              chain: "list[str] | None", depth: int, runner: str,
              acc: ResolvedLeaves, in_runner: "str | None" = None,
              stack: "frozenset[tuple[str, str]]" = frozenset(),
-             inherited_env: "tuple[str, ...] | None" = ()) -> "tuple | None":
+             inherited_env: "tuple[str, ...] | None" = (),
+             task_selection_unknown: bool = False) -> "tuple | None":
     """One level of `_resolve_run_leaves`. Control flow is OPT82's original
     resolver, verbatim, so its verdict is byte-identical (a snapshot test pins
     it); the leaves and unresolved records are collected beside it.
@@ -18345,7 +18391,7 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
         if call is not None:               # `npx -c '<command>'`
             sub = _rl_walk(call, wd, scripts_by_dir, scripts_unreadable, relevant,
                            stop, chain, depth + 1, seg_runner, acc,
-                           in_runner, stack, effective_env)
+                           in_runner, stack, effective_env, task_selection_unknown)
             if sub is not None and sub[0] != "unresolvable":
                 return _found(sub)
             if sub is not None:
@@ -18355,6 +18401,17 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
             hit = stop(rest, wd, seg_runner, chain)
             if hit is not None:
                 return _found(hit)
+        if (relevant is None and acc.nx_project_root is not None
+                and len(rest) == 3 and rest[:2] == ["nx", "run"]
+                and not in_runner and not scripts_unreadable
+                and depth < _OPT82_MAX_SCRIPT_DEPTH and acc.walk_complete):
+            target = _rl_nx_script_target(acc.nx_project_root, rest[2], scripts_by_dir)
+            if target is not None and target not in stack:
+                d, task = target
+                _rl_walk(scripts_by_dir[d][task], d, scripts_by_dir, scripts_unreadable,
+                         relevant, stop, chain + [f"nx run {rest[2]}"], depth + 1,
+                         seg_runner, acc, "nx", stack | {target}, effective_env)
+                continue
         tr = _rl_task_runner(toks) if relevant is None else None
         if tr is not None:
             tool, tasks, tr_fwd = tr
@@ -18397,12 +18454,22 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
                     break
                 targets += [(d, task) for d in dirs]
             pm_runner = _OPT82_RUNNER_BY_PM.get(toks[0] if toks else "", runner)
+            selector_args = rest[:rest.index("--")] if "--" in rest else rest
+            selector_flags = {arg.split("=", 1)[0] for arg in selector_args[1:]
+                              if arg.startswith("-")}
+            # The generic walker can enumerate possible scripts even for a
+            # filtered task. That is not proof of which configs TypeScript ran.
+            unknown_selection = (
+                (tool == "turbo" and bool(selector_flags))
+                or (tool == "nx" and (selector_args[1:2] != ["run-many"]
+                    or not selector_flags <= {"-t", "--target", "--targets", "--all"})))
             for d, task in targets:
                 body = scripts_by_dir[d][task]
                 _rl_walk(body + (" " + shlex.join(tr_fwd) if tr_fwd else ""), d,
                          scripts_by_dir, scripts_unreadable, relevant, stop,
                          chain + [f"{tool} run {task} ({d or '.'})"], depth + 1,
-                         pm_runner, acc, tool, stack | {(d, task)}, effective_env)
+                         pm_runner, acc, tool, stack | {(d, task)}, effective_env,
+                         unknown_selection)
             continue
         dlg = _opt82_delegator(toks)
         if relevant is None and dlg in _RL_NON_JS_DELEGATORS:
@@ -18425,7 +18492,9 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
                                    "runner": seg_runner, "chain": list(chain),
                                    "env": (list(effective_env)
                                            if effective_env is not None else None),
-                                   **({"task_runner": {"tool": in_runner}}
+                                   **({"task_runner": {"tool": in_runner,
+                                                       **({"selection_unknown": True}
+                                                          if task_selection_unknown else {})}}
                                       if in_runner else {})})
             continue
         name, scoped = ref
@@ -18449,7 +18518,7 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
                        wd, scripts_by_dir, scripts_unreadable, relevant, stop,
                        chain + [f"{toks[0]} run {name}"], depth + 1,
                        _OPT82_RUNNER_BY_PM.get(toks[0], "npx"), acc, in_runner,
-                       stack | {(wd, name)}, effective_env)
+                       stack | {(wd, name)}, effective_env, task_selection_unknown)
         if sub is not None and sub[0] != "unresolvable":
             return _found(sub)
         if sub is not None and lint_named:
@@ -23421,7 +23490,8 @@ _OPT84_TABLE: dict[str, dict[str, Any]] = {
                "binaries": {"eslint": ()}, "targets": ("oxlint",),
                "target_major": None, "published_range": "~8-20×"},
     "tsc": {"source_tool": "tsc", "package": "typescript", "target": "typescript@7",
-            "binaries": {"tsc": ("--noEmit",)}, "targets": (), "target_major": 7,
+            "binaries": {"tsc": ("--noEmit",), "vue-tsc": ("--noEmit",)},
+            "targets": (), "target_major": 7,
             "published_range": "8-12× (vendor-stated)"},
     # Matched by `_opt84_install_kind`, not by `binaries`: an install is a
     # package-manager subcommand, and `bun` alone is not the target (`bun
@@ -24064,7 +24134,15 @@ def _opt84_classify(tokens: list[str]) -> "tuple[str | None, str | None]":
             for i, a in enumerate(low):
                 if a in ("--noemit", "-noemit"):
                     no_emit = not (i + 1 < len(low) and low[i + 1] == "false")
-            if {"--build", "-b", "-build"}.intersection(low) or no_emit is False:
+            build_flags = {"--build", "-b", "-build"}
+            if build_flags.intersection(low):
+                if (b == "tsc" and low[0] in build_flags
+                        and all(not a.startswith("-") for a in args[1:])):
+                    return row, "build_project"
+                return row, "emits"
+            if b == "vue-tsc":
+                return (row, "row") if no_emit else (None, None)
+            if no_emit is False:
                 return row, "emits"
             if no_emit:
                 return row, "row"
@@ -24120,7 +24198,7 @@ def _opt84_declared(block: dict[str, Any], wd: str, package: str) -> bool:
 
 def _opt84_any_row(leaves: list[dict[str, Any]]) -> bool:
     """Whether any leaf runs a table tool this pattern would swap."""
-    return any(_opt84_classify(lf.get("tokens") or [])[1] in ("row", "project")
+    return any(_opt84_classify(lf.get("tokens") or [])[1] in ("row", "project", "build_project")
                for lf in leaves)
 
 
@@ -24243,6 +24321,10 @@ def _opt84_benchmark_commands(row: str, tokens: list[str], runner: str,
     elif row == "eslint":
         paths = _opt84_paths(args, _OPT84_ESLINT_VALUE_FLAGS) or ["."]
         target = "npx --yes oxlint " + shlex.join(paths)
+    elif _opt84_binary(t) == "vue-tsc":
+        # The native compiler alone does not cover Vue single-file components.
+        # Use the same Vue command in a compatible candidate checkout.
+        target = base
     else:
         target = "npx --yes -p typescript@7 tsc" + (
             " " + shlex.join(args) if args else "")
@@ -24586,6 +24668,7 @@ def _detect_opt84_tool_swap(
     seen: "set[tuple[str, str]] | None" = None,
     *, root: Path | None = None,
     step_verdicts: list[dict[str, Any]] | None = None,
+    monthly_volume: dict[str, int | None] | None = None,
 ) -> list[dict[str, Any]]:
     """OPT84: on a drilled long pole, a heavy `scan` / `build` step whose command
     runs Prettier (check), ESLint or `tsc --noEmit`, each of which has a native
@@ -24842,7 +24925,7 @@ def _detect_opt84_tool_swap(
                 continue
             wd = "" if wd == "." else wd
             res = _resolve_run_leaves(run, wd, scripts_by_dir, scripts_unreadable,
-                                      walk_complete=walk_complete)
+                                      walk_complete=walk_complete, nx_project_root=root)
             if res.unresolved:
                 # A directory change anywhere in the resolved command outranks
                 # the rest: it is why what follows could not be pinned down.
@@ -24870,16 +24953,23 @@ def _detect_opt84_tool_swap(
             targets: set[str] = set()
             emits = False
             tsc_project_unreadable = False
+            tsc_task_unresolved = False
             install_blocked: list[str] = []
             for lf in leaves:
                 row, kind = _opt84_classify(lf["tokens"])
-                if kind == "project":
-                    task_runner = (lf.get("task_runner") or {}).get("tool")
-                    if category == _OPT84_INSTALL_CATEGORY or task_runner in ("turbo", "nx"):
+                if (row == "tsc" and (kind in ("project", "build_project")
+                        or _opt84_binary(_opt84_leaf_tokens(lf["tokens"])) == "vue-tsc")
+                        and (lf.get("task_runner") or {}).get("selection_unknown")):
+                    tsc_task_unresolved = True
+                    continue
+                if kind in ("project", "build_project"):
+                    if category == _OPT84_INSTALL_CATEGORY:
                         continue
                     args = _opt84_leaf_tokens(lf["tokens"])[1:]
-                    no_emit = project_no_emit(root, str(lf["wd"] or ""),
-                                              args[1] if args else None)
+                    no_emit = project_no_emit(
+                        root, str(lf["wd"] or ""),
+                        args[1] if kind == "project" and args else None,
+                        build_projects=args[1:] if kind == "build_project" else None)
                     if no_emit is None:
                         tsc_project_unreadable = True
                         continue
@@ -24907,6 +24997,8 @@ def _detect_opt84_tool_swap(
             deferred = (wf, yaml_key, " ".join(name.split())) in opt82_steps
             tools: list[dict[str, Any]] = []
             held = "typescript_project_unreadable" if tsc_project_unreadable else None
+            if tsc_task_unresolved:
+                held = "delegated_script_unresolved"
             install_held = False
             for row, lf in found:
                 spec_row = _OPT84_TABLE[row]
@@ -24953,8 +25045,14 @@ def _detect_opt84_tool_swap(
                     if not below:
                         silenced.append(row)
                         continue
-                    lf = below[0]
+                    lf = next((g for g in below if _opt84_binary(
+                        _opt84_leaf_tokens(g["tokens"])) == "vue-tsc"), below[0])
                     lwd = str(lf["wd"] or "")
+                    if _opt84_binary(_opt84_leaf_tokens(lf["tokens"])) == "vue-tsc":
+                        fit = "dual-run"
+                        reasons = ["the native compiler alone does not type-check .vue files; "
+                                   "retain vue-tsc and compare the full diagnostics with "
+                                   "Vue-compatible tooling before switching"]
                     # the packages the swap applies to: those already on 7+ are
                     # not counted in `packages` or the workspace-packages note
                     lwds = list(dict.fromkeys(str(g["wd"] or "") for g in below))
@@ -25062,14 +25160,14 @@ def _detect_opt84_tool_swap(
             out.append(_opt84_finding(
                 p, wf, job, yaml_key, name, category, p50, job_p50, wd, run,
                 list(dict.fromkeys(lf["command"] for lf in leaves)), tools,
-                start_idx + len(out) + 1))
+                start_idx + len(out) + 1, (monthly_volume or {}).get(wf)))
     return out
 
 
 def _opt84_finding(p: dict[str, Any], wf: str, job: str, yaml_key: str, name: str,
                    category: str, p50: float, job_p50: float, wd: str, run: str,
                    leaves: list[str], tools: list[dict[str, Any]],
-                   idx: int) -> dict[str, Any]:
+                   idx: int, runs_30d: int | None = None) -> dict[str, Any]:
     """The OPT84 finding for one pole step. Every number in it is the pole's own
     measurement; the step's p50 is a CEILING, never a saving."""
     live = [t for t in tools if t["fit"] != "deferred_to_opt82"]
@@ -25110,6 +25208,12 @@ def _opt84_finding(p: dict[str, Any], wf: str, job: str, yaml_key: str, name: st
         realization="none", measured_evidence=me)
     f["pattern_class"] = "structural"
     f["sizing_basis"] = "uncredited"
+    if type(runs_30d) is int and runs_30d > 0:
+        f["runner_min_saving_ceiling"] = round(ceiling * runs_30d / 60, 1)
+    else:
+        f["runner_min_unsized_reason"] = (
+            "the observed 30-day workflow run count is zero" if runs_30d == 0
+            else "the 30-day workflow run count is unavailable")
     f["risk"] = sev
     f["guardrail"] = (
         "Every rule, plugin, file set and check the repo relies on stays, and where "
@@ -25136,6 +25240,7 @@ def _opt84_finding(p: dict[str, Any], wf: str, job: str, yaml_key: str, name: st
         "tools": tools,
         "ceiling_s": ceiling,
         "ceiling_basis": _OPT84_CEILING_BASIS,
+        "workflow_runs_30d": runs_30d,
         "split_unknown": split_unknown,
         "min_share": _OPT84_MIN_SHARE,
         "min_step_s": _OPT84_MIN_STEP_S,
@@ -39387,7 +39492,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                 _o84_next,
                 withheld=findings_doc.setdefault("opt84_withheld_by_gate", {}),
                 withheld_candidates=findings_doc.setdefault(_OPT84_WITHHELD_DOC_KEY, []),
-                seen=_o84_seen, root=root, step_verdicts=step_verdicts)
+                seen=_o84_seen, root=root, step_verdicts=step_verdicts,
+                monthly_volume=vol_by_wf)
         except Exception as e:  # noqa: BLE001 — never take the data pass down
             _o84_p = _o84_pole if isinstance(_o84_pole, dict) else {}
             _o84_wf = str(_o84_p.get("workflow_file") or "")
@@ -39916,6 +40022,11 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     findings_doc["data_sources"]["partial_kind"] = _partial_kind(
         client.errors, _sample_gaps(), gave_up=getattr(client, "gave_up", False))
     _stamp_auth_interruption(findings_doc["data_sources"], client)
+    # The OPT84 bound uses measured workflow volume even if its workflow had
+    # no billable cost-spine row. Keep that source available to the verifier.
+    final_volume_workflows.update(
+        str(f.get("workflow_file") or "") for f in findings_doc.get("findings") or []
+        if f.get("pattern") == "OPT84")
     findings_doc["per_workflow_monthly_volume"] = {
         wf: vol_by_wf[wf] for wf in sorted(final_volume_workflows) if wf in vol_by_wf
     }

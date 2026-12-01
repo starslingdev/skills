@@ -1,0 +1,1 @@
+- **2026-12-01** — Show a monthly runner-minute ceiling or unsized reason on tool-swap cards, cap per-step disclosures, and recognize additional type-check commands from readable configs (#505).

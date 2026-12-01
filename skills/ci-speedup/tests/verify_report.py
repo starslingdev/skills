@@ -2056,7 +2056,11 @@ def _withheld_disclosure_violation(report: str, findings_path: Path | None
                 step = _vr_withheld_cell_text(_fence_safe(r.get("step") or ""))
                 where = " / ".join(part for part in (wf, job) if part)
                 entries.add(f"{where}{' (' + step + ')' if step else ''}: {phrases[r['gate']]}")
-            expected = f"{len(entries)} {noun} held back: " + "; ".join(sorted(entries)) + "."
+            ordered = sorted(entries)
+            shown = "; ".join(ordered[:_VR_WITHHELD_JOBS_SHOWN])
+            if len(ordered) > _VR_WITHHELD_JOBS_SHOWN:
+                shown += f", and {len(ordered) - _VR_WITHHELD_JOBS_SHOWN} more"
+            expected = f"{len(ordered)} {noun} held back: {shown}."
         else:
             counts: dict[str, int] = {}
             for r in rows:
@@ -11785,9 +11789,9 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
     ESLint, `ESLINT_USE_FLAT_CONFIG=false` and the nested-flat-config ambiguity
     the engine holds back on are not re-read here.
 
-    OPT84 is uncredited by design: the step's own p50 is the most a swap can
-    remove, and the published range is the catalog's, so any other number on the
-    card is a saving nobody measured."""
+    OPT84 is uncredited by design. The card can show a monthly ceiling
+    derived from the step median and measured workflow count, or explain why
+    volume is unavailable. Other savings claims fail."""
     name = "tool-swap findings re-derive from the pole, stay uncredited and pair with their card"
     data, err = _load_findings_doc(findings_path)
     if err:
@@ -11973,6 +11977,10 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                     bad.append(f"{fid}: tsc row source_version "
                                f"{t.get('source_version')!r} is already TypeScript "
                                f"{major}, the native compiler; nothing to swap")
+                if re.search(r"(?:^|[\s/])vue-tsc\b", str(t.get("leaf_command") or "")):
+                    if fit != "dual-run" or not any(".vue files" in reason
+                                                     for reason in stamped_reasons):
+                        bad.append(f"{fid}: a vue-tsc row must preserve Vue file coverage")
             # The install row: always the side-by-side recipe, and never in a
             # repo the scan's root read shows already on bun or blocked.
             if row == "install":
@@ -12127,6 +12135,28 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                        + ("missing beside its install row" if has_install
                           else "present without an install row"))
         card_lines = [" ".join(ln.split()) for ln in body.splitlines()]
+        volume = _as_dict(doc.get("per_workflow_monthly_volume"))
+        workflow = str(f.get("workflow_file") or "")
+        runs = volume.get(workflow)
+        if ts.get("workflow_runs_30d") != runs:
+            bad.append(f"{fid}: runner-minute ceiling uses a different 30-day workflow count")
+        if type(runs) is int and runs > 0:
+            upper = round(d * runs / 60, 1)
+            if f.get("runner_min_saving_ceiling") != upper or f.get("runner_min_unsized_reason"):
+                bad.append(f"{fid}: runner-minute ceiling must be the step median × "
+                           f"the 30-day workflow count ({upper:.1f} min/mo), uncredited")
+            effect = (f"at most {upper:.1f} min/mo (step median × {runs} workflow runs "
+                      "in 30 days; assuming one step per run; uncredited ceiling)")
+        else:
+            reason = ("the observed 30-day workflow run count is zero" if runs == 0
+                      else "the 30-day workflow run count is unavailable")
+            if (f.get("runner_min_unsized_reason") != reason
+                    or f.get("runner_min_saving_ceiling") is not None):
+                bad.append(f"{fid}: runner-minute saving is unsized and needs the volume reason")
+            effect = f"unsized ({reason})"
+        minute_line = f"- **Runner minutes:** runner-minute saving: {effect}."
+        if card_lines.count(minute_line) != 1:
+            bad.append(f"{fid}: card must state its runner-minute effect exactly once")
         for t in tools:
             row = str(t.get("row") or "")
             # The tool's own row: the target is named the native replacement,
@@ -12139,7 +12169,11 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                 if tline is None:
                     bad.append(f"{fid}: card has no row for {row!r}")
                 else:
-                    if f"{tgt} {_VR_OPT84_REPLACEMENT} (published range" not in tline:
+                    replacement = ("is a benchmark candidate with Vue-compatible tooling"
+                                   if row == "tsc" and re.search(
+                                       r"(?:^|[\s/])vue-tsc\b", str(t.get("leaf_command") or ""))
+                                   else _VR_OPT84_REPLACEMENT)
+                    if f"{tgt} {replacement} (published range" not in tline:
                         bad.append(f"{fid}: card's {row!r} row does not name {tgt} "
                                    f"{_VR_OPT84_REPLACEMENT!r}")
                     # The fit the row SHOWS is the fit the engine STAMPED: a
@@ -12179,7 +12213,7 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
             literal |= {str(x) for x in _as_list(t.get("benchmark_commands"))}
             literal |= {str(x) for x in _as_list(t.get("fit_reasons"))}
         literal |= {_flatten_cell(x) for x in list(literal)}
-        unquoted = flat
+        unquoted = flat.replace(minute_line, "", 1)
         for nm in sorted((" ".join(x.split()) for x in literal if x.strip()),
                          key=len, reverse=True):
             unquoted = unquoted.replace(nm, " ")
@@ -12192,7 +12226,8 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
         if others:
             bad.append(f"{fid}: card carries duration(s) {others} other than the "
                        f"step's {d:.0f}s and the job's {job_p50:.0f}s")
-        if re.search(r"\bsaves?\b|\*\*Saving:\*\*|min/mo|runner-minute", flat, re.I):
+        if re.search(r"\bsaves?\b|\*\*Saving:\*\*|min/mo|runner-minute",
+                     flat.replace(minute_line, "", 1), re.I):
             bad.append(f"{fid}: card claims a saving")
         want_pct = f"{(share or 0.0) * 100:.0f}%"
         pct = [p.replace(" ", "") for p in
