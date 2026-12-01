@@ -3250,6 +3250,42 @@ def _all_events_scoped_poles(findings_path: Path | None) -> list[str]:
     return offenders
 
 
+def check_non_pr_step_drill_source(report: str, findings_path: Path | None) -> Check:
+    name = "non-PR step breakdowns disclose their separate timing source"
+    data, error = _load_findings_doc(findings_path)
+    if error:
+        return Check(name, True, error, skipped=True)
+    doc = _as_dict(data)
+    poles = _as_list(_as_dict(doc.get("pr_critical_path")).get("poles"))
+    sources = _as_dict(doc.get("per_workflow_timing"))
+    observed = _as_dict(doc.get("events_by_wf"))
+    marker = "Level 2 - Step breakdown from non-PR runs"
+    by_pole = {}
+    for pole in poles:
+        if not isinstance(pole, dict) or "non_pr_step_drill" not in pole:
+            continue
+        drill = _as_dict(pole["non_pr_step_drill"])
+        path = str(pole.get("workflow_file") or "")
+        events = _as_list(drill.get("events"))
+        if (pole.get("timing_source") != "pr_check_runs"
+                or pole.get("job_timing_unavailable") or pole.get("steps")
+                or _as_dict(sources.get(path)).get("event_scope") != "all-events"
+                or not events or any(not isinstance(event, str) or not event
+                    or event in {"pull_request", "pull_request_target", "merge_group"}
+                    or event not in _as_list(observed.get(path)) for event in events)
+                or not _as_list(drill.get("steps"))):
+            return Check(name, False, f"{path}: non-PR drill uses an unsupported timing source")
+        by_pole[(_wf_base(path), _cmp_name(str(pole.get("check") or "")))] = events
+    for workflow, check, body in _pole_header_sections(report):
+        events = by_pole.get((_wf_base(workflow), _cmp_name(check)))
+        if events is not None:
+            if f"{marker} ({', '.join(events)})." not in body:
+                return Check(name, False, f"{workflow} / {check}: non-PR drill event label differs")
+        elif marker in body:
+            return Check(name, False, f"{workflow} / {check}: non-PR drill has no recorded source")
+    return Check(name, True, "non-PR step drills preserve their event labels")
+
+
 def _push_floor_pole_keys(findings_path: Path | None) -> set[tuple[str, str]]:
     r"""`(workflow-basename, _cmp_name(check))` for each `pr_critical_path.poles[*]` flagged
     `pr_floor_push_fallback` — the genuine PUSH-only floor synthesized for a repo with no file-backed
@@ -18860,6 +18896,7 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_opt13_build_in_script_provenance(findings_path),
         check_opt106_runtime_loader_provenance(findings_path),
         check_speed_poles_complete(report, findings_path),
+        check_non_pr_step_drill_source(report, findings_path),
         check_aggregation_gate_poles_never_prescribe(report, findings_path),
         check_pole_drill_belongs_to_its_job(report, findings_path),
         check_pole_audit_link_reference_resolves(report),

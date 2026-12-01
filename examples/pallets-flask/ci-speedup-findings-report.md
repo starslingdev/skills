@@ -737,6 +737,12 @@ failure mode and how you have guarded it before shipping.
 
 </details>
 
+### Unexplained spend
+
+These top cost rows have no attached finding. Their minutes come from the cost table and carry no saving estimate.
+
+- `.github/workflows/tests.yaml` ▸ `Mac` (macos-latest, all-events): **large and unexplained** at 37.000 rounded-up runner min/mo.
+
 ## 🗄️ Data sources
 
 > **Where this data comes from**

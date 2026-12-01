@@ -134,6 +134,7 @@ REQUIRED_CURRENT_SOURCES = {
     "blocking_path.py:_SEV_MED_S": 120.0,
     "blocking_path.py:_TIER2_CAP": 12,
     "blocking_path.py:_TOP_WORKFLOWS": 5,
+    "blocking_path.py:_UNEXPLAINED_SPEND_TOP_N": 5,
     "blocking_path.py:_WALL_CLOCK_LONG_POLE_FLOOR_S": 30.0,
     "blocking_path.py:_WITHHELD_JOBS_SHOWN": 5,
     "collect_runs.py:_AGG_GATE_TRIVIAL_S": 30.0,

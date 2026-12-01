@@ -76,3 +76,19 @@ def test_spine_count_phrase_for_the_runner_minute_reductions_entry():
     assert bp._spine_count_phrase(14, "-row cost spine") == (
         "12-row cost spine (+2 more runner-minute rows hidden)")
     assert bp._spine_count_phrase(5, "-row cost spine") == "5-row cost spine"
+
+
+def test_top_cost_rows_without_findings_appear_as_observed_spend(tmp_path):
+    doc = _render_ready_spine_doc(row_count=7)
+    covered = ".github/workflows/pipeline.yml"
+    doc["findings"] = [{"id": "covered", "pattern": "OPT48", "advisory": True,
+                        "workflow_file": covered, "affected_jobs": ["job-04"]}]
+    report = bp.render(doc)
+    appendix = report.split("## 🧹 Also noticed", 1)[1].split("\n## ", 1)[0]
+    observed = [line for line in appendix.splitlines() if "large and unexplained" in line]
+    assert len(observed) == 4
+    assert all(name in "\n".join(observed) for name in ("job-02", "job-03", "job-05", "job-06"))
+    assert all(name not in "\n".join(observed) for name in ("job-00", "job-01", "job-04"))
+    assert all("20.000" in line and "min/mo" in line for line in observed)
+    assert _load_verify_report().check_runner_minute_spine_contract(
+        report, _write(tmp_path, doc)).ok
