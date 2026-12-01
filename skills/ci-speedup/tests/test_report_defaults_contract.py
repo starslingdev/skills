@@ -414,7 +414,9 @@ def test_report_defaults_machine_contract_matches_the_engine():
         for p in [SKILL / "CHANGELOG.md", *sorted((SKILL / "changelog.d").glob("*.md"))]
         if p.name != "README.md")
     assert REQUIRED_VERIFIER_MIRRORS <= sources
-    assert documented_sources == REQUIRED_CURRENT_SOURCES
+    # Preserve the existing reader-facing pins. Additional sources are loaded
+    # from the document and checked against the engine below.
+    assert REQUIRED_CURRENT_SOURCES.items() <= documented_sources.items()
     assert REQUIRED_PROVISIONAL_SOURCES.items() <= planned_sources.items()
     for key, row in contract.items():
         for source, expected in row.get("sources", {}).items():

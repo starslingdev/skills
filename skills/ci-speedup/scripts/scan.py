@@ -130,6 +130,10 @@ from workflow_steps import (  # noqa: E402
     parallel_steps_used,
 )
 from shell_prefix import SHELL_PREFIX_SRC  # noqa: E402  (one source for three detectors)
+from detectors import (  # noqa: E402
+    PATTERNS as _REGISTERED_PATTERNS,
+    registered_mapping,
+)
 
 
 # =============================================================================
@@ -1519,29 +1523,6 @@ def _detect_opt76(doc: dict, raw: str) -> list[Hit]:
                     match_text=job_name,
                     snippet=_raw_line(raw, line),
                 ))
-    return hits
-
-
-# ---- OPT23 — Single-Threaded Matrix (P4.3) -----------------------------------
-
-def _detect_opt23(doc: dict, raw: str) -> list[Hit]:
-    """A matrix job with `max-parallel: 1` (serializes the matrix needlessly)."""
-    hits: list[Hit] = []
-    for job_name, job in _jobs_from_doc(doc).items():
-        if not isinstance(job, dict):
-            continue
-        strategy = job.get("strategy") or {}
-        if isinstance(strategy, dict) and str(strategy.get("max-parallel")) == "1":
-            # Anchor within THIS job's block — `max-parallel: 1` recurs across
-            # matrix jobs, so a file-global match would cite the wrong one (the
-            # OPT33/OPT29 wrong-job hazard).
-            line = _line_of_in_job(raw, job_name, "max-parallel: 1")
-            hits.append(Hit(
-                line=line,
-                affected_jobs=[job_name],
-                evidence=f"job `{job_name}` declares `strategy.max-parallel: 1`",
-                match_text=job_name,
-            ))
     return hits
 
 
@@ -8608,9 +8589,11 @@ def _detect_opt6(doc: dict, raw: str) -> list[Hit]:
 # are held back, and the job's scan_incomplete record names them with the
 # reason below. Presence-based and job-config patterns (a duplicate build, a
 # missing concurrency group) stay true whatever the unread group holds.
-_ABSENCE_STEP_PATTERNS: frozenset[str] = frozenset({
+_LEGACY_ABSENCE_STEP_PATTERNS: frozenset[str] = frozenset({
     "OPT1", "OPT2", "OPT5", "OPT14", "OPT21", "OPT28", "OPT29", "OPT31",
     "OPT39", "OPT46", "OPT76", "OPT91", "OPT108", "OPT109", "OPT111"})
+_ABSENCE_STEP_PATTERNS = _LEGACY_ABSENCE_STEP_PATTERNS | frozenset(
+    pattern.id for pattern in _REGISTERED_PATTERNS.values() if pattern.absence_steps)
 UNREADABLE_GROUP_HELD_BACK_REASON = "job_has_an_unreadable_parallel_group"
 
 
@@ -8636,7 +8619,7 @@ def _hold_back_unreadable(pattern: str, hits: list[Hit], rel: str,
     return kept
 
 
-_DETECTORS: dict[str, Any] = {
+_LEGACY_DETECTORS: dict[str, Any] = {
     "OPT1": _detect_opt1,
     "OPT4": _detect_opt4,
     "OPT6": _detect_opt6,
@@ -8654,7 +8637,6 @@ _DETECTORS: dict[str, Any] = {
     # An unsafe auto-fix would drop a service the tests need. Surfaced as a
     # manual-review checklist item instead (see report `_MANUAL_REVIEW_PATTERNS`).
     "OPT21": _detect_opt21,
-    "OPT23": _detect_opt23,
     "OPT27": _detect_opt27,
     "OPT28": _detect_opt28,
     "OPT76": _detect_opt76,
@@ -8677,6 +8659,31 @@ _DETECTORS: dict[str, Any] = {
     "OPT89": _detect_opt89,
     "OPT102": _detect_opt102,
 }
+_DETECTORS = registered_mapping((
+    *_LEGACY_DETECTORS.items(),
+    *((pattern.id, pattern.detect) for pattern in _REGISTERED_PATTERNS.values()
+      if pattern.kind in {"static", "per-file"}),
+))
+
+# The pre-registry catalog, including declarative and manual rows. Remove an
+# old id when it is migrated. New ids are owned by their own module.
+_LEGACY_PATTERN_IDS = frozenset(
+    f"OPT{number}" for number in range(1, 115) if number not in (10, 23, 67, 92, 95, 99))
+
+
+def validate_pattern_ownership(catalog_ids: set[str],
+                               legacy: frozenset[str] = _LEGACY_PATTERN_IDS) -> None:
+    registered = set(_REGISTERED_PATTERNS)
+    legacy_ids = legacy | _LEGACY_DETECTORS.keys() | _LEGACY_ABSENCE_STEP_PATTERNS
+    overlap = sorted(registered & legacy_ids)
+    if overlap:
+        raise ValueError(f"{', '.join(overlap)} registered in both legacy dispatch and modules")
+    unknown = sorted(catalog_ids - legacy - registered)
+    if unknown:
+        raise ValueError(f"{', '.join(unknown)} registered in neither legacy dispatch nor modules")
+    missing = sorted(registered - catalog_ids)
+    if missing:
+        raise ValueError(f"{', '.join(missing)} registered without a catalog entry")
 
 
 # =============================================================================

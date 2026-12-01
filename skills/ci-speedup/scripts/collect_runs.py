@@ -97,6 +97,12 @@ from wall_clock import (  # noqa: E402
 from workflow_steps import is_group_step, job_walk  # noqa: E402
 import joint_scenario as joint  # noqa: E402
 from tsconfig import project_no_emit  # noqa: E402
+from detectors import (  # noqa: E402
+    PATTERNS as _REGISTERED_PATTERNS,
+    CollectedRuns,
+    append_collected_findings,
+    registered_mapping,
+)
 
 
 # =============================================================================
@@ -6066,10 +6072,9 @@ _ALL_RUNS_EXCLUDED_NOTE = (
     "(timed out, cancelled, or failed at or past the 6-hour default timeout), so "
     "there is no completed-run compute to measure this saving against")
 
-_SIZING: dict[str, dict[str, Any]] = {
+_LEGACY_SIZING: dict[str, dict[str, Any]] = {
     # --- Static fast-path patterns (scan.py registers detectors for these) ---
     "OPT17": {"model": "direct", "default_s": 30.0},
-    "OPT23": {"model": "parallel-rebalance"},
     "OPT28": {"model": "direct", "default_s": 5.0},
     "OPT32": {"model": "runner-min-only"},
     # OPT35's STATIC fallback (residual appendix rows, when a shard matrix has no
@@ -6243,6 +6248,16 @@ _SIZING: dict[str, dict[str, Any]] = {
     "OPT68": {"model": "runner-min-only", "hit_rate": 0.0},  # broken step masked — reliability
     "OPT69": {"model": "runner-min-only", "hit_rate": 0.0},  # dead env vars — cosmetic
 }
+_SIZING = registered_mapping((
+    *_LEGACY_SIZING.items(),
+    *((p.id, p.sizing) for p in _REGISTERED_PATTERNS.values()
+      if p.sizing is not None and not callable(p.sizing)),
+))
+_REGISTERED_SIZERS = {
+    p.id: p.sizing for p in _REGISTERED_PATTERNS.values() if callable(p.sizing)
+}
+if _LEGACY_SIZING.keys() & _REGISTERED_PATTERNS.keys():
+    raise ValueError("a registered pattern still owns a legacy sizing model")
 
 # Patterns whose canonical fix inserts a SERIAL gate (build-once → fan-out,
 # artifact handoff). Per wall-clock-methodology.md §4 (serial-gate /
@@ -7602,6 +7617,10 @@ def _size_finding(f: dict[str, Any], crit: dict[str, Any],
     Every branch that leaves `runner_min_saving` at None (unsized) also stamps
     a literally true `runner_min_unsized_reason`; a branch that sizes the
     effect to zero sets 0.0 (`tests/test_unsized_reason_guard.py`)."""
+    registered_sizer = _REGISTERED_SIZERS.get(f.get("pattern"))
+    if registered_sizer is not None:
+        registered_sizer(f, crit, monthly_volume)
+        return
     if f.get("pattern") in _JOB_EXPANDING_EFFECT_PATTERNS:
         floor = f.get("runner_minute_setup_floor_s")
         if isinstance(floor, (int, float)) and floor > 0 and monthly_volume:
@@ -39613,6 +39632,11 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         next_id = max(next_id, max((int(f["id"][1:]) for f in new), default=next_id))
         findings.extend(new)
         findings_doc["findings"] = findings
+    append_collected_findings(findings, CollectedRuns(
+        root=root, workflows=_wf_docs, runs=sampled_runs_by_wf,
+        jobs=jobs_per_run_by_wf, volumes=vol_by_wf,
+        poles=tuple(drill_poles or poles), pole_logs=tuple(pole_logs),
+    ))
     _opt96_check_default_branch(findings_doc, default_branch)
     _ground_opt96(findings, drill_poles or poles, _wf_docs,
                   fetch_gaps={str(g.get("workflow_file")) for g in _sample_gaps()})
