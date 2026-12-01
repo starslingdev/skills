@@ -27,6 +27,7 @@ alias_note: 'Alias anchor: findings files stamped before the GFM anchor fix link
 The deterministic router stops there — it routes on **dominant category alone**, it does **not** inspect the repo's build config. Confirming a scoping mechanism exists is a per-candidate **reasoning step**, not part of detection:
 
 3. *(reasoning step, not auto-detected)* Before recommending the scope, verify the repo's tooling supports change-scoped execution (`turbo.json` / `nx.json` / `WORKSPACE` / `settings.gradle` present, or a `--changed`/`--onlyChanged`-capable test runner). If no such mechanism exists, this candidate is not actionable as written.
+4. *(reasoning step for import-graph selectors)* Report the measured selectable share over recent merged PRs: replay each diff against its merge base and count how often the selector picks fewer tests while preserving the full-run result. State the denominator and name the most-often-selected test files with their selection counts. If the share is low, check whether these tests import a broad entry point such as the root router or app bootstrap. When the comparison cannot be run, state why the share is unmeasured.
 
 **Why this is the most dangerous lever in the catalog.** Scoping trades correctness headroom for speed. Concretely it can:
 
@@ -48,6 +49,25 @@ The deterministic router stops there — it routes on **dominant category alone*
 1. Make a throwaway branch with a change the scoper should catch, such as a change in a shared package.
 2. Confirm that the affected jobs run.
 3. Then make a change that is deliberately hidden from the scoper's dependency graph, and confirm the run fails or runs everything rather than going green with nothing tested.
+
+**Runtime map for wide importers:** Consider a second selector if a handful of
+tests run on most PRs because they import a wide entry point. For those tests only,
+use a map of the source files each actually executed, recorded with coverage on a
+full run. Every other test keeps the import-graph selector. Refresh the map on
+every full run on the default branch and record the code revision it describes.
+Run the mapped tests whenever the map is missing, older than the code it describes,
+or cannot account for a changed file or a newly added test.
+
+Apply the full-run bypasses and parallel rollout below. Run the full suite in the
+merge queue or on every default-branch push. Deliberately hide a real change from
+the scoped selector and confirm the scoped gate goes red before relying on it.
+Compare pass/fail and coverage with the full run. Keep the existing selector or
+full suite if the coverage map cannot preserve that result.
+
+The [public sources in issue #510](https://github.com/starslingdev/skills/issues/510)
+describe a wide-importer case and a runtime map, without stating how the map was
+built or giving it a separate saving. The reported aggregate CI result covers
+five changes. Measure any saving for this recipe on the audited repository.
 
 **Mandatory guardrail (this pattern is invalid without it)**:
 

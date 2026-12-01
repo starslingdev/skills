@@ -1,0 +1,1 @@
+- **2026-12-01** — Measure over-selection before suggesting a coverage-recorded runtime map for the tests an import graph repeatedly selects (#510).
