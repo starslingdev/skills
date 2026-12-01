@@ -52,3 +52,30 @@ def test_collected_patterns_get_ids_from_the_current_findings():
     append_collected_findings(rows, CollectedRuns(*args, ({"path": "log"},)), records=records)
     assert [(finding["pattern"], finding["id"]) for finding in rows[4:]] == [
         ("OPT900", "f11"), ("OPT901", "f12")]
+
+
+def test_scan_cli_shares_one_module_with_its_detector_modules(tmp_path):
+    """`python3 scan.py` must not load a second copy of the scanner.
+
+    Detector modules import scanner primitives with `from scan import ...`.
+    When scan.py runs as a script it is `__main__`, so without an alias
+    that import executes scan.py again and the detector reads a copy whose
+    run-time globals the CLI never set.
+    """
+    import subprocess
+    import sys
+
+    workflows = tmp_path / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    (workflows / "ci.yml").write_text(
+        "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n"
+        "    strategy:\n      max-parallel: 1\n      matrix:\n        n: [1, 2]\n"
+        "    steps:\n      - run: echo ok\n", encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, "-X", "importtime", str(Path(scan.__file__)), "--root", str(tmp_path)],
+        capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert '"OPT23"' in proc.stdout
+    reimports = [line for line in proc.stderr.splitlines()
+                 if line.startswith("import time:") and line.rsplit("|", 1)[-1].strip() == "scan"]
+    assert not reimports, reimports
