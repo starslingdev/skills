@@ -21,14 +21,24 @@ _SCANNED = ("skills", "maintainers", ".github")
 def weak_hash_calls(source: str) -> list[int]:
     """Line numbers of weak-hash calls that do not pass `usedforsecurity=False`."""
     hits: list[int] = []
-    for node in ast.walk(ast.parse(source)):
+    tree = ast.parse(source)
+    # `from hashlib import md5 as digest` binds a weak hash under another name (Bandit resolves it).
+    aliases = {a.asname or a.name: a.name for node in ast.walk(tree)
+               if isinstance(node, ast.ImportFrom) and node.module == "hashlib"
+               for a in node.names}
+    for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         func = node.func
         name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+        if isinstance(func, ast.Name):
+            name = aliases.get(name, name)
         weak = name in _WEAK
-        if name == "new" and node.args and isinstance(node.args[0], ast.Constant):
-            weak = str(node.args[0].value).lower().replace("-", "") in _WEAK
+        if name == "new":
+            algo = node.args[0] if node.args else next(
+                (kw.value for kw in node.keywords if kw.arg == "name"), None)
+            if isinstance(algo, ast.Constant):
+                weak = str(algo.value).lower().replace("-", "") in _WEAK
         if not weak:
             continue
         opted_out = any(
@@ -44,6 +54,12 @@ def weak_hash_calls(source: str) -> list[int]:
     ("import hashlib\nhashlib.sha1(b'x').hexdigest()\n", [2]),
     ("import hashlib\nhashlib.md5(b'x')\n", [2]),
     ("import hashlib\nhashlib.new('sha1', b'x')\n", [2]),
+    ("import hashlib\nhashlib.new('SHA1')\n", [2]),
+    ("import hashlib\nhashlib.new(name='md5')\n", [2]),
+    ("from hashlib import sha1\nsha1(b'x')\n", [2]),
+    ("from hashlib import md5 as digest\ndigest(b'x')\n", [2]),
+    ("from hashlib import md5 as digest\ndigest(b'x', usedforsecurity=False)\n", []),
+    ("import hashlib as h\nh.md5(b'x')\n", [2]),
     ("import hashlib\nhashlib.sha1(b'x', usedforsecurity=True)\n", [2]),
     ("import hashlib\nhashlib.sha1(b'x', usedforsecurity=False)\n", []),
     ("import hashlib\nhashlib.sha256(b'x')\n", []),
