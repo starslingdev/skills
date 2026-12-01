@@ -1,0 +1,89 @@
+"""Pattern records loaded from the installed skill, never from the audited tree."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from importlib import import_module
+import json
+from pathlib import Path
+import re
+from types import MappingProxyType
+from typing import Any
+
+
+@dataclass(frozen=True)
+class Pattern:
+    id: str
+    kind: str
+    detect: Callable[..., Iterable[Any]]
+    fix_meta: Mapping[str, dict[str, Any]] = field(default_factory=dict)
+    sizing: Mapping[str, Any] | Callable[..., None] | None = None
+    absence_steps: bool = False
+
+
+@dataclass(frozen=True)
+class CollectedRuns:
+    """Read-only inputs available once the collection and pole-log passes finish."""
+
+    root: Path | None
+    workflows: Mapping[str, Any]
+    runs: Mapping[str, Any]
+    jobs: Mapping[str, Any]
+    volumes: Mapping[str, int]
+    poles: tuple[dict[str, Any], ...]
+    pole_logs: tuple[dict[str, Any], ...]
+
+
+def _discover() -> dict[str, Pattern]:
+    directory = Path(__file__).resolve().parent
+    manifest = directory.parents[1] / "install-manifest.json"
+    inventory = json.loads(manifest.read_text(encoding="utf-8"))["files"]
+    installed = set(inventory)
+    entries: dict[str, Pattern] = {}
+    for path in sorted(directory.glob("opt*.py")):
+        match = re.fullmatch(r"opt([1-9]\d*)_[a-z0-9_]+", path.stem)
+        if match is None or f"scripts/detectors/{path.name}" not in installed:
+            continue
+        if path.is_symlink():
+            raise ValueError(f"detector module must be a regular file: {path.name}")
+        pattern = getattr(import_module(f".{path.stem}", __name__), "PATTERN", None)
+        if not isinstance(pattern, Pattern) or pattern.id != f"OPT{match[1]}":
+            raise ValueError(f"detector module has an invalid pattern record: {path.name}")
+        if pattern.id in entries:
+            raise ValueError(f"{pattern.id} is registered twice")
+        if (pattern.kind not in {"static", "per-file", "log", "measured"}
+                or not callable(pattern.detect)
+                or (pattern.absence_steps and pattern.kind not in {"static", "per-file"})):
+            raise ValueError(f"{pattern.id} has an invalid detector kind, callable or absence policy")
+        entries[pattern.id] = pattern
+    return dict(sorted(entries.items(), key=lambda entry: int(entry[0][3:])))
+
+
+PATTERNS = MappingProxyType(_discover())
+
+
+def registered_mapping(values: Iterable[tuple[str, Any]]) -> dict[str, Any]:
+    """Build a registry without silently replacing a duplicate key."""
+    registry: dict[str, Any] = {}
+    for key, value in values:
+        if key in registry:
+            raise ValueError(f"{key} is registered twice")
+        registry[key] = value
+    return registry
+
+
+def append_collected_findings(findings: list[dict[str, Any]], context: CollectedRuns,
+                              *, records: Mapping[str, Pattern] = PATTERNS) -> None:
+    """Run collection detectors and assign ids once, independent of the detector."""
+    patterns = [record for record in records.values() if record.kind == "measured"
+                or (record.kind == "log" and context.pole_logs)]
+    if not patterns:
+        return
+    next_id = max((int(fid[1:]) for finding in findings
+                   for fid in [str(finding.get("id") or "")]
+                   if fid.startswith("f") and fid[1:].isdigit()), default=0)
+    for pattern in patterns:
+        for finding in pattern.detect(context):
+            next_id += 1
+            findings.append({**finding, "id": f"f{next_id}", "pattern": pattern.id})

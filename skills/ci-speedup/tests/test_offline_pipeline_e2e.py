@@ -1913,7 +1913,16 @@ def test_offline_pipeline_scan_collect_render_verify(tmp_path):
         assert _fi["sizing_basis"] == "uncredited" and _fi["wall_clock_p50_s"] is None
         assert _fi["tool_swap"]["tools"][0]["fit"] == "dual-run", _fi
         assert f'<a id="opt84-{_fi["id"]}"></a>' in report, _fi["id"]
-    o84 = [f for f in _o84_all if f not in _o84_inst]
+    _o84_test = [f for f in _o84_all
+                 if [t["row"] for t in f["tool_swap"]["tools"]] == ["test"]]
+    assert sorted((f["tool_swap"]["job"], f["tool_swap"]["step"],
+                   f["tool_swap"]["ceiling_s"]) for f in _o84_test) == [
+        ("quality", "Unit tests", 25.0), ("test", "Run tests", 140.0)], _o84_test
+    for f in _o84_test:
+        assert f["risk"] == "HIGH" and f["runner_min_saving"] is None
+        assert f["tool_swap"]["tools"][0]["fit"] == "dual-run"
+        assert report.count(f'<a id="opt84-{f["id"]}"></a>') == 1
+    o84 = [f for f in _o84_all if f not in _o84_inst and f not in _o84_test]
     assert len(o84) == 1, (data.get("opt84_withheld_by_gate"),
                            data.get("opt84_withheld_candidates"))
     f84 = o84[0]
@@ -1944,9 +1953,8 @@ def test_offline_pipeline_scan_collect_render_verify(tmp_path):
     # reason: `prep`'s `npm run build` names a script the corpus package.json
     # does not declare and `quality`'s `npx tsc --noEmit` sits in a package that
     # declares no `typescript` (both HELD BACK, listed with job and step);
-    # `quality`'s Biome lint is not in the table, and `verify` / `test` have no
-    # heavy scan or build step (verdicts, counted only); `test`'s heavy `npm ci`
-    # is now the install row's finding above, so only `verify` stays a verdict.
+    # `quality`'s Biome lint is not in the table, and `verify` has no
+    # qualifying step. The heavy test steps and installs are asserted above.
     assert data.get("opt84_withheld_by_gate") == {
         "script_unresolvable": 1, "typescript_version_unreadable": 1,
         "tool_not_in_table": 1, "no_candidate_step": 1}, data.get("opt84_withheld_by_gate")

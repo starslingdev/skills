@@ -4184,6 +4184,26 @@ order of preference:
    matched" with no analysis block, and the renderer says that phrase only for a real gap
    (a captured log, no covering pattern, no analysis yet).
 
+### Detector modules
+
+A new detector defines `PATTERN` in `scripts/detectors/opt<N>_<name>.py`.
+The record owns the OPT ID, dispatch kind, detector callable, fix metadata,
+sizing model or callable, and whether it relies on proving a step is absent.
+The installed file inventory controls which modules can be imported.
+
+Static and per-file detectors return scanner hits and are assigned IDs by
+the scanner. Log and measured detectors consume the collected workflow,
+run, job, and pole data and return finding payloads. The collector assigns
+their IDs after the legacy findings and before shared sizing. Log detectors
+run only when the capture pass returned logs.
+
+The ownership test checks every catalog ID against the legacy owners and
+the module records. Remove the legacy entries when migrating a pattern.
+A static or per-file record must be catalogued as `class: static`,
+because the per-file pass dispatches only those entries; a second test
+fails otherwise.
+OPT23 is the first migration.
+
 ## 13. Cross-references
 
 - [`SKILL.md`](SKILL.md) - the canonical contract (phases, admission gate,

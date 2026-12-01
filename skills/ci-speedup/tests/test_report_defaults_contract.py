@@ -85,6 +85,7 @@ REQUIRED_VERIFIER_MIRRORS = {
     "verify_report.py:_VR_OPT84_MIN_STEP_S",
     "verify_report.py:_VR_OPT84_MIN_SHARE",
     "verify_report.py:_VR_OPT84_INSTALL_MIN_SHARE",
+    "verify_report.py:_VR_OPT84_TEST_MIN_SHARE",
     "verify_report.py:_VR_CACHE_TAIL_MIN_FRAC",
     "verify_report.py:_VR_CACHE_COLD_MISS_PCT",
     "verify_report.py:_VR_CACHE_FLOOR_BY_FIX_KEY",
@@ -188,6 +189,7 @@ REQUIRED_CURRENT_SOURCES = {
     "collect_runs.py:_OPT84_MIN_SHARE": 0.0,
     "collect_runs.py:_OPT84_MIN_STEP_S": 20.0,
     "collect_runs.py:_OPT84_INSTALL_MIN_SHARE": 0.15,
+    "collect_runs.py:_OPT84_TEST_MIN_SHARE": 0.15,
     "collect_runs.py:_OPT105_MIN_DUPLICATE_STEP_S": 20.0,
     "collect_runs.py:_OPT105_MIN_JOB_SHARE": 0.15,
     "collect_runs.py:_OPT106_MIN_JOB_SHARE": 0.2,
@@ -261,6 +263,7 @@ REQUIRED_CURRENT_SOURCES = {
     "verify_report.py:_VR_OPT84_MIN_SHARE": 0.0,
     "verify_report.py:_VR_OPT84_MIN_STEP_S": 20.0,
     "verify_report.py:_VR_OPT84_INSTALL_MIN_SHARE": 0.15,
+    "verify_report.py:_VR_OPT84_TEST_MIN_SHARE": 0.15,
     "verify_report.py:_VR_OPT106_MIN_JOB_SHARE": 0.2,
     "verify_report.py:_VR_OPT106_MIN_PROFILE_S": 30.0,
     "verify_report.py:_VR_OPT106_MIN_STEP_SHARE": 0.15,
@@ -414,7 +417,9 @@ def test_report_defaults_machine_contract_matches_the_engine():
         for p in [SKILL / "CHANGELOG.md", *sorted((SKILL / "changelog.d").glob("*.md"))]
         if p.name != "README.md")
     assert REQUIRED_VERIFIER_MIRRORS <= sources
-    assert documented_sources == REQUIRED_CURRENT_SOURCES
+    # Preserve the existing reader-facing pins. Additional sources are loaded
+    # from the document and checked against the engine below.
+    assert REQUIRED_CURRENT_SOURCES.items() <= documented_sources.items()
     assert REQUIRED_PROVISIONAL_SOURCES.items() <= planned_sources.items()
     for key, row in contract.items():
         for source, expected in row.get("sources", {}).items():

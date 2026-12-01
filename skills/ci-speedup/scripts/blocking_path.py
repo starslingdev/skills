@@ -42,6 +42,7 @@ if str(_DIR) not in sys.path:
     sys.path.insert(0, str(_DIR))
 
 import pr_lifecycle
+from detectors import PATTERNS as _REGISTERED_PATTERNS, registered_mapping
 from installed_skill import release_suffix
 
 import claims  # same-skill module; typed claims layer (increment 1: headline family)
@@ -5055,7 +5056,7 @@ _VERIFICATION_BAR_LINES = [
 ]
 
 
-_FIX_META: dict[str, dict[str, Any]] = {
+_LEGACY_FIX_META: dict[str, dict[str, Any]] = {
     "xcode-ci-build-shape": {
         "cause": "The CI Xcode build writes an index store no later step reads, or a generic simulator destination leaves more than one architecture in the build.",
         "look": "Inspect the exact xcodebuild action, destination, runner architecture and whether any later step consumes the index store. Separate simulator test builds from archive/release builds.",
@@ -5885,11 +5886,21 @@ _FIX_META: dict[str, dict[str, Any]] = {
 # Test and build duplicates share the investigation recipe but retain distinct
 # leaf identities so category reconciliation and report verification cannot let
 # one kind crown the other's measured pole.
-_FIX_META["within-job-duplicate-test"] = _FIX_META["within-job-duplicate-work"]
-_FIX_META["within-job-duplicate-build"] = _FIX_META["within-job-duplicate-work"]
-_FIX_META["per-item-build-startup"] = _FIX_META["per-invocation-startup"]
-_FIX_META["per-item-scan-startup"] = _FIX_META["per-invocation-startup"]
-_FIX_META["per-case-worker-pool-startup"] = _FIX_META["per-invocation-startup"]
+_LEGACY_FIX_META["within-job-duplicate-test"] = _LEGACY_FIX_META["within-job-duplicate-work"]
+_LEGACY_FIX_META["within-job-duplicate-build"] = _LEGACY_FIX_META["within-job-duplicate-work"]
+_LEGACY_FIX_META["per-item-build-startup"] = _LEGACY_FIX_META["per-invocation-startup"]
+_LEGACY_FIX_META["per-item-scan-startup"] = _LEGACY_FIX_META["per-invocation-startup"]
+_LEGACY_FIX_META["per-case-worker-pool-startup"] = _LEGACY_FIX_META["per-invocation-startup"]
+
+
+def _with_registered_fixes(legacy: dict[str, dict[str, Any]],
+                           registered: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return registered_mapping((*legacy.items(), *registered.items()))
+
+
+_FIX_META = _with_registered_fixes(_LEGACY_FIX_META, registered_mapping(
+    item for pattern in _REGISTERED_PATTERNS.values() for item in pattern.fix_meta.items()
+))
 
 
 def _fix_meta_for_leaf(leaf: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -13442,6 +13453,16 @@ _OPT84_INSTALL_RECIPE = (
     "the dependency-update bot) and move each one; then commit `bun.lock` with the "
     "`package.json` changes the migration made, switch CI to `bun ci`, and delete "
     "the old lockfile in its own commit")
+_OPT84_TEST_RECIPE = (
+    "Test runner swap, side by side: Bun changes the runtime under test. Keep the "
+    "existing Vitest or Jest imports where Bun supports them. Run both runners on "
+    "the same commits and compare file counts, test counts, skips and failures "
+    "before removing the old runner. Check mocking and hoisting, fake timers, "
+    "snapshots, DOM environments, setupFiles, workspace projects and coverage "
+    "output. Keep incompatible files on the old runner in their own step until "
+    "they match. If files share module state, reset state after every file and "
+    "randomize file order to surface leaks (OPT78)")
+_OPT84_TEST_REPLACEMENT = "changes both the runner and the runtime under test"
 # What each tool row says the target is. Never "a drop-in": that is a fit, and
 # the row's own `fit:` says whether this repo's use of the tool is one (a
 # dual-run or an OPT82-first row is not).
@@ -13458,6 +13479,7 @@ _OPT84_DOCS_URLS: dict[str, str] = {
     "eslint": "https://oxc.rs/docs/guide/usage/linter.html",
     "tsc": "https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/",
     "install": "https://bun.com/docs/pm/cli/install",
+    "test": "https://bun.com/docs/test",
 }
 # The target's migration guide, per row (None: the row has none). The engine
 # stamps `migration_docs_url` from the same `_OPT84_DOCS` table; when the stamp
@@ -13467,12 +13489,13 @@ _OPT84_MIGRATION_DOCS_URLS: dict[str, "str | None"] = {
     "eslint": "https://oxc.rs/docs/guide/usage/linter/migrate-from-eslint.html",
     "tsc": None,
     "install": "https://bun.com/docs/pm/lockfile",
+    "test": "https://bun.com/docs/guides/test/migrate-from-jest",
 }
 _OPT84_SOURCE_NAME = {"prettier": "Prettier", "eslint": "ESLint", "tsc": "tsc",
-                      "install": "npm / pnpm / Yarn install"}
+                      "install": "npm / pnpm / Yarn install", "test": "Vitest / Jest"}
 _OPT84_TARGET_NAME = {"prettier": "oxfmt", "eslint": "oxlint",
                       "tsc": "TypeScript 7 (`typescript@^7`)",
-                      "install": "`bun install`"}
+                      "install": "`bun install`", "test": "`bun test`"}
 
 
 def _opt84_findings(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -13587,10 +13610,13 @@ def _opt84_card(f: dict[str, Any], catalog_url: str) -> list[str]:
                                   for reason in t.get("fit_reasons") or [])
         replacement = ("is a benchmark candidate with Vue-compatible tooling"
                        if vue else _OPT84_REPLACEMENT)
+        if row == "test":
+            replacement = _OPT84_TEST_REPLACEMENT
+        publication = (rng if row == "test" else
+                       f"published range {rng}, the catalog's number, not this repo's")
         line = (f"- **{src} → {tgt}:** runs "
                 f"`{_flatten_cell(str(t.get('leaf_command') or ''))}`; {tgt} "
-                f"{replacement} (published range {rng}, "
-                f"the catalog's number, not this repo's); fit: {_opt84_fit_words(t)}; "
+                f"{replacement} ({publication}); fit: {_opt84_fit_words(t)}; "
                 f"docs: {_flatten_cell(str(t.get('docs_url') or ''))}"
                 + (f"; migration guide: {_flatten_cell(mig)}"
                    if isinstance(mig, str) and mig.strip() else ""))
@@ -13604,6 +13630,8 @@ def _opt84_card(f: dict[str, Any], catalog_url: str) -> list[str]:
     bench = _opt84_bench_pairs(tools)
     if any(str(t.get("row") or "") == "install" for t in tools):
         out.append(f"- **{_OPT84_INSTALL_RECIPE}.**")
+    if any(t.get("row") == "test" for t in tools):
+        out.append(f"- **{_OPT84_TEST_RECIPE}.**")
     monthly_ceiling = _num(f.get("runner_min_saving_ceiling"))
     if monthly_ceiling is not None and monthly_ceiling > 0:
         minute_effect = (f"runner-minute saving: at most {monthly_ceiling:.1f} min/mo "

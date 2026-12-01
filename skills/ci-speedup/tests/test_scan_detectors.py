@@ -939,6 +939,161 @@ jobs:
     assert "OPT16" not in _scan_one(tmp_path, neg)
 
 
+@pytest.mark.parametrize(("command", "filename", "config"), [
+    ("pnpm exec vitest run", "vitest.config.ts",
+     "export default defineConfig({ test: { sequence: { shuffle: false } } })"),
+    ("npx jest", "jest.config.cjs", "module.exports = {testEnvironment: 'node'}"),
+])
+def test_opt25_builtin_runner_shards_warn_without_a_sequencer(
+    tmp_path: Path, command: str, filename: str, config: str,
+):
+    _write_workflow(tmp_path, "ci.yml", f"""on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        shard: [1, 2]
+    steps:
+      - run: {command} --shard=${{{{ matrix.shard }}}}/2
+""")
+    (tmp_path / filename).write_text(config, encoding="utf-8")
+    rows = [row for row in _scan(tmp_path)["findings"]
+            if row["pattern"] == "OPT25" and row.get("positional_splitter_static")]
+    assert len(rows) == 1
+    assert rows[0]["affected_jobs"] == ["test"]
+    assert "per-file durations" in rows[0]["fix_strategy"]
+    assert rows[0]["runner_min_saving"] is None
+
+
+@pytest.mark.parametrize(("specifier", "comparator", "expected"), [
+    ("./sequencer.js", "b.path.length - a.path.length", True),
+    ("./sequencer.js", "timings[b.path] - timings[a.path]", False),
+    ("./sequencer.js", "cost(b) - cost(a)", False),
+    ("@example/ci-sequencer", "", False),
+    ("./missing.js", "", False),
+])
+def test_opt25_builtin_shards_follow_readable_sequencer_sort(
+    tmp_path: Path, specifier: str, comparator: str, expected: bool,
+):
+    _write_workflow(tmp_path, "ci.yml", """on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        shard: [1/2, 2/2]
+    steps:
+      - run: vitest run --shard "${{ matrix.shard }}"
+""")
+    (tmp_path / "vitest.config.ts").write_text(
+        f"import Sequencer from {specifier!r};\n"
+        "export default defineConfig({test: {sequence: {sequencer: Sequencer}}})",
+        encoding="utf-8",
+    )
+    if comparator:
+        (tmp_path / "sequencer.js").write_text(
+            "const cost = (test) => timings[test.path];\n"
+            "export default class Sequencer {\n"
+            "  shard(tests, options) {\n"
+            f"    const files = tests.sort((a, b) => {comparator});\n"
+            "    return files.slice(options.shardIndex, options.shardCount);\n"
+            "  }\n}\n", encoding="utf-8",
+        )
+    rows = [row for row in _scan(tmp_path)["findings"]
+            if row["pattern"] == "OPT25" and row.get("positional_splitter_static")]
+    assert bool(rows) is expected
+
+
+@pytest.mark.parametrize("run", [
+    "npx jest --shard 1/2 --testSequencer @example/ci",
+    "vitest run --shard=${{ inputs.shard }}",
+    "echo vitest run --shard=1/2",
+    "vitest list --shard=1/2",
+])
+def test_opt25_builtin_shards_withhold_ambiguous_commands(tmp_path: Path, run: str):
+    _write_workflow(tmp_path, "ci.yml", f"""on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        shard: [1, 2]
+    steps:
+      - run: {run}
+""")
+    assert not [row for row in _scan(tmp_path)["findings"] if row["pattern"] == "OPT25"]
+
+
+_OPT25_GREEDY_PACKER = """class Sequencer {
+  shard(tests, { shardIndex, shardCount }) {
+    const items = tests.map((test) => ({ test, w: durations[test.path] ?? 1 }));
+    items.sort((x, y) => y.w - x.w || x.test.path.localeCompare(y.test.path));
+    const loads = Array(shardCount).fill(0);
+    const mine = [];
+    for (const item of items) {
+      const lightest = loads.indexOf(Math.min(...loads));
+      loads[lightest] += item.w;
+      if (lightest === shardIndex - 1) mine.push(item.test);
+    }
+    return mine;
+  }
+}
+module.exports = Sequencer;
+"""
+
+
+@pytest.mark.parametrize("files", [
+    # A preset can set testSequencer; an unread package preset is unclassified.
+    {"jest.config.js": "module.exports = { preset: '@example/jest-preset' }"},
+    {"package.json": json.dumps({"jest": {"preset": "@example/jest-preset"}})},
+    # A greedy packer reads recorded times outside the comparator's own field.
+    {"jest.config.js": "module.exports = { testSequencer: './sequencer.js' }",
+     "sequencer.js": _OPT25_GREEDY_PACKER},
+])
+def test_opt25_builtin_shards_withhold_unread_preset_or_measured_packer(
+    tmp_path: Path, files: dict[str, str],
+):
+    _write_workflow(tmp_path, "ci.yml", """on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        shard: [1, 2]
+    steps:
+      - run: npx jest --shard=${{ matrix.shard }}/2
+""")
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    assert not [row for row in _scan(tmp_path)["findings"] if row["pattern"] == "OPT25"]
+
+
+@pytest.mark.parametrize("run", [
+    "npm test -- --shard=${{ matrix.shard }}/2",
+    "npm t -- --shard=${{ matrix.shard }}/2",
+    "pnpm test --shard=${{ matrix.shard }}/2",
+    "yarn test --shard=${{ matrix.shard }}/2",
+])
+def test_opt25_builtin_shards_follow_the_test_script_shorthand(tmp_path: Path, run: str):
+    _write_workflow(tmp_path, "ci.yml", f"""on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        shard: [1, 2]
+    steps:
+      - run: {run}
+""")
+    (tmp_path / "package.json").write_text(
+        json.dumps({"scripts": {"test": "jest"}, "jest": {"preset": "ts-jest"}}),
+        encoding="utf-8")
+    rows = [row for row in _scan(tmp_path)["findings"]
+            if row["pattern"] == "OPT25" and row.get("positional_splitter_static")]
+    assert len(rows) == 1
+
+
 def test_opt25_finds_sorted_positional_shard_splitter(tmp_path: Path):
     _write_workflow(tmp_path, "ci.yml", "name: x\non: push\njobs: {}\n")
     scripts = tmp_path / "scripts"

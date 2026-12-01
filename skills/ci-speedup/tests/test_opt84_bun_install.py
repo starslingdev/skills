@@ -49,14 +49,14 @@ def _doc(run, runs_on="ubuntu-latest"):
         "name": "Test", "runs-on": runs_on,
         "steps": [{"uses": "actions/checkout@v4"},
                   {"name": _STEP, "run": run},
-                  {"name": "Run tests", "run": "pnpm test"}]}}}
+                  {"name": "Package output", "run": "tar -cf output.tar dist"}]}}}
 
 
 def _pole(step_p50=90.0, job_p50=240.0, category="install"):
     return {"check": "Test", "workflow_file": _WF, "job": "Test", "job_p50_s": job_p50,
             "steps": [{"step": "Set up job", "category": "setup", "p50_s": 5.0},
                       {"step": _STEP, "category": category, "p50_s": step_p50},
-                      {"step": "Run tests", "category": "test",
+                      {"step": "Package output", "category": "other",
                        "p50_s": round(job_p50 - step_p50 - 5.0, 1)}]}
 
 
