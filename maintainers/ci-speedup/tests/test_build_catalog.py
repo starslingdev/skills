@@ -206,7 +206,7 @@ def _repo_copy(tmp_path: Path) -> Path:
     src, dst = _REPO / "skills" / "ci-speedup", root / "skills" / "ci-speedup"
     for sub in ("scripts", "references", "evals"):
         shutil.copytree(src / sub, dst / sub, ignore=shutil.ignore_patterns("__pycache__"))
-    for name in ("SKILL.md", "ARCHITECTURE.md"):
+    for name in ("SKILL.md", "ARCHITECTURE.md", "install-manifest.json"):
         shutil.copy2(src / name, dst / name)
     return root
 
