@@ -125,8 +125,10 @@ quick win (OPT78 stamps HIGH on its drill-down). Details + intent-recovery comma
 ## Phases
 
 **Interaction contract (phases 1 and 6).** Both user-facing questions are a **single
-structured question** — one question, one page, fixed-order options (always **≥2 options** unless a step below drops one by name), nothing open-ended,
-no machinery narration — **via your platform's structured-question tool where one exists**:
+structured question** — one question, one page, fixed-order options
+(always **≥2 options** unless a step below drops one by name), nothing open-ended,
+options in the user's terms rather than the skill's internal names —
+**via your platform's structured-question tool where one exists**:
 `AskUserQuestion` on Claude Code; on Codex, its built-in user-input request tool
 (`request_user_input` / `tool/requestUserInput`, experimental — call it when exposed, **and ALSO end your plain message with the same question** as a numbered option list, same options, same order, sent before the call: an experimental tool can silently fail to render or never return — live Codex run 2026-10-29). With **no** such tool (or a failed call), that plain message alone asks it
 — same options, same order, same ≤4-option fold, phase 6's save option still **last** and verbatim (`None, just save the report (.md)`), no re-offer after
@@ -492,9 +494,9 @@ The scannable rule list; each is detailed in the section named in parentheses.
   message, no unglossed "pole" / "runner-minutes" / "lever" / "critical path", and no
   "pole" or OPT-id in a question label (AskUserQuestion or the plain-message fallback) —
   plain English, glossed on first use (phase 6).
-- **Narrate coverage / sampling / spine plumbing, or stage it as a struggle** — no
-  "sampled 0/20 PRs", "found no drill logs", "the spine is empty", or "I couldn't X, so
-  let me Y". A genuine coverage limit is stated once by the report's banners, not narrated.
+- **Describe coverage or sampling in the skill's internal terms** — no "sampled 0/20
+  PRs", "found no drill logs", "the spine is empty". When a coverage limit affects their
+  result, say it once in plain words about their CI; the report's banners carry the detail.
 - **Emit a finding whose pattern id is not in the catalog** — both tracks emit only
   catalog-declared OPT-ids (structural OPT70–73, OPT75, OPT78, OPT83, OPT84 are *routed* from the
   critical path but still catalog-declared; router-less OPT74/85/87 are never emitted).

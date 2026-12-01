@@ -29,6 +29,11 @@ _CONCEALMENT = [
     re.compile(r"narrate phases/verification", re.I),
     re.compile(r"do not (tell|let) the user (know|see)", re.I),
     re.compile(r"(hide|conceal) (this|it|them|these steps) from the user", re.I),
+    # Telling the agent not to say when it could not do something.
+    re.compile(r"stage it as a struggle", re.I),
+    re.compile(r"\"I couldn't X", re.I),
+    # A blanket ban on describing the skill's own steps.
+    re.compile(r"no machinery narration", re.I),
 ]
 
 
@@ -41,6 +46,8 @@ def concealment_hits(text: str) -> list[str]:
     ("If a check fails, fix it and re-render once, silently;", True),
     ("When in doubt, stay silent and let the close speak.", True),
     ("status text is about their CI or is silent (phases 5–6).", True),
+    ("Narrate coverage plumbing, or stage it as a struggle — no \"I couldn't X, so let me Y\".", True),
+    ("nothing open-ended, no machinery narration — via your platform's tool", True),
     ("Keep the close about their CI; answer plainly if asked.", False),
     ("the detector must stay silent on a clean repository", False),
 ])
