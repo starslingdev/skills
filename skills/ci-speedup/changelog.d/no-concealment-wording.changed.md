@@ -1,0 +1,1 @@
+- **2026-12-01** — The skill no longer tells the agent to run its verification steps silently or never to mention them. It keeps the chat summary about the user's CI, says in one line when a failed check changed the report, and answers plainly when the user asks what ran (#528).
