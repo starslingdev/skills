@@ -111,6 +111,7 @@ def _finding(tools=None, fid="f84"):
                               for t in tools) else "MEDIUM",
         "guardrail": "g", "rollout": "r", "workflow_file": _WF,
         "affected_jobs": ["Lint"], "wall_clock_p50_s": None, "runner_min_saving": None,
+        "runner_min_unsized_reason": "the 30-day workflow run count is unavailable",
         "tool_swap": {
             "kind": "opt84_tool_swap", "job": "Lint", "yaml_job": "lint",
             "workflow_file": _WF, "pole_check": "Lint", "job_p50_s": 162.0,
@@ -591,6 +592,37 @@ def test_test_runner_card_keeps_runtime_coverage_and_state_rails(tmp_path):
     broken = report.replace("reset state after every file", "reuse module state")
     c = _check(tmp_path, doc, broken)
     assert not c.ok and "missing coverage or state guardrails" in c.detail
+
+
+def test_opt84_caps_detailed_held_back_steps():
+    doc = {"opt84_step_verdicts": [
+        {"workflow_file": _WF, "job": "Lint", "step": f"Check {index}",
+         "gate": "tsc_emits_not_in_v1"} for index in range(7)
+    ]}
+    line = bp._withheld_candidates_line(
+        doc, bp._OPT84_WITHHELD_DOC_KEY, "candidate long pole step(s)")
+    assert "and 2 more" in line
+    assert "Check 4" in line and "Check 5" not in line
+
+
+def test_opt84_verifier_rejects_a_missing_runner_minute_line(tmp_path):
+    doc, report = _doc_and_report()
+    stripped = "\n".join(line for line in report.splitlines() if "runner-minute saving:" not in line)
+    c = _check(tmp_path, doc, stripped)
+    assert not c.ok and "runner-minute" in c.detail
+
+
+def test_opt84_verifier_rejects_a_ceiling_from_the_wrong_monthly_count(tmp_path):
+    f = _finding()
+    f.pop("runner_min_unsized_reason")
+    f["tool_swap"]["workflow_runs_30d"] = 10
+    f["runner_min_saving_ceiling"] = 8.7
+    doc, report = _doc_and_report(f)
+    doc["per_workflow_monthly_volume"] = {_WF: 10}
+    assert _check(tmp_path, doc, report).ok
+    doc["per_workflow_monthly_volume"] = {_WF: 20}
+    check = _check(tmp_path, doc, report)
+    assert not check.ok and "different 30-day workflow count" in check.detail
 
 
 def test_verifier_passes_a_deferred_tool_with_its_opt82_finding(tmp_path):

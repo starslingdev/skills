@@ -2222,6 +2222,8 @@ def _chain_facts_for_pr(
     caps: dict[str, float],
     job_graph: "dict[str, dict[str, dict[str, Any]]] | None",
     crit_by_wf: dict[str, dict[str, Any]],
+    *,
+    output_nodes: dict[tuple[str, str], str] | None = None,
 ) -> "dict[str, Any] | None":
     """ENG-1 PR-N1: the per-PR chain TIMING facts — the longest path through each
     workflow-local `needs:` DAG, path length = sum of the members' CAPPED spans
@@ -2255,7 +2257,7 @@ def _chain_facts_for_pr(
     node_checks: dict[tuple[str, str], list[str]] = {}
     peers: list[str] = []
     for name in sorted(capped):
-        node = _check_to_job_node(name, graph, crit_by_wf)
+        node = _check_to_job_node(name, graph, crit_by_wf, output_nodes=output_nodes)
         if node is None:
             peers.append(name)
         else:
@@ -2544,6 +2546,8 @@ def _stamp_chain_facts(
     job_graph: "dict[str, dict[str, dict[str, Any]]] | None",
     crit_by_wf: dict[str, dict[str, Any]],
     sha_intervals: "dict[str, dict[str, tuple[str, str]]]",
+    *,
+    output_nodes_by_sha: dict[str, dict[tuple[str, str], str]] | None = None,
 ) -> "list[dict[str, Any]]":
     """PR-N2 requirement (i), as a pure seam so its revert turns a unit test
     red: BOTH legs of the chain cross-check are scoped to the SPINE's check
@@ -2555,7 +2559,10 @@ def _stamp_chain_facts(
     out: list[dict[str, Any]] = []
     for sha, sha_checks in zip(repr_shas, per_sha_checks):
         scoped = {n: v for n, v in sha_checks.items() if n in spine_checks}
-        cf = _chain_facts_for_pr(scoped, caps, job_graph, crit_by_wf)
+        cf = _chain_facts_for_pr(
+            scoped, caps, job_graph, crit_by_wf,
+            output_nodes=(None if output_nodes_by_sha is None
+                          else output_nodes_by_sha.get(sha, {})))
         if cf is None:
             continue
         intervals = {n: iv for n, iv in (sha_intervals.get(sha) or {}).items()
@@ -11309,6 +11316,18 @@ def _opt25_family(variant: str) -> str | None:
     return ", ".join(parts)
 
 
+def _matrix_output_source(job: dict[str, Any]) -> tuple[str, str] | None:
+    """Read a direct needs output used as a matrix or its include list."""
+    strategy = job.get("strategy")
+    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+    if isinstance(matrix, dict):
+        matrix = matrix.get("include")
+    match = _re.fullmatch(
+        r"\s*\$\{\{\s*fromJSON\(\s*needs\.([\w-]+)\.outputs\.([\w-]+)\s*\)\s*\}\}\s*",
+        matrix, _re.IGNORECASE) if isinstance(matrix, str) else None
+    return (match[1], match[2]) if match else None
+
+
 def _opt25_planner_knobs(base: str, workflow_doc: dict[str, Any]) -> list[str]:
     """Follow matrix -> job output -> producing step, never execute repo code."""
     import shlex
@@ -11322,18 +11341,15 @@ def _opt25_planner_knobs(base: str, workflow_doc: dict[str, Any]) -> list[str]:
                         and _matrix_base_name(str(job["name"])) == base))]
     if len(matches) != 1:
         return []
-    strategy = matches[0].get("strategy") or {}
-    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
-    producer = _re.fullmatch(
-        r"\s*\$\{\{\s*fromJSON\(\s*needs\.([\w-]+)\.outputs\.([\w-]+)\s*\)\s*\}\}\s*",
-        matrix or "") if isinstance(matrix, str) else None
+    producer = _matrix_output_source(matches[0])
     if not producer:
         return []
-    job = jobs.get(producer[1]) or {}
+    producer_key, output_key = producer
+    job = jobs.get(producer_key) or {}
     if not isinstance(job, dict):
         return []
     outputs = job.get("outputs") or {}
-    expression = outputs.get(producer[2], "") if isinstance(outputs, dict) else ""
+    expression = outputs.get(output_key, "") if isinstance(outputs, dict) else ""
     step_ref = _re.fullmatch(
         r"\s*\$\{\{\s*steps\.([\w-]+)\.outputs\.[\w-]+\s*\}\}\s*", str(expression))
     if not step_ref:
@@ -12204,6 +12220,155 @@ def _opt97_job(doc: dict[str, Any], name: str) -> tuple[str, dict[str, Any]] | N
     return candidates[0] if len(candidates) == 1 else None
 
 
+# Workflow file -> head SHAs whose copy of that file is byte-identical to the
+# YAML this collection parsed (`collect` fills it once per collection). A run
+# from any other revision may carry jobs the current YAML no longer declares,
+# so an output-named matrix never claims that run's unnamed jobs (#514).
+_OUTPUT_MATRIX_CURRENT_HEADS: dict[str, set[str]] = {}
+
+
+def _git_blob_sha(data: bytes) -> str:
+    """The git blob id of `data`, the identity the contents API reports."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _job_head_sha(job: dict[str, Any]) -> str:
+    return str(job.get("head_sha") or job.get("_run_head_sha") or "")
+
+
+def _static_matrix_job_names(spec: dict[str, Any]) -> set[str] | None:
+    """Every name a `name: ${{ matrix.<key> }}` job over a literal matrix can
+    render, or None when the matrix cannot be read without guessing."""
+    name = spec.get("name")
+    key = _re.fullmatch(r"\s*\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}\s*",
+                        name) if isinstance(name, str) else None
+    strategy = spec.get("strategy")
+    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+    if key is None or not isinstance(matrix, dict):
+        return None
+
+    def render(value: Any) -> str | None:
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        if isinstance(value, int) or (isinstance(value, str) and "${{" not in value):
+            return str(value)
+        return None
+
+    names: set[str] = set()
+    values = matrix.get(key[1])
+    if values is not None:
+        if not isinstance(values, list) or not values:
+            return None
+        names.update(render(v) for v in values)
+    include = matrix.get("include")
+    if include is not None:
+        if not isinstance(include, list):
+            return None
+        for entry in include:
+            if not isinstance(entry, dict):
+                return None
+            if key[1] in entry:
+                names.add(render(entry[key[1]]))
+            elif values is None or set(matrix) - {key[1], "include", "exclude"}:
+                # The entry may form a new leg with no `key` value at all.
+                return None
+    return names if names and None not in names else None
+
+
+def _output_named_matrix_job(job: dict[str, Any]) -> bool:
+    name = job.get("name")
+    return (not job.get("uses") and isinstance(name, str)
+            and bool(_re.fullmatch(r"\s*\$\{\{\s*matrix\.[\w.-]+\s*\}\}\s*", name))
+            and _matrix_output_source(job) is not None)
+
+
+def _output_matrix_matches(
+    doc: dict[str, Any], run: list[dict[str, Any]],
+    current_heads: "set[str] | frozenset[str] | None",
+) -> dict[int, tuple[str, dict[str, Any]]]:
+    """Bind otherwise unclaimed jobs using the producer in this job list.
+
+    Only for a run whose head ran the same workflow file as `doc`
+    (`current_heads`); without that proof nothing is bound."""
+    if not current_heads:
+        return {}
+    jobs = doc.get("jobs")
+    if not isinstance(jobs, dict):
+        return {}
+    candidates = [(str(key), job) for key, job in jobs.items()
+                  if isinstance(job, dict) and _output_named_matrix_job(job)]
+    if len(candidates) != 1:
+        return {}
+    candidate = candidates[0]
+    source = _matrix_output_source(candidate[1])
+    assert source is not None
+    producer, output = source
+    needs = candidate[1].get("needs")
+    producer_job = jobs.get(producer)
+    outputs = producer_job.get("outputs") if isinstance(producer_job, dict) else None
+    if (not (needs == producer or isinstance(needs, list) and producer in needs)
+            or not isinstance(outputs, dict) or output not in outputs):
+        return {}
+
+    def run_id(job: dict[str, Any]) -> str:
+        api_id, context_id = job.get("run_id"), job.get("_run_id")
+        if api_id and context_id and str(api_id) != str(context_id):
+            return ""
+        return str(api_id or context_id or "")
+
+    # A direct, templated, or reusable-caller claim blocks the fallback, even
+    # when several named jobs claim the row and ordinary resolution refuses it.
+    def claims(key: str, spec: dict[str, Any], name: str) -> bool:
+        display = str(spec.get("name") or key)
+        strategy = spec.get("strategy")
+        if _name_template_is_degenerate(display):
+            # A placeholder-only name over a literal matrix claims only the
+            # names that matrix renders; any other placeholder-only name
+            # could render anything, so it claims every job.
+            rendered = _static_matrix_job_names(spec)
+            return (rendered is None or name in rendered
+                    or bool(spec.get("uses")) and any(
+                        name.startswith(leg + " / ") for leg in rendered))
+        return (display == name
+                or _name_template_regex(display).fullmatch(name) is not None
+                or _static_matrix_leg_match(
+                    display, isinstance(strategy, dict) and bool(strategy.get("matrix")), name)
+                or bool(spec.get("uses") and name.startswith(display + " / ")))
+
+    other_jobs = [(str(key), job) for key, job in jobs.items()
+                  if str(key) != candidate[0] and isinstance(job, dict)]
+    upstream = [
+        job for job in run
+        if job.get("conclusion") not in {"skipped", "cancelled"}
+        and job.get("status") in {None, "completed"}
+        and _opt97_job(doc, str(job.get("name") or "")) == (producer, producer_job)
+    ]
+    if len(upstream) != 1:
+        return {}
+    parent = upstream[0]
+    parent_head = _job_head_sha(parent)
+    if parent_head not in current_heads:
+        return {}
+    parent_run = run_id(parent)
+    parent_end = _parse_dt(parent.get("completed_at"))
+    if not parent_run or parent_end is None:
+        return {}
+    proven = {}
+    for job in run:
+        name = str(job.get("name") or "")
+        started = _parse_dt(job.get("started_at"))
+        child_attempt = job.get("run_attempt") or job.get("_run_attempt")
+        parent_attempt = parent.get("run_attempt") or parent.get("_run_attempt")
+        if (name and job.get("conclusion") != "skipped" and run_id(job) == parent_run
+                and _job_head_sha(job) == parent_head
+                and started is not None and started > parent_end
+                and (child_attempt is None or parent_attempt is None
+                     or child_attempt == parent_attempt)
+                and not any(claims(key, spec, name) for key, spec in other_jobs)):
+            proven[id(job)] = candidate
+    return proven
+
+
 # A group key naming any of these differs per ref, PR, commit or run, so it never
 # makes unrelated PRs wait on each other. Anything else is shared across PRs.
 _OPT97_SCOPED_GROUP = re.compile(
@@ -12244,7 +12409,10 @@ def _opt97_intervals(wf_path, run, doc):
     the group frees), else the job's created_at, moved past the last needed
     upstream completion. None when an upstream completion is unknown. Unresolved
     jobs (no single YAML job) keep their created_at and carry no group."""
-    resolved = {id(j): _opt97_job(doc, str(j.get("name", ""))) for j in run}
+    matrix_matches = _output_matrix_matches(
+        doc, run, _OUTPUT_MATRIX_CURRENT_HEADS.get(wf_path))
+    resolved = {id(j): _opt97_job(doc, str(j.get("name", ""))) or matrix_matches.get(id(j))
+                for j in run}
     out = []
     for j in run:
         if j.get("conclusion") == "skipped":
@@ -17711,6 +17879,7 @@ class ResolvedLeaves:
     # False when the scan's manifest walk stopped early: the OPT84 binary read
     # then trusts only a package.json read in the step's own directory.
     walk_complete: bool = True
+    nx_project_root: Path | None = None
 
 
 def _resolve_run_leaves(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
@@ -17719,7 +17888,8 @@ def _resolve_run_leaves(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, s
                         stop: "Callable[..., tuple | None] | None" = None,
                         chain: "list[str] | None" = None, depth: int = 0,
                         runner: str = "npx",
-                        walk_complete: bool = True) -> ResolvedLeaves:
+                        walk_complete: bool = True,
+                        nx_project_root: Path | None = None) -> ResolvedLeaves:
     """Every leaf command `cmd` runs: split on `&&`, `||`, `;`, `|` and newlines,
     package-manager script calls followed into `scripts_by_dir[wd]` up to
     `_OPT82_MAX_SCRIPT_DEPTH`, runner wrappers unwrapped. A literal `cd` is
@@ -17733,7 +17903,8 @@ def _resolve_run_leaves(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, s
     `_opt82_script_ref`).
     `stop(rest, wd, runner, chain)` ends the walk at the first leaf it returns
     a tuple for (OPT82's ESLint leaf); the result is then `verdict`."""
-    acc = ResolvedLeaves([], [], walk_complete=walk_complete)
+    acc = ResolvedLeaves([], [], walk_complete=walk_complete,
+                         nx_project_root=nx_project_root)
     acc.verdict = _rl_walk(cmd, wd, scripts_by_dir, scripts_unreadable, relevant,
                            stop, chain, depth, runner, acc)
     return acc
@@ -18340,6 +18511,103 @@ def _rl_effective_scripts(wd: str, scripts_by_dir: dict[str, dict[str, str]],
         d = posixpath.dirname(d)
 
 
+def _rl_nx_script_target(
+    root: Path, address: str, scripts_by_dir: dict[str, dict[str, str]],
+) -> tuple[str, str] | None:
+    """Resolve a literal Nx project:target backed by an explicit run-script executor."""
+    match = _re.fullmatch(r"([@\w./-]+):([\w.-]+)", address)
+    if match is None:
+        return None
+    project, target = match.groups()
+    choices = []
+    try:
+        base = root.resolve(strict=True)
+        for directory in scripts_by_dir:
+            config = (base / directory / "project.json").resolve()
+            if not config.is_relative_to(base):
+                return None
+            if not config.exists():
+                continue
+            if not config.is_file() or config.stat().st_size > 256 * 1024:
+                return None
+            config_doc = json.loads(config.read_text(encoding="utf-8"))
+            if not isinstance(config_doc, dict):
+                return None
+            if config_doc.get("name") != project:
+                continue
+            if config_doc.get("root", directory) != directory:
+                return None
+            spec = config_doc.get("targets", {}).get(target)
+            if not isinstance(spec, dict) or spec.get("executor") != "nx:run-script":
+                return None
+            if spec.get("configurations") or spec.get("defaultConfiguration"):
+                return None
+            options = spec.get("options")
+            script = (options.get("script") if isinstance(options, dict)
+                      and set(options) == {"script"} else None)
+            if not isinstance(script, str) or script not in scripts_by_dir[directory]:
+                return None
+            choices.append((directory, script))
+    except (OSError, ValueError, AttributeError, RuntimeError):
+        return None
+    return choices[0] if len(choices) == 1 else None
+
+
+def _rl_nx_runs_script(root: Path, directory: str, task: str) -> bool:
+    """Whether `nx run-many -t <task>` runs `directory`'s package.json script.
+
+    Nx prefers a project.json target, a package.json `nx` target and the
+    targets plugins infer over the script of the same name, and nx.json
+    `targetDefaults` can supply a command. Anything other than a plain script
+    target, or a config that cannot be read, is not proof."""
+    def _doc(path: Path) -> "dict | None":
+        real = path.resolve()
+        if not real.is_relative_to(base):
+            raise ValueError("Nx config outside the checkout")
+        if not real.exists():
+            return None
+        if not real.is_file() or real.stat().st_size > 256 * 1024:
+            raise ValueError("Nx config unreadable")
+        doc = json.loads(real.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict):
+            raise ValueError("Nx config is not an object")
+        return doc
+
+    try:
+        base = root.resolve(strict=True)
+        nx = _doc(base / "nx.json") or {}
+        if nx.get("plugins"):
+            return False
+        defaults = nx.get("targetDefaults") or {}
+        if not isinstance(defaults, dict):
+            return False
+        spec = defaults.get(task)
+        if isinstance(spec, dict) and {"executor", "command", "options"} & set(spec):
+            return False
+        pkg = _doc(base / directory / "package.json") or {}
+        nx_block = pkg.get("nx")
+        if nx_block is not None:
+            if not isinstance(nx_block, dict) or not isinstance(nx_block.get("targets", {}), dict):
+                return False
+            if task in (nx_block.get("targets") or {}):
+                return False
+        project = _doc(base / directory / "project.json")
+        if project is None:
+            return True
+        targets = project.get("targets", {})
+        if not isinstance(targets, dict):
+            return False
+        spec = targets.get(task)
+        if spec is None:
+            return True
+        options = spec.get("options") if isinstance(spec, dict) else None
+        return (isinstance(spec, dict) and spec.get("executor") == "nx:run-script"
+                and not spec.get("configurations") and not spec.get("defaultConfiguration")
+                and isinstance(options, dict) and options == {"script": task})
+    except (OSError, ValueError, AttributeError, RuntimeError):
+        return False
+
+
 def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
              scripts_unreadable: "frozenset[str]",
              relevant: "Callable[[str], bool] | None",
@@ -18347,7 +18615,8 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
              chain: "list[str] | None", depth: int, runner: str,
              acc: ResolvedLeaves, in_runner: "str | None" = None,
              stack: "frozenset[tuple[str, str]]" = frozenset(),
-             inherited_env: "tuple[str, ...] | None" = ()) -> "tuple | None":
+             inherited_env: "tuple[str, ...] | None" = (),
+             task_selection_unknown: bool = False) -> "tuple | None":
     """One level of `_resolve_run_leaves`. Control flow is OPT82's original
     resolver, verbatim, so its verdict is byte-identical (a snapshot test pins
     it); the leaves and unresolved records are collected beside it.
@@ -18420,7 +18689,7 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
         if call is not None:               # `npx -c '<command>'`
             sub = _rl_walk(call, wd, scripts_by_dir, scripts_unreadable, relevant,
                            stop, chain, depth + 1, seg_runner, acc,
-                           in_runner, stack, effective_env)
+                           in_runner, stack, effective_env, task_selection_unknown)
             if sub is not None and sub[0] != "unresolvable":
                 return _found(sub)
             if sub is not None:
@@ -18430,6 +18699,17 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
             hit = stop(rest, wd, seg_runner, chain)
             if hit is not None:
                 return _found(hit)
+        if (relevant is None and acc.nx_project_root is not None
+                and len(rest) == 3 and rest[:2] == ["nx", "run"]
+                and not in_runner and not scripts_unreadable
+                and depth < _OPT82_MAX_SCRIPT_DEPTH and acc.walk_complete):
+            target = _rl_nx_script_target(acc.nx_project_root, rest[2], scripts_by_dir)
+            if target is not None and target not in stack:
+                d, task = target
+                _rl_walk(scripts_by_dir[d][task], d, scripts_by_dir, scripts_unreadable,
+                         relevant, stop, chain + [f"nx run {rest[2]}"], depth + 1,
+                         seg_runner, acc, "nx", stack | {target}, effective_env)
+                continue
         tr = _rl_task_runner(toks) if relevant is None else None
         if tr is not None:
             tool, tasks, tr_fwd = tr
@@ -18472,12 +18752,25 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
                     break
                 targets += [(d, task) for d in dirs]
             pm_runner = _OPT82_RUNNER_BY_PM.get(toks[0] if toks else "", runner)
+            selector_args = rest[:rest.index("--")] if "--" in rest else rest
+            selector_flags = {arg.split("=", 1)[0] for arg in selector_args[1:]
+                              if arg.startswith("-")}
+            # The generic walker can enumerate possible scripts even for a
+            # filtered task. That is not proof of which configs TypeScript ran.
+            unknown_selection = (
+                (tool == "turbo" and bool(selector_flags))
+                or (tool == "nx" and (selector_args[1:2] != ["run-many"]
+                    or not selector_flags <= {"-t", "--target", "--targets", "--all"})))
             for d, task in targets:
                 body = scripts_by_dir[d][task]
+                # Nx may run a configured or inferred target, not this script.
+                script_unproven = (tool == "nx" and acc.nx_project_root is not None
+                                   and not _rl_nx_runs_script(acc.nx_project_root, d, task))
                 _rl_walk(body + (" " + shlex.join(tr_fwd) if tr_fwd else ""), d,
                          scripts_by_dir, scripts_unreadable, relevant, stop,
                          chain + [f"{tool} run {task} ({d or '.'})"], depth + 1,
-                         pm_runner, acc, tool, stack | {(d, task)}, effective_env)
+                         pm_runner, acc, tool, stack | {(d, task)}, effective_env,
+                         unknown_selection or script_unproven)
             continue
         dlg = _opt82_delegator(toks)
         if relevant is None and dlg in _RL_NON_JS_DELEGATORS:
@@ -18500,7 +18793,9 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
                                    "runner": seg_runner, "chain": list(chain),
                                    "env": (list(effective_env)
                                            if effective_env is not None else None),
-                                   **({"task_runner": {"tool": in_runner}}
+                                   **({"task_runner": {"tool": in_runner,
+                                                       **({"selection_unknown": True}
+                                                          if task_selection_unknown else {})}}
                                       if in_runner else {})})
             continue
         name, scoped = ref
@@ -18524,7 +18819,7 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
                        wd, scripts_by_dir, scripts_unreadable, relevant, stop,
                        chain + [f"{toks[0]} run {name}"], depth + 1,
                        _OPT82_RUNNER_BY_PM.get(toks[0], "npx"), acc, in_runner,
-                       stack | {(wd, name)}, effective_env)
+                       stack | {(wd, name)}, effective_env, task_selection_unknown)
         if sub is not None and sub[0] != "unresolvable":
             return _found(sub)
         if sub is not None and lint_named:
@@ -21149,6 +21444,8 @@ def _static_matrix_leg_match(name: str, is_matrix: bool, check: str) -> bool:
 def _check_to_job_node(
     check: str, job_graph: dict[str, dict[str, dict[str, Any]]],
     crit_by_wf: dict[str, dict[str, Any]],
+    *,
+    output_nodes: dict[tuple[str, str], str] | None = None,
 ) -> tuple[str, str] | None:
     """Map a measured check-run name to its (workflow_file, job_id) in `job_graph`,
     or None when no job produces it (a fileless/managed/external check, or one we
@@ -21196,7 +21493,16 @@ def _check_to_job_node(
         for jid, info in jobs.items():           # exact display-name match
             if (info.get("name") or jid) == check:
                 return (wf, jid)
+        if m[1] == check:
+            # A run-proven output-named matrix leg (no other job's name claims
+            # it) outranks another job's placeholder-only template.
+            observed = (output_nodes.get((wf, check)) if output_nodes is not None
+                        else (crit_by_wf[wf].get("output_matrix_job_nodes") or {}).get(check))
+            if observed is not None and jobs.get(observed, {}).get("output_named_matrix"):
+                return wf, observed
         for jid, info in jobs.items():           # matrix-template match
+            if info.get("output_named_matrix"):
+                continue  # a placeholder-only name is not attribution evidence
             nm = info.get("name") or jid
             # Same leading-placeholder refusal as the scanned/static resolvers, but only for a
             # NON-direct (token-subset) anchor: `_map_check_to_job` anchors a WORKFLOW, so a subset
@@ -23502,7 +23808,8 @@ _OPT84_TABLE: dict[str, dict[str, Any]] = {
                "binaries": {"eslint": ()}, "targets": ("oxlint",),
                "target_major": None, "published_range": "~8-20×"},
     "tsc": {"source_tool": "tsc", "package": "typescript", "target": "typescript@7",
-            "binaries": {"tsc": ("--noEmit",)}, "targets": (), "target_major": 7,
+            "binaries": {"tsc": ("--noEmit",), "vue-tsc": ("--noEmit",)},
+            "targets": (), "target_major": 7,
             "published_range": "8-12× (vendor-stated)"},
     # Matched by `_opt84_install_kind`, not by `binaries`: an install is a
     # package-manager subcommand, and `bun` alone is not the target (`bun
@@ -24158,7 +24465,15 @@ def _opt84_classify(tokens: list[str]) -> "tuple[str | None, str | None]":
             for i, a in enumerate(low):
                 if a in ("--noemit", "-noemit"):
                     no_emit = not (i + 1 < len(low) and low[i + 1] == "false")
-            if {"--build", "-b", "-build"}.intersection(low) or no_emit is False:
+            build_flags = {"--build", "-b", "-build"}
+            if build_flags.intersection(low):
+                if (b == "tsc" and low[0] in build_flags
+                        and all(not a.startswith("-") for a in args[1:])):
+                    return row, "build_project"
+                return row, "emits"
+            if b == "vue-tsc":
+                return (row, "row") if no_emit else (None, None)
+            if no_emit is False:
                 return row, "emits"
             if no_emit:
                 return row, "row"
@@ -24214,7 +24529,7 @@ def _opt84_declared(block: dict[str, Any], wd: str, package: str) -> bool:
 
 def _opt84_any_row(leaves: list[dict[str, Any]]) -> bool:
     """Whether any leaf runs a table tool this pattern would swap."""
-    return any(_opt84_classify(lf.get("tokens") or [])[1] in ("row", "project")
+    return any(_opt84_classify(lf.get("tokens") or [])[1] in ("row", "project", "build_project")
                for lf in leaves)
 
 
@@ -24339,6 +24654,10 @@ def _opt84_benchmark_commands(row: str, tokens: list[str], runner: str,
         target = "npx --yes oxlint " + shlex.join(paths)
     elif row == "test":
         target = "bun test"
+    elif _opt84_binary(t) == "vue-tsc":
+        # The native compiler alone does not cover Vue single-file components.
+        # Use the same Vue command in a compatible candidate checkout.
+        target = base
     else:
         target = "npx --yes -p typescript@7 tsc" + (
             " " + shlex.join(args) if args else "")
@@ -24682,6 +25001,7 @@ def _detect_opt84_tool_swap(
     seen: "set[tuple[str, str]] | None" = None,
     *, root: Path | None = None,
     step_verdicts: list[dict[str, Any]] | None = None,
+    monthly_volume: dict[str, int | None] | None = None,
 ) -> list[dict[str, Any]]:
     """OPT84: on a drilled long pole, a heavy `scan` / `build` step whose command
     runs Prettier (check), ESLint or `tsc --noEmit`, each of which has a native
@@ -24940,7 +25260,7 @@ def _detect_opt84_tool_swap(
                 continue
             wd = "" if wd == "." else wd
             res = _resolve_run_leaves(run, wd, scripts_by_dir, scripts_unreadable,
-                                      walk_complete=walk_complete)
+                                      walk_complete=walk_complete, nx_project_root=root)
             if res.unresolved:
                 # A directory change anywhere in the resolved command outranks
                 # the rest: it is why what follows could not be pinned down.
@@ -24968,16 +25288,23 @@ def _detect_opt84_tool_swap(
             targets: set[str] = set()
             emits = False
             tsc_project_unreadable = False
+            tsc_task_unresolved = False
             install_blocked: list[str] = []
             for lf in leaves:
                 row, kind = _opt84_classify(lf["tokens"])
-                if kind == "project":
-                    task_runner = (lf.get("task_runner") or {}).get("tool")
-                    if category == _OPT84_INSTALL_CATEGORY or task_runner in ("turbo", "nx"):
+                if (row == "tsc" and (kind in ("project", "build_project")
+                        or _opt84_binary(_opt84_leaf_tokens(lf["tokens"])) == "vue-tsc")
+                        and (lf.get("task_runner") or {}).get("selection_unknown")):
+                    tsc_task_unresolved = True
+                    continue
+                if kind in ("project", "build_project"):
+                    if category == _OPT84_INSTALL_CATEGORY:
                         continue
                     args = _opt84_leaf_tokens(lf["tokens"])[1:]
-                    no_emit = project_no_emit(root, str(lf["wd"] or ""),
-                                              args[1] if args else None)
+                    no_emit = project_no_emit(
+                        root, str(lf["wd"] or ""),
+                        args[1] if kind == "project" and args else None,
+                        build_projects=args[1:] if kind == "build_project" else None)
                     if no_emit is None:
                         tsc_project_unreadable = True
                         continue
@@ -25007,6 +25334,8 @@ def _detect_opt84_tool_swap(
             deferred = (wf, yaml_key, " ".join(name.split())) in opt82_steps
             tools: list[dict[str, Any]] = []
             held = "typescript_project_unreadable" if tsc_project_unreadable else None
+            if tsc_task_unresolved:
+                held = "delegated_script_unresolved"
             install_held = False
             for row, lf in found:
                 spec_row = _OPT84_TABLE[row]
@@ -25059,8 +25388,14 @@ def _detect_opt84_tool_swap(
                     if not below:
                         silenced.append(row)
                         continue
-                    lf = below[0]
+                    lf = next((g for g in below if _opt84_binary(
+                        _opt84_leaf_tokens(g["tokens"])) == "vue-tsc"), below[0])
                     lwd = str(lf["wd"] or "")
+                    if _opt84_binary(_opt84_leaf_tokens(lf["tokens"])) == "vue-tsc":
+                        fit = "dual-run"
+                        reasons = ["the native compiler alone does not type-check .vue files; "
+                                   "retain vue-tsc and compare the full diagnostics with "
+                                   "Vue-compatible tooling before switching"]
                     # the packages the swap applies to: those already on 7+ are
                     # not counted in `packages` or the workspace-packages note
                     lwds = list(dict.fromkeys(str(g["wd"] or "") for g in below))
@@ -25168,14 +25503,14 @@ def _detect_opt84_tool_swap(
             out.append(_opt84_finding(
                 p, wf, job, yaml_key, name, category, p50, job_p50, wd, run,
                 list(dict.fromkeys(lf["command"] for lf in leaves)), tools,
-                start_idx + len(out) + 1))
+                start_idx + len(out) + 1, (monthly_volume or {}).get(wf)))
     return out
 
 
 def _opt84_finding(p: dict[str, Any], wf: str, job: str, yaml_key: str, name: str,
                    category: str, p50: float, job_p50: float, wd: str, run: str,
                    leaves: list[str], tools: list[dict[str, Any]],
-                   idx: int) -> dict[str, Any]:
+                   idx: int, runs_30d: int | None = None) -> dict[str, Any]:
     """The OPT84 finding for one pole step. Every number in it is the pole's own
     measurement; the step's p50 is a CEILING, never a saving."""
     live = [t for t in tools if t["fit"] != "deferred_to_opt82"]
@@ -25219,8 +25554,12 @@ def _opt84_finding(p: dict[str, Any], wf: str, job: str, yaml_key: str, name: st
         realization="none", measured_evidence=me)
     f["pattern_class"] = "structural"
     f["sizing_basis"] = "uncredited"
-    if test_swap:
-        _unsized_runner_min(f, "the Bun test swap has not been benchmarked at equal coverage")
+    if type(runs_30d) is int and runs_30d > 0:
+        f["runner_min_saving_ceiling"] = round(ceiling * runs_30d / 60, 1)
+    else:
+        f["runner_min_unsized_reason"] = (
+            "the observed 30-day workflow run count is zero" if runs_30d == 0
+            else "the 30-day workflow run count is unavailable")
     f["risk"] = sev
     f["guardrail"] = (
         "Every rule, plugin, file set and check the repo relies on stays, and where "
@@ -25247,6 +25586,7 @@ def _opt84_finding(p: dict[str, Any], wf: str, job: str, yaml_key: str, name: st
         "tools": tools,
         "ceiling_s": ceiling,
         "ceiling_basis": _OPT84_CEILING_BASIS,
+        "workflow_runs_30d": runs_30d,
         "split_unknown": split_unknown,
         "min_share": _OPT84_MIN_SHARE,
         "min_step_s": _OPT84_MIN_STEP_S,
@@ -36688,6 +37028,84 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     _wf_docs = _fetch_workflow_docs(
         client, repo, set(crit_by_wf) | set(jobs_per_run_by_wf), root=root,
         source_counts=workflow_yaml_source)
+    _graph = findings_doc.get("workflow_job_graph") or {}
+    _OUTPUT_MATRIX_CURRENT_HEADS.clear()
+    _output_matrix_blobs: dict[str, str | None] = {}
+    _output_matrix_checked: set[tuple[str, str]] = set()
+
+    def _prove_output_matrix_heads(wf: str, runs: list[list[dict[str, Any]]]) -> None:
+        """Record which sampled heads ran the very workflow file parsed here: one
+        contents read per unique head, only for a workflow with an output-named
+        matrix job. A head that cannot be compared stays unproven."""
+        wf_doc = _wf_docs.get(wf, {})
+        specs = wf_doc.get("jobs") if isinstance(wf_doc, dict) else None
+        if not isinstance(specs, dict) or not any(
+                isinstance(spec, dict) and _output_named_matrix_job(spec)
+                for spec in specs.values()):
+            return
+        if wf not in _output_matrix_blobs:
+            current = None
+            local = _read_local_workflow(root, wf)
+            try:
+                import yaml as _yaml
+                same = local is not None and _yaml.safe_load(local) == wf_doc
+            except Exception:  # noqa: BLE001 — an unreadable copy proves nothing
+                same = False
+            if same and root is not None:
+                try:
+                    current = _git_blob_sha((root.resolve() / wf).read_bytes())
+                except (OSError, ValueError):
+                    current = None
+            elif not same:
+                listing = client.json(f"repos/{repo}/contents/{wf}", allow_missing=True)
+                if isinstance(listing, dict) and listing.get("sha"):
+                    current = str(listing["sha"])
+            _output_matrix_blobs[wf] = current
+        current = _output_matrix_blobs[wf]
+        if current is None:
+            return
+        for run_jobs in runs:
+            for head in {_job_head_sha(job) for job in run_jobs} - {""}:
+                if (wf, head) in _output_matrix_checked:
+                    continue
+                _output_matrix_checked.add((wf, head))
+                if _workflow_blob_at(client, repo, wf, head) == current:
+                    _OUTPUT_MATRIX_CURRENT_HEADS.setdefault(wf, set()).add(head)
+
+    for _wf_path, _wf_runs in jobs_per_run_by_wf.items():
+        _prove_output_matrix_heads(_wf_path, _wf_runs)
+
+    def _record_output_matrix_nodes(wf: str) -> None:
+        wf_doc = _wf_docs.get(wf, {})
+        specs = wf_doc.get("jobs")
+        nodes = _graph.get(wf) or {}
+        if not isinstance(specs, dict):
+            return
+        dynamic = {key for key, spec in specs.items()
+                   if key in nodes and isinstance(spec, dict)
+                   and spec.get("name") == nodes[key].get("name")
+                   and _output_named_matrix_job(spec)}
+        if not dynamic:
+            return
+        for key in dynamic:
+            nodes[key]["output_named_matrix"] = True
+        # Population-level consumers may use a name only when every sampled
+        # occurrence of that exact name resolved to the same node.
+        observed: dict[str, set[str | None]] = defaultdict(set)
+        for run_jobs in jobs_per_run_by_wf.get(wf, []):
+            matches = _output_matrix_matches(
+                wf_doc, run_jobs, _OUTPUT_MATRIX_CURRENT_HEADS.get(wf))
+            for job in run_jobs:
+                name = str(job.get("name") or "")
+                match = matches.get(id(job))
+                observed[name].add(match[0] if match else None)
+        crit_by_wf[wf]["output_matrix_job_nodes"] = {
+            name: next(iter(keys)) for name, keys in observed.items()
+            if name and len(keys) == 1 and None not in keys
+        }
+
+    for _wf_path in crit_by_wf:
+        _record_output_matrix_nodes(_wf_path)
     logger.info("workflow YAML: %d read from the checkout, %d fetched from the gh "
                 "contents API (default-branch HEAD)",
                 workflow_yaml_source.get("checkout", 0),
@@ -36972,6 +37390,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                 # Refresh landed: real job timing replaces the triaged stub, the crown's spine
                 # flips to `workflow_jobs`, and it drops out of `triaged_fast_workflows`.
                 jobs_per_run_by_wf[_crown_wf] = _cr_crit_runs
+                _prove_output_matrix_heads(_crown_wf, _cr_crit_runs)
+                _record_output_matrix_nodes(_crown_wf)
                 events_jobs_by_wf[_crown_wf] = _cr_jbe
                 # Deliberately NOT stashed into `deepen_stash`: the deepen pass already ran above,
                 # so a stash here could never deepen the crown but WOULD inflate the
@@ -37218,6 +37638,9 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             if not _run_jobs:
                 _missing.add(_wf)
                 continue
+            _prove_output_matrix_heads(_wf, [_run_jobs])
+            _run_matrix_matches = _output_matrix_matches(
+                _wf_docs.get(_wf, {}), _run_jobs, _OUTPUT_MATRIX_CURRENT_HEADS.get(_wf))
             _completed_here = False
             for _job in _run_jobs:
                 _started_dt = _parse_dt(str(_job.get("started_at") or ""))
@@ -37256,13 +37679,21 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                         f"{_wf}/{str(_job.get('name') or '')}/{step['name']}"
                         for step in _steps],
                 })
+                _node = _commit_job_node(_wf, str(_job.get("name") or ""))
+                _dynamic_match = _run_matrix_matches.get(id(_job))
+                if (_dynamic_match is not None
+                        and (_jg.get(_wf) or {}).get(_dynamic_match[0], {}).get(
+                            "output_named_matrix")):
+                    _node = _dynamic_match[0]
+                elif (_jg.get(_wf) or {}).get(_node, {}).get("output_named_matrix"):
+                    _node = None  # a population match cannot prove this run's edge
                 _job_rows.append({
                     "name": str(_job.get("name") or ""),
                     "workflow_file": _wf,
                     "duration_s": round(_duration, 3),
                     "started_ts": _started_dt.timestamp(),
                     "completed_ts": _completed_dt.timestamp(),
-                    "node": _commit_job_node(_wf, str(_job.get("name") or "")),
+                    "node": _node,
                     "run_id": str(_job.get("_run_id") or ""),
                     "run_attempt": _job.get("_run_attempt"),
                     "runner": _job_runner_label(_job),
@@ -37859,9 +38290,18 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             _opt107_jobs_by_run[(_push_run_wf.get(_rid, ""), _rid)] = list(_jobs)
         _push_lane["opt107_job_fetch_count"] = len(_opt107_rows)
         _push_lane["opt107_job_fetch_failures"] = int(_opt107_failures)
+    _output_nodes_by_sha = {
+        fact["sha"]: {
+            (row["workflow_file"], row["name"]): row["node"]
+            for row in fact["job_projections"]
+            if (_jg.get(row["workflow_file"]) or {}).get(row["node"], {}).get(
+                "output_named_matrix")
+        }
+        for fact in _commit_facts
+    }
     _chain_facts = _stamp_chain_facts(
         _era_repr_shas, _era_per_sha_checks, _chain_spine, _span_caps, _jg,
-        crit_by_wf, _era_sha_intervals)
+        crit_by_wf, _era_sha_intervals, output_nodes_by_sha=_output_nodes_by_sha)
     _chain_summary_val = _chain_summary(_chain_facts)
     _opt21_workflows = {
         str(f.get("workflow_file") or "") for f in findings
@@ -39514,7 +39954,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                 _o84_next,
                 withheld=findings_doc.setdefault("opt84_withheld_by_gate", {}),
                 withheld_candidates=findings_doc.setdefault(_OPT84_WITHHELD_DOC_KEY, []),
-                seen=_o84_seen, root=root, step_verdicts=step_verdicts)
+                seen=_o84_seen, root=root, step_verdicts=step_verdicts,
+                monthly_volume=vol_by_wf)
         except Exception as e:  # noqa: BLE001 — never take the data pass down
             _o84_p = _o84_pole if isinstance(_o84_pole, dict) else {}
             _o84_wf = str(_o84_p.get("workflow_file") or "")
@@ -40043,6 +40484,11 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     findings_doc["data_sources"]["partial_kind"] = _partial_kind(
         client.errors, _sample_gaps(), gave_up=getattr(client, "gave_up", False))
     _stamp_auth_interruption(findings_doc["data_sources"], client)
+    # The OPT84 bound uses measured workflow volume even if its workflow had
+    # no billable cost-spine row. Keep that source available to the verifier.
+    final_volume_workflows.update(
+        str(f.get("workflow_file") or "") for f in findings_doc.get("findings") or []
+        if f.get("pattern") == "OPT84")
     findings_doc["per_workflow_monthly_volume"] = {
         wf: vol_by_wf[wf] for wf in sorted(final_volume_workflows) if wf in vol_by_wf
     }

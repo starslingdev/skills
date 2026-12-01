@@ -427,6 +427,60 @@ def test_opt84_lists_the_reason_for_each_dropped_step(monkeypatch, tmp_path):
     assert "(Lint): the step does not match a tool swap" in row
 
 
+def test_opt84_card_states_the_monthly_runner_minute_ceiling(monkeypatch, tmp_path):
+    doc, report = _collect_configured_typecheck(
+        monkeypatch, tmp_path, "tsc --noEmit", {})
+    finding = next(f for f in doc["findings"] if f.get("pattern") == "OPT84")
+    assert finding["runner_min_saving"] is None
+    assert "runner-minute saving: at most 1.7 min/mo" in report
+
+
+@pytest.mark.parametrize("run", ["tsc -b", "tsc --build ."])
+def test_opt84_build_mode_requires_no_emit_in_every_project(monkeypatch, tmp_path, run):
+    doc, _report = _collect_configured_typecheck(monkeypatch, tmp_path, run, {
+        "tsconfig.json": '{"compilerOptions":{"noEmit":true},"references":[{"path":"./work"}]}',
+        "work/tsconfig.json": '{"extends":"../base.json"}',
+        "base.json": '{"compilerOptions":{"noEmit":true}}',
+    })
+    assert any(f.get("pattern") == "OPT84" for f in doc["findings"]), doc["opt84_withheld_by_gate"]
+
+
+@pytest.mark.parametrize(("contents", "gate"), [
+    ('{"compilerOptions":{"noEmit":false}}', "tsc_emits_not_in_v1"),
+    ('{"extends":"./unknown"}', "typescript_project_unreadable"),
+    ('{"compilerOptions":{"noEmit":true},"references":[{"path":".."}]}',
+     "typescript_project_unreadable"),
+])
+def test_opt84_build_mode_withholds_unproven_references(monkeypatch, tmp_path, contents, gate):
+    doc, _report = _collect_configured_typecheck(monkeypatch, tmp_path, "tsc -b", {
+        "tsconfig.json": '{"compilerOptions":{"noEmit":true},"references":[{"path":"./work"}]}',
+        "work/tsconfig.json": contents,
+    })
+    assert not any(f.get("pattern") == "OPT84" for f in doc["findings"])
+    assert doc["opt84_withheld_by_gate"][gate] == 1
+
+
+def test_opt84_vue_typecheck_preserves_vue_coverage(monkeypatch, tmp_path):
+    doc, report = _collect_configured_typecheck(monkeypatch, tmp_path, "vue-tsc --noEmit", {})
+    swaps = [f for f in doc["findings"] if f.get("pattern") == "OPT84"]
+    assert len(swaps) == 1, doc["opt84_withheld_by_gate"]
+    assert _tool(swaps[0], "tsc")["fit"] == "dual-run"
+    assert ".vue" in report and "Vue-compatible" in report
+
+
+@pytest.mark.parametrize("run", ["pnpm turbo run typecheck", "npx nx run-many -t typecheck",
+                                 "npx nx run work:typecheck"])
+def test_opt84_resolves_typecheck_projects_behind_task_runners(monkeypatch, tmp_path, run):
+    doc, _ = _collect_configured_typecheck(monkeypatch, tmp_path, run, {
+        "tsconfig.json": '{"compilerOptions":{"noEmit":true}}',
+        "work/package.json": '{"name":"work","scripts":{"typecheck":"tsc"}}',
+        "work/project.json": '{"name":"work","targets":{"typecheck":'
+                             '{"executor":"nx:run-script","options":{"script":"typecheck"}}}}',
+        "work/tsconfig.json": '{"compilerOptions":{"noEmit":true}}',
+    })
+    assert any(f.get("pattern") == "OPT84" for f in doc["findings"]), doc["opt84_withheld_by_gate"]
+
+
 @pytest.mark.parametrize(("run", "configs"), [
     ("tsc", {}),
     ("tsc", {"tsconfig.json": '{"extends": "./missing", "compilerOptions": {"noEmit": true}}'}),
@@ -442,7 +496,7 @@ def test_opt84_withholds_when_a_project_cannot_be_resolved(monkeypatch, tmp_path
     assert "(Typecheck): the TypeScript project configuration or one of its bases" in report
 
 
-@pytest.mark.parametrize("run", ["tsc -b", "tsc --noEmit false", "tsc src/index.ts", "vue-tsc"])
+@pytest.mark.parametrize("run", ["tsc --noEmit false", "tsc src/index.ts", "vue-tsc"])
 def test_opt84_does_not_extend_to_other_tsc_modes(monkeypatch, tmp_path, run):
     doc, _report = _collect_configured_typecheck(monkeypatch, tmp_path, run, {
         "tsconfig.json": '{"compilerOptions": {"noEmit": true}}',
@@ -451,12 +505,64 @@ def test_opt84_does_not_extend_to_other_tsc_modes(monkeypatch, tmp_path, run):
 
 
 @pytest.mark.parametrize("run", ["pnpm turbo run typecheck", "npx nx run-many -t typecheck"])
-def test_opt84_does_not_add_tsc_project_support_to_task_runners(monkeypatch, tmp_path, run):
+def test_opt84_withholds_when_any_task_runner_project_is_unreadable(monkeypatch, tmp_path, run):
     doc, _report = _collect_configured_typecheck(monkeypatch, tmp_path, run, {
         "work/package.json": '{"scripts": {"typecheck": "tsc"}}',
         "work/tsconfig.json": '{"compilerOptions": {"noEmit": true}}',
     })
     assert not any(f.get("pattern") == "OPT84" for f in doc["findings"])
+    assert doc["opt84_withheld_by_gate"]["typescript_project_unreadable"] == 1
+
+
+def test_opt84_withholds_a_computed_turbo_package_selection(monkeypatch, tmp_path):
+    doc, _ = _collect_configured_typecheck(
+        monkeypatch, tmp_path, 'pnpm turbo run typecheck --filter "$PACKAGE"', {
+            "tsconfig.json": '{"compilerOptions":{"noEmit":true}}',
+            "work/package.json": '{"scripts":{"typecheck":"tsc"}}',
+            "work/tsconfig.json": '{"compilerOptions":{"noEmit":true}}',
+        })
+    assert not any(f.get("pattern") == "OPT84" for f in doc["findings"])
+    assert doc["opt84_withheld_by_gate"]["delegated_script_unresolved"] == 1
+
+
+@pytest.mark.parametrize("configs", [
+    # Nx runs the project.json target, not the package.json script of that name.
+    {"work/project.json": '{"name":"work","targets":{"typecheck":{"executor":'
+                          '"nx:run-commands","options":{"command":"tsc -p tsconfig.lib.json"}}}}'},
+    {"work/project.json": '{"name":"work","targets":{"typecheck":{"command":"tsc -b"}}}'},
+    {"work/project.json": "{ not json"},
+    # A package.json "nx" block can redefine the target too.
+    {"work/package.json": '{"name":"work","scripts":{"typecheck":"tsc"},'
+                          '"nx":{"targets":{"typecheck":{"command":"tsc -p tsconfig.lib.json"}}}}'},
+    # Plugins infer targets (a TypeScript plugin infers `typecheck`) this read cannot see.
+    {"nx.json": '{"plugins":["@nx/js/typescript"]}'},
+    {"nx.json": '{"targetDefaults":{"typecheck":{"command":"tsc -p tsconfig.lib.json"}}}'},
+    {"nx.json": "{ not json"},
+])
+def test_opt84_withholds_an_nx_task_whose_target_is_not_the_script(monkeypatch, tmp_path,
+                                                                   configs):
+    doc, _ = _collect_configured_typecheck(
+        monkeypatch, tmp_path, "npx nx run-many -t typecheck", {
+            "tsconfig.json": '{"compilerOptions":{"noEmit":true}}',
+            "work/package.json": '{"name":"work","scripts":{"typecheck":"tsc"}}',
+            "work/tsconfig.json": '{"compilerOptions":{"noEmit":true}}',
+            "work/tsconfig.lib.json": '{"compilerOptions":{"noEmit":false}}',
+            **configs,
+        })
+    assert not any(f.get("pattern") == "OPT84" for f in doc["findings"])
+    assert doc["opt84_withheld_by_gate"]["delegated_script_unresolved"] == 1
+
+
+def test_opt84_reads_an_nx_script_target_with_plain_nx_config(monkeypatch, tmp_path):
+    doc, _ = _collect_configured_typecheck(
+        monkeypatch, tmp_path, "npx nx run-many -t typecheck", {
+            "nx.json": '{"targetDefaults":{"build":{"dependsOn":["^build"]}}}',
+            "tsconfig.json": '{"compilerOptions":{"noEmit":true}}',
+            "work/package.json": '{"name":"work","scripts":{"typecheck":"tsc"}}',
+            "work/project.json": '{"name":"work","targets":{"build":{"command":"vite build"}}}',
+            "work/tsconfig.json": '{"compilerOptions":{"noEmit":true}}',
+        })
+    assert any(f.get("pattern") == "OPT84" for f in doc["findings"]), doc["opt84_withheld_by_gate"]
 
 
 def test_opt84_respects_an_override_to_emit(monkeypatch, tmp_path):
@@ -576,11 +682,16 @@ def test_tsc_already_on_typescript_7_is_silent():
     assert out == [] and withheld == {"target_already_in_use": 1} and cands == []
 
 
-@pytest.mark.parametrize("run", ["npx tsc src/index.ts",
-                                 "tsc --build --noEmit", "tsc -b"])
+@pytest.mark.parametrize("run", ["npx tsc src/index.ts", "tsc --build --noEmit"])
 def test_emitting_tsc_is_a_v1_verdict(run):
     out, withheld, cands = _run({"run": run})
     assert out == [] and withheld == {"tsc_emits_not_in_v1": 1} and cands == []
+
+
+def test_tsc_build_is_held_when_its_config_cannot_be_read():
+    out, withheld, cands = _run({"run": "tsc -b"})
+    assert out == [] and withheld == {"typescript_project_unreadable": 1}
+    assert _held(cands, "typescript_project_unreadable")
 
 
 @pytest.mark.parametrize("tv", [{"": {"eslint": "^9"}}, {"": {"typescript": "workspace:*"}},

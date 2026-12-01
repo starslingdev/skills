@@ -121,7 +121,8 @@ def _package_config(root: Path, directory: Path, spec: str) -> Path | None:
     return None
 
 
-def project_no_emit(root: Path | None, wd: str, project: str | None) -> bool | None:
+def project_no_emit(root: Path | None, wd: str, project: str | None, *,
+                    build_projects: list[str] | None = None) -> bool | None:
     """True/False for a resolved project's option, None if it cannot be read.
 
     Follow `extends` entries in order, then apply the child, preserving the
@@ -129,16 +130,23 @@ def project_no_emit(root: Path | None, wd: str, project: str | None) -> bool | N
     relative entry must resolve inside the checkout. A package entry is read
     from an installed `node_modules` package inside the checkout; one that is
     not installed, or that declares `exports`, leaves the value unknown unless
-    a later base or the child itself sets `noEmit`.
+    a later base or the child itself sets `noEmit`. Build mode requires every
+    requested and referenced project to resolve without emitting.
     """
     if root is None:
         return None
     reads = 0
 
+    cache: dict[Path, tuple[dict, object]] = {}
+
     def visit(path: Path, stack: frozenset[Path]) -> object:
         nonlocal reads
         real_path = _in_checkout(root, path)
-        if real_path in stack or reads >= _MAX_CONFIG_FILES:
+        if real_path in stack:
+            raise ValueError("TypeScript project inheritance is cyclic")
+        if real_path in cache:
+            return cache[real_path][1]
+        if reads >= _MAX_CONFIG_FILES:
             raise ValueError("TypeScript project inheritance is cyclic or too large")
         reads += 1
         doc = _read_config(root, path)
@@ -158,6 +166,8 @@ def project_no_emit(root: Path | None, wd: str, project: str | None) -> bool | N
                 value = visit(inherited, stack | {real_path})
             else:
                 package_base = _package_config(root, path.parent, base)
+                if package_base is None and build_projects is not None:
+                    raise ValueError("TypeScript build has an unresolved base config")
                 value = (_UNKNOWN if package_base is None
                          else visit(package_base, stack | {real_path}))
             if value is not None:
@@ -169,13 +179,39 @@ def project_no_emit(root: Path | None, wd: str, project: str | None) -> bool | N
             effective = options["noEmit"]
             if not isinstance(effective, bool):
                 raise ValueError("TypeScript noEmit must be a boolean")
+        cache[real_path] = (doc, effective)
         return effective
+
+    build_results: dict[Path, bool] = {}
+
+    def build(path: Path, stack: frozenset[Path]) -> bool:
+        real_path = _in_checkout(root, path)
+        if real_path in stack:
+            raise ValueError("TypeScript build project references are cyclic")
+        if real_path in build_results:
+            return build_results[real_path]
+        own = visit(path, frozenset()) is True
+        refs = cache[real_path][0].get("references", [])
+        if not isinstance(refs, list):
+            raise ValueError("TypeScript project references are not a list")
+        next_stack = stack | {real_path}
+        for ref in refs:
+            if not isinstance(ref, dict) or not isinstance(ref.get("path"), str):
+                raise ValueError("TypeScript project reference has no literal path")
+            child = _project_path(root, path.parent, ref["path"])
+            own = build(child, next_stack) and own
+        build_results[real_path] = own
+        return own
 
     try:
         root = root.resolve(strict=True)
         directory = _in_checkout(root, root / wd)
         if not directory.is_dir():
             return None
+        if build_projects is not None:
+            results = [build(_project_path(root, directory, name), frozenset())
+                       for name in (build_projects or ["."])]
+            return all(results)
         value = visit(_project_path(root, directory, project), frozenset())
         return None if value is _UNKNOWN else value is True
     except (OSError, ValueError, RuntimeError):
