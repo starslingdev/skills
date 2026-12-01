@@ -752,7 +752,8 @@ findings by wall-clock seconds saved per added runner-minute.**
 
 **Current value:** 12 rows each for Also noticed, promoted runner-minute findings,
 and the cost spine (`_ALSO_NOTICED_CAP`, `_TIER2_CAP`,
-`_RUNNER_MINUTE_SPINE_CAP`), plus 5 displayed withheld job names
+`_RUNNER_MINUTE_SPINE_CAP`), the top 5 cost rows considered for unexplained
+spend (`_UNEXPLAINED_SPEND_TOP_N`), and 5 displayed withheld job names
 (`_WITHHELD_JOBS_SHOWN`).
 
 **Report statements:** visible row counts and every "+N more" disclosure.
@@ -760,7 +761,7 @@ and the cost spine (`_ALSO_NOTICED_CAP`, `_TIER2_CAP`,
 **Reason:** Twelve keeps each secondary section scannable while the hidden-row
 count preserves coverage honesty.
 
-**Proposed decision:** **Keep 12 / 12 / 12 / 5.** A cap may hide rows, never erase
+**Proposed decision:** **Keep 12 / 12 / 12 / 5 / 5.** A cap may hide rows, never erase
 them from findings or omit the hidden count.
 
 **Approval status:** awaiting owner approval.
@@ -1134,9 +1135,11 @@ implementation lands.
       "blocking_path.py:_ALSO_NOTICED_CAP": 12,
       "blocking_path.py:_RUNNER_MINUTE_SPINE_CAP": 12,
       "blocking_path.py:_TIER2_CAP": 12,
+      "blocking_path.py:_UNEXPLAINED_SPEND_TOP_N": 5,
       "blocking_path.py:_WITHHELD_JOBS_SHOWN": 5,
       "verify_report.py:_VR_RUNNER_MINUTE_SPINE_CAP": 12,
       "verify_report.py:_VR_TIER2_CAP": 12,
+      "verify_report.py:_VR_UNEXPLAINED_SPEND_TOP_N": 5,
       "verify_report.py:_VR_WITHHELD_JOBS_SHOWN": 5
     }
   },

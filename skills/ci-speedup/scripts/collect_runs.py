@@ -9654,6 +9654,81 @@ def _stamp_pole_decomposition(entry: dict[str, Any], decomp: dict[str, Any] | No
             entry[key] = decomp[key]
 
 
+def _non_pr_step_drill(wf_doc: dict[str, Any], job_name: str,
+                       jobs: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Use a literal job shared by PR and sampled non-PR triggers for context."""
+    events = {str(job.get("_run_event") or "") for job in jobs}
+    declared = _workflow_declared_events(_wf_on(wf_doc))
+    if (not events or any(not _re.fullmatch(r"[a-z_]+", event) for event in events)
+            or events.intersection(_DEVELOPER_EVENTS)
+            or not events <= declared or not declared.intersection(_DEVELOPER_EVENTS)):
+        return None
+    specs = wf_doc.get("jobs")
+    match = _opt83_match_yaml_job(specs, job_name) if isinstance(specs, dict) else None
+    if match is None:
+        return None
+    _, spec = match
+    runner = spec.get("runs-on")
+    if isinstance(runner, str):
+        runner = [runner]
+    if (not isinstance(runner, list) or not runner
+            or not all(isinstance(label, str) and label for label in runner)):
+        return None
+    labels = set(runner)
+    if any(not isinstance(job.get("labels"), list)
+           or not all(isinstance(label, str) for label in job["labels"])
+           or set(job["labels"]) != labels for job in jobs):
+        return None
+    steps = spec.get("steps")
+    walk = job_walk(spec)
+    if (spec.get("uses") or not isinstance(steps, list) or not walk.leaves
+            or walk.malformed_reasons or walk.invalid_groups
+            or any(value.get("if") is not None and not isinstance(value["if"], (str, bool))
+                   for value in [spec, *walk.steps()])):
+        return None
+    # A literal configuration resolves to the same job for both triggers.
+    # Refuse computed steps, labels and inherited defaults instead of trying
+    # to evaluate expressions or following event data into a shell.
+    # `strategy` too: a matrix computed from the event is refused, not reasoned
+    # about. `inputs` exists only on workflow_dispatch / workflow_call, so a bare
+    # `if: inputs.x` (no `${{`) is event-dependent as well.
+    surfaces = [runner, steps, spec.get("if"), spec.get("env"), spec.get("defaults"),
+                spec.get("container"), spec.get("services"), spec.get("strategy"),
+                wf_doc.get("env"), wf_doc.get("defaults")]
+    runtime_context = _re.compile(
+        r"\$\{\{|github\s*(?:\.|\[)\s*['\"]?(?:event|ref|head_ref|base_ref)"
+        r"|\binputs\s*(?:\.|\[)"
+        r"|\bGITHUB_(?:EVENT|REF|HEAD_REF|BASE_REF)\w*", _re.IGNORECASE)
+    seen: set[int] = set()
+    for _ in range(10_000):
+        if not surfaces:
+            break
+        value = surfaces.pop()
+        if isinstance(value, str) and runtime_context.search(value):
+            return None
+        if isinstance(value, (list, dict)) and id(value) not in seen:
+            seen.add(id(value))
+            if isinstance(value, dict):
+                surfaces.extend(value.keys())
+                surfaces.extend(value.values())
+            else:
+                surfaces.extend(value)
+    else:
+        return None
+    # Every observed job must show the same step sequence before we pool it.
+    sequences = {tuple(str(step.get("name") or "") for step in (job.get("steps") or [])
+                       if isinstance(step, dict)) for job in jobs}
+    if len(sequences) != 1:
+        return None
+    observed = iter(next(iter(sequences)))
+    if not all(any(name == step["name"] for name in observed)
+               for step in walk.steps() if step.get("name")):
+        return None
+    drill: dict[str, Any] = {"events": sorted(events)}
+    _stamp_pole_decomposition(drill, _decompose_job_steps(jobs))
+    return drill if drill.get("steps") else None
+
+
 def _step_timeline(job: dict[str, Any], job_name: str,
                    job_dur_s: float) -> dict[str, Any]:
     """One job instance's per-step timeline in EXECUTION ORDER: each step's start
@@ -32220,6 +32295,8 @@ def _persist_pole_logs(
         seen: set[Any] = set()
         logged_matrix: list[tuple[str, str]] = []  # one (check, wf) rep per matrix
         for p in poles:
+            if p.get("non_pr_step_drill"):
+                continue  # descriptive steps only, outside PR log detections and sizing
             wf = p.get("workflow_file")
             job = p.get("job")
             if not wf or not job:
@@ -38111,6 +38188,20 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                 # the anchor when the TIMING mapper resolved it (checked inside).
                 mapping_pinned=_pinned)
             if timing_source != "workflow_jobs":
+                # Keep the PR headline, population and saving basis unchanged.
+                # Non-PR steps live on a separate, descriptive drill.
+                if (timing_source == "pr_check_runs"
+                        and (crit_by_wf.get(wf_path) or {}).get("event_scope") == "all-events"
+                        and not findings_doc.get("workflows_tree_dirty")):
+                    sampled = _map_check_to_job(check_name, crit_by_wf)
+                    if sampled is not None and sampled[0] == wf_path and sampled[1] == check_name:
+                        drill = _non_pr_step_drill(
+                            _wf_docs.get(wf_path, {}), sampled[1],
+                            [job for run in jobs_per_run_by_wf.get(wf_path, [])
+                             for job in run if job.get("name") == sampled[1]])
+                        if drill is not None:
+                            entry["non_pr_step_drill"] = drill
+                            return entry
                 entry["job_timing_unavailable"] = (
                     "PR check-run timing was measured, but no sampled workflow job "
                     "for this check ran on a developer-facing event; step drill is "
