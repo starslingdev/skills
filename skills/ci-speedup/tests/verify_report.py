@@ -11558,6 +11558,39 @@ _VR_OPT84_MIGRATION_DOCS_URLS = {
     "install": "https://bun.com/docs/pm/lockfile",
     "test": "https://bun.com/docs/guides/test/migrate-from-jest",
 }
+# The test row's leaf must run one pass of the suite (collect_runs'
+# `_opt84_test_runs_no_suite` and the row's `binaries` flags).
+_VR_OPT84_TEST_WATCH_FLAGS = frozenset({"--watch", "--watchAll"})
+_VR_OPT84_TEST_NO_RUN_FLAGS = frozenset({
+    "--listTests", "--showConfig", "--clearCache", "--init",
+    "--version", "--help", "-h", "-v"})
+_VR_OPT84_VITEST_NO_RUN_COMMANDS = frozenset({"bench", "dev", "list", "related", "watch"})
+
+
+def _vr_opt84_test_runs_no_suite(leaf: str) -> bool:
+    try:
+        toks = shlex.split(leaf)
+    except ValueError:
+        return True
+    i = next((k for k, x in enumerate(toks)
+              if x.rsplit("/", 1)[-1] in ("vitest", "jest")), None)
+    if i is None:
+        return True
+    binary, args = toks[i].rsplit("/", 1)[-1], toks[i + 1:]
+    if binary == "vitest" and not ({"run", "--run"} & set(args)):
+        return True
+    if binary == "vitest" and args[:1] and args[0] in _VR_OPT84_VITEST_NO_RUN_COMMANDS:
+        return True
+    watch = _VR_OPT84_TEST_WATCH_FLAGS | ({"-w"} if binary == "vitest" else set())
+    for a in args:
+        flag, eq, value = a.partition("=")
+        if flag in _VR_OPT84_TEST_NO_RUN_FLAGS:
+            return True
+        if flag in watch and not (eq and value.lower() == "false"):
+            return True
+    return False
+
+
 _VR_OPT84_CARD_RE = re.compile(r'<a id="opt84-([^"]+)"></a>')
 _VR_OPT84_OWN_SECTION = "Tool swaps on other long poles"
 
@@ -12134,6 +12167,10 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
             if row == "test":
                 if fit != "dual-run":
                     bad.append(f"{fid}: test runner swaps must run both runners")
+                if _vr_opt84_test_runs_no_suite(str(t.get("leaf_command") or "")):
+                    bad.append(f"{fid}: test runner row on a command that runs no "
+                               "single pass of the suite (watch mode, no `run`, or a "
+                               "print / cache / init command)")
                 if any(re.match(r"^\s*(?:\S+/)?bun\s+test(?:\s|$)", str(leaf))
                        for leaf in _as_list(ts.get("resolved_leaves"))):
                     bad.append(f"{fid}: test runner swap on a step already running bun test")

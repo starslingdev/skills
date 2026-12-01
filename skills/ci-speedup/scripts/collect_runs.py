@@ -24432,6 +24432,31 @@ def _opt84_binary(tokens: list[str]) -> str:
     return tokens[0].rsplit("/", 1)[-1].split("@", 1)[0] if tokens else ""
 
 
+# Vitest / Jest invocations that run no test suite: watch mode (unless switched
+# off with `=false`, the usual CI spelling), and the commands that only print,
+# clear a cache or start a config wizard. `-w` is Vitest's watch alias; in Jest
+# it is `--maxWorkers`.
+_OPT84_TEST_WATCH_FLAGS = frozenset({"--watch", "--watchAll"})
+_OPT84_TEST_NO_RUN_FLAGS = frozenset({
+    "--listTests", "--showConfig", "--clearCache", "--init",
+    "--version", "--help", "-h", "-v"})
+_OPT84_VITEST_NO_RUN_COMMANDS = frozenset({"bench", "dev", "list", "related", "watch"})
+
+
+def _opt84_test_runs_no_suite(binary: str, args: list[str]) -> bool:
+    """True when a `vitest` / `jest` leaf runs no single pass of the suite."""
+    if binary == "vitest" and args[:1] and args[0] in _OPT84_VITEST_NO_RUN_COMMANDS:
+        return True
+    watch = _OPT84_TEST_WATCH_FLAGS | ({"-w"} if binary == "vitest" else set())
+    for a in args:
+        flag, eq, value = a.partition("=")
+        if flag in _OPT84_TEST_NO_RUN_FLAGS:
+            return True
+        if flag in watch and not (eq and value.lower() == "false"):
+            return True
+    return False
+
+
 def _opt84_classify(tokens: list[str]) -> "tuple[str | None, str | None]":
     """(row, kind) for one leaf: kind "row" (a table tool this row swaps),
     "target" (the row's target already runs), "project" (needs a tsconfig
@@ -24449,12 +24474,7 @@ def _opt84_classify(tokens: list[str]) -> "tuple[str | None, str | None]":
             return row, "target"
         if b not in spec["binaries"]:
             continue
-        if row == "test" and (
-                any(a.split("=", 1)[0] in (
-                    "--watch", "--watchAll", "--listTests", "--showConfig",
-                    "--version", "--help", "-h", "-v") for a in args)
-                or (b == "vitest" and args[:1] in (
-                    ["bench"], ["dev"], ["list"], ["related"], ["watch"]))):
+        if row == "test" and _opt84_test_runs_no_suite(b, args):
             continue
         if row == "tsc":
             # tsc reads its options case-insensitively and with one dash or two;

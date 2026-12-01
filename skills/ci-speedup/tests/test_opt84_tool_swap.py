@@ -110,6 +110,11 @@ def _held(cands, gate):
     ("npx vitest --run", {}),
     ("npx jest --ci", {}),
     ("pnpm run test:unit", {"test:unit": "vitest run"}),
+    # Watch mode switched OFF is a single run, the usual CI spelling.
+    ("jest --ci --watchAll=false", {}),
+    ("npx vitest run --watch=false", {}),
+    # `-w` is Jest's --maxWorkers, not watch mode.
+    ("jest -w 2", {}),
 ])
 def test_opt84_measured_test_step_always_runs_both(command, scripts):
     out, _, _ = _run({"run": command}, pole=_pole(60, 200, "test"),
@@ -132,6 +137,12 @@ def test_opt84_measured_test_step_always_runs_both(command, scripts):
     ("jest --listTests", 60, "test", "tool_not_in_table"),
     ("vitest run; bun test", 60, "test", "target_already_in_use"),
     ("bun test", 60, "test", "target_already_in_use"),
+    # Commands that run no tests: a cache wipe, a config wizard, watch mode.
+    ("jest --clearCache", 60, "test", "tool_not_in_table"),
+    ("npx jest --init", 60, "test", "tool_not_in_table"),
+    ("vitest run --clearCache", 60, "test", "tool_not_in_table"),
+    ("vitest run -w", 60, "test", "tool_not_in_table"),
+    ("jest --watch=true", 60, "test", "tool_not_in_table"),
 ])
 def test_opt84_measured_test_step_withholds_ineligible_swaps(command, seconds, category, gate):
     out, verdicts, _ = _run({"run": command}, pole=_pole(seconds, 200, category))

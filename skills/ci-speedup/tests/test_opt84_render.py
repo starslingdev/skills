@@ -594,6 +594,44 @@ def test_test_runner_card_keeps_runtime_coverage_and_state_rails(tmp_path):
     assert not c.ok and "missing coverage or state guardrails" in c.detail
 
 
+@pytest.mark.parametrize("leaf", [
+    "jest --watch", "npx vitest", "vitest bench --run", "jest --clearCache",
+    "vitest run -w", "npx jest --listTests"])
+def test_test_runner_row_on_a_command_that_runs_no_suite_fails(tmp_path, leaf):
+    tool = _tool("test", "dual-run", ["Bun changes the runtime under test"])
+    tool["leaf_command"] = leaf
+    f = _finding([tool])
+    f.update(severity="HIGH", risk="HIGH")
+    f["tool_swap"].update(category="test", command=leaf)
+    doc, report = _doc_and_report(f)
+    doc["pr_critical_path"]["poles"][0]["steps"][1]["category"] = "test"
+    c = _check(tmp_path, doc, report)
+    assert not c.ok and "runs no single pass of the suite" in c.detail, c.detail
+
+
+@pytest.mark.parametrize("leaf", [
+    "npx vitest run", "vitest --run --watch=false", "jest --ci --watchAll=false",
+    "jest -w 2"])
+def test_test_runner_row_on_one_pass_of_the_suite_passes(tmp_path, leaf):
+    tool = _tool("test", "dual-run", ["Bun changes the runtime under test"])
+    tool["leaf_command"] = leaf
+    f = _finding([tool])
+    f.update(severity="HIGH", risk="HIGH")
+    f["tool_swap"].update(category="test", command=leaf)
+    doc, report = _doc_and_report(f)
+    doc["pr_critical_path"]["poles"][0]["steps"][1]["category"] = "test"
+    c = _check(tmp_path, doc, report)
+    assert c.ok, c.detail
+
+
+def test_verifier_test_runner_no_suite_flags_equal_the_engines():
+    assert vr._VR_OPT84_TEST_WATCH_FLAGS == cr._OPT84_TEST_WATCH_FLAGS
+    assert vr._VR_OPT84_TEST_NO_RUN_FLAGS == cr._OPT84_TEST_NO_RUN_FLAGS
+    assert vr._VR_OPT84_VITEST_NO_RUN_COMMANDS == cr._OPT84_VITEST_NO_RUN_COMMANDS
+    assert set(cr._OPT84_TABLE["test"]["binaries"]) == {"vitest", "jest"}
+    assert set(cr._OPT84_TABLE["test"]["binaries"]["vitest"]) == {"run", "--run"}
+
+
 def test_opt84_caps_detailed_held_back_steps():
     doc = {"opt84_step_verdicts": [
         {"workflow_file": _WF, "job": "Lint", "step": f"Check {index}",
