@@ -120,6 +120,7 @@ _TOP_WORKFLOWS = 5  # render the long pole of this many distinct workflows (matc
 _ALSO_NOTICED_CAP = 12  # max residual hygiene patterns shown in the "Also noticed" appendix
 _TIER2_CAP = 12  # max promoted runner-minute findings shown before the residual appendix
 _RUNNER_MINUTE_SPINE_CAP = 12  # max cost-spine rows rendered before a hidden-row disclosure
+_UNEXPLAINED_SPEND_TOP_N = 5
 # One-line workflow/job/step hierarchy glossary, rendered ONCE under the Long pole
 # map heading (issue #96). Presentation-only; ASCII punctuation (no typographic dashes).
 _HIERARCHY_GLOSSARY = (
@@ -6481,6 +6482,28 @@ def _build_generic_agent_prompt(pole: dict[str, Any],
     # pole's prompt matches its "Rarely the merge gate" header instead of re-asserting the typical-
     # gate framing. Same helper as `_build_agent_prompt`, so the two prompt paths can't diverge.
     gate = _pole_gate_prompt_claim(check, wf, dur, gate_count, npop, pole, cs)
+    non_pr = _as_dict(pole.get("non_pr_step_drill"))
+    if non_pr:
+        events = ", ".join(_fence_safe(event) for event in non_pr["events"])
+        out = [
+            "ci-speedup measured this gate from sampled PR check-runs "
+            "and does NOT prescribe the fix.",
+            "",
+            "THE GATE",
+            f"- Workflow `{wf}`, check `{check}`.",
+            f"- {gate}",
+            "",
+            "STEP TIMING SOURCE",
+            f"- The step breakdown comes from non-PR runs ({events}).",
+            "- Treat it as context. Collect PR-event job timing before attributing "
+            "the same step duration or a saving to the PR gate.",
+            "",
+            *_NO_WEAKENING_LINES,
+            "",
+            *_VERIFICATION_BAR_LINES,
+        ]
+        return ("#### 🤖 Prompt for your coding agent\n\n```text\n"
+                + _fence_body(out) + "\n```\n")
     if pole.get("job_timing_unavailable"):
         reason = str(pole.get("job_timing_unavailable") or "").strip()
         out = [
@@ -7108,6 +7131,17 @@ def _pole_waterfall(pole: dict[str, Any], leaf: dict[str, Any] | None,
     rows (an empty "every step" list would read as a job with no steps); the body's
     pointer lines (coverage gap, LLM analysis, catalog matches, the `--log` hint) and a
     Level-3 log drill still follow it."""
+    non_pr = _as_dict(pole.get("non_pr_step_drill"))
+    if non_pr:
+        events = ", ".join(_fence_safe(event) for event in non_pr["events"])
+        lines = [f"Level 2 - Step breakdown from non-PR runs ({events}).",
+                 "The gate's headline still uses sampled PR check-runs.", ""]
+        lines += [
+            f"- {_fence_safe(step['step'])}: {_clock(_num(step['p50_s']))} median"
+            for step in non_pr["steps"]
+        ]
+        note = _omitted_steps_note(non_pr)
+        return lines + (["", note] if note else [])
     note = _omitted_steps_note(pole)
     if (pole.get("step_decomposition_reason") == _NO_STEP_MEASURED_REASON
             and not pole.get("steps") and not pole.get("job_timing_unavailable")
@@ -8319,6 +8353,8 @@ def _derive_pole_leaf(
     could disagree. Mirrors the loop verbatim: bind by the pole's OWN owner key (an undrilled
     pole owns none → no log), parse, reconcile the cache-hit distribution, then split off an
     off-category leaf. Pure over its inputs, so calling it twice on the same pole is exact."""
+    if pole.get("non_pr_step_drill"):
+        return None, None, None
     log_text = logs.get(owner_key) if owner_key is not None else None
     leaf = (_parse_log(log_text, iso, job_duration_s=job_duration_s,
                        dominant_category=str(pole.get("dominant_category") or ""))
@@ -11442,6 +11478,80 @@ def _runner_minute_spine_block(doc: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _graph_keys_for_job(graph: dict[str, Any], job_name: str) -> set[str]:
+    """YAML job keys whose display name (`name:` or key) produces the measured job
+    name: exact, a matrix leg `<name> (...)`, or a `${{ }}`-templated name."""
+    keys: set[str] = set()
+    for key, spec in graph.items():
+        display = str((spec.get("name") if isinstance(spec, dict) else None) or key).strip()
+        if "${{" in display:
+            rx = "^" + ".+".join(re.escape(part) for part in
+                                 re.split(r"\$\{\{.*?\}\}", display)) + "$"
+            hit = re.match(rx, job_name) is not None
+        else:
+            hit = job_name == display or job_name.startswith(display + " (")
+        if hit:
+            keys.add(str(key))
+    return keys
+
+
+def _unexplained_spend_lines(doc: dict[str, Any],
+                             findings: list[dict[str, Any]],
+                             pole_jobs: set[tuple[str, str]] | None = None) -> list[str]:
+    """Top cost rows with no finding of any kind attached, plus none drilled as a
+    long pole. Static findings name YAML job keys while cost rows carry measured
+    display names, so a row resolves to its keys through `workflow_job_graph`. A
+    finding naming a job that is neither a graph key nor a measured job name could
+    be any unresolved row, so it covers every row that resolved to no key (fail closed: never call a row
+    unexplained when a finding may sit on it)."""
+    spine = _renderable_runner_minute_spine(doc)
+    if spine is None:
+        return []
+    by_workflow: dict[str, list[dict[str, Any]]] = {}
+    for finding in findings:
+        if isinstance(finding, dict):
+            by_workflow.setdefault(_wf_base(str(finding.get("workflow_file") or "")),
+                                   []).append(finding)
+    graphs = _as_dict(doc.get("workflow_job_graph"))
+    measured: dict[str, set[str]] = {}
+    for row in spine["rows"]:
+        name = str(_as_dict(row).get("job_name") or "")
+        if name:
+            measured.setdefault(_wf_base(str(_as_dict(row).get("workflow_file") or "")),
+                                set()).update({name, _matrix_base_raw(name) or name})
+    top = sorted((_as_dict(row) for row in spine["rows"]),
+                 key=_runner_minute_spine_sort_key)[:_UNEXPLAINED_SPEND_TOP_N]
+    lines = []
+    for row in top:
+        workflow, job = (str(row.get(field) or "") for field in ("workflow_file", "job_name"))
+        minutes = _num(row.get("billable_equiv_min_per_month"))
+        if not workflow or not job or minutes is None or minutes <= 0:
+            continue
+        if (_wf_base(workflow), _job_base(job)) in (pole_jobs or set()):
+            continue
+        graph = _as_dict(graphs.get(workflow))
+        keys = _graph_keys_for_job(graph, job)
+        names = {job, _matrix_base_raw(job) or job, *keys}
+        for finding in by_workflow.get(_wf_base(workflow), []):
+            jobs = {str(j) for j in _as_list(finding.get("affected_jobs")) if str(j)}
+            if finding.get("job"):
+                jobs.add(str(finding["job"]))
+            unresolved = jobs - set(graph) - measured.get(_wf_base(workflow), set())
+            if not jobs or jobs & names or (not keys and unresolved):
+                break
+        else:
+            runner = _flatten_cell(str(row.get("runner_label") or ""))
+            event = _flatten_cell(str(row.get("event_scope") or ""))
+            lines.append(f"- `{_flatten_cell(workflow)}` ▸ `{_flatten_cell(job)}` "
+                         f"({runner}, {event}): **large and unexplained** at "
+                         f"{minutes:.3f} rounded-up runner min/mo.")
+    if not lines:
+        return []
+    return ["### Unexplained spend", "",
+            "These top cost rows have no attached finding. Their minutes come from "
+            "the cost table and carry no saving estimate.", "", *lines, ""]
+
+
 def _measured_compute_footnote(spine: dict[str, Any]) -> str:
     """The basis line under the cost-spine table: measured compute counts completed
     job runs, names the timed-out, cancelled and killed runs it leaves out (count,
@@ -13539,6 +13649,7 @@ def _also_noticed_block(findings: list[dict[str, Any]],
     pole_jobs = pole_jobs or set()
     tier2_doc = doc
     doc = doc or {}
+    unexplained = _unexplained_spend_lines(doc, findings, pole_jobs)
     rare_names = spine_rare_names or set()
 
     # A dropped check gets exactly one framing: the spine's exclusion note wins over an
@@ -13706,7 +13817,12 @@ def _also_noticed_block(findings: list[dict[str, Any]],
             and not _on_pole_job(f)                               # valueless + all-pole-job → already AS a pole (#5)
             and not _is_opt79_pole_finding(f)]                    # OPT79 pole cache → its own block (at its pole, or `_opt79_off_pole_block`)
     if not elig:
-        return [], 0, False
+        if not unexplained:
+            return [], 0, False
+        lines = ['<a id="also-noticed"></a>', "", "## 🧹 Also noticed - residual hygiene", ""]
+        if shallow_note:
+            lines += [f"> ⚠️ _{shallow_note}_", ""]
+        return lines + unexplained, 0, False
     ranked = _group_by_pattern_ranked(elig)
     # Hard cut at the cap. Wall-clock levers are sorted to the front by
     # `_group_by_pattern_ranked`, so they survive this slice (they'd only be cut if there
@@ -13919,7 +14035,7 @@ def _also_noticed_block(findings: list[dict[str, Any]],
                   f"> **+{len(rest)} more hygiene pattern(s) ({n_rest} occurrence(s)) "
                   "not shown** - lower bill saving, kept in the findings JSON so nothing "
                   "is dropped.", ""]
-    return lines, len(ranked), any_wc_lever
+    return lines + unexplained, len(ranked), any_wc_lever
 
 
 # A credited wall-clock saving below this many seconds is NOT a "long pole". This floor
@@ -17909,6 +18025,8 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         sample = _match(samples)
         run_url = _match(log_runs)
         timeline = _match(steps)
+        if p.get("non_pr_step_drill"):
+            sample = run_url = timeline = None
         # The timeline carries its own run URL; prefer the explicit --log-run, fall
         # back to the timeline's so the rendered run link always matches the run the
         # timeline + drill came from.
@@ -17928,7 +18046,7 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                 _dom_disp = (_coll_dom[:40].rsplit(" ", 1)[0] or _coll_dom[:39]) + "…"
             role += (f" (the check named `{check}`; its small `{_coll_step}` step below is "
                      f"not the bottleneck — the dominant step is `{_dom_disp}`)")
-        mag = _match(mags)
+        mag = None if p.get("non_pr_step_drill") else _match(mags)
         # Structural-track findings (OPT70–75) routed to THIS pole. The structural track
         # is rendered AS the pole, so join it back here — without this the finding (its
         # risk/guardrail/rollout) renders nowhere and the pole falsely reads as a
@@ -17967,7 +18085,9 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         analysis = None
         decline_reason = ""
         if analysis_was_supplied:
-            if _agg:
+            if p.get("non_pr_step_drill"):
+                decline_reason = "non-PR step timings are descriptive only"
+            elif _agg:
                 decline_reason = "the pole is an aggregation gate with no analysis block"
             elif leaf is not None:
                 decline_reason = "a log detector already names the root cause"
