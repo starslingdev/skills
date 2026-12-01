@@ -11478,15 +11478,47 @@ def _runner_minute_spine_block(doc: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _graph_keys_for_job(graph: dict[str, Any], job_name: str) -> set[str]:
+    """YAML job keys whose display name (`name:` or key) produces the measured job
+    name: exact, a matrix leg `<name> (...)`, or a `${{ }}`-templated name."""
+    keys: set[str] = set()
+    for key, spec in graph.items():
+        display = str((spec.get("name") if isinstance(spec, dict) else None) or key).strip()
+        if "${{" in display:
+            rx = "^" + ".+".join(re.escape(part) for part in
+                                 re.split(r"\$\{\{.*?\}\}", display)) + "$"
+            hit = re.match(rx, job_name) is not None
+        else:
+            hit = job_name == display or job_name.startswith(display + " (")
+        if hit:
+            keys.add(str(key))
+    return keys
+
+
 def _unexplained_spend_lines(doc: dict[str, Any],
-                             findings: list[dict[str, Any]]) -> list[str]:
+                             findings: list[dict[str, Any]],
+                             pole_jobs: set[tuple[str, str]] | None = None) -> list[str]:
+    """Top cost rows with no finding of any kind attached, plus none drilled as a
+    long pole. Static findings name YAML job keys while cost rows carry measured
+    display names, so a row resolves to its keys through `workflow_job_graph`. A
+    finding naming a job that is neither a graph key nor a measured job name could
+    be any unresolved row, so it covers every row that resolved to no key (fail closed: never call a row
+    unexplained when a finding may sit on it)."""
     spine = _renderable_runner_minute_spine(doc)
     if spine is None:
         return []
     by_workflow: dict[str, list[dict[str, Any]]] = {}
     for finding in findings:
-        if finding.get("pattern"):
-            by_workflow.setdefault(str(finding.get("workflow_file") or ""), []).append(finding)
+        if isinstance(finding, dict):
+            by_workflow.setdefault(_wf_base(str(finding.get("workflow_file") or "")),
+                                   []).append(finding)
+    graphs = _as_dict(doc.get("workflow_job_graph"))
+    measured: dict[str, set[str]] = {}
+    for row in spine["rows"]:
+        name = str(_as_dict(row).get("job_name") or "")
+        if name:
+            measured.setdefault(_wf_base(str(_as_dict(row).get("workflow_file") or "")),
+                                set()).update({name, _matrix_base_raw(name) or name})
     top = sorted((_as_dict(row) for row in spine["rows"]),
                  key=_runner_minute_spine_sort_key)[:_UNEXPLAINED_SPEND_TOP_N]
     lines = []
@@ -11495,9 +11527,17 @@ def _unexplained_spend_lines(doc: dict[str, Any],
         minutes = _num(row.get("billable_equiv_min_per_month"))
         if not workflow or not job or minutes is None or minutes <= 0:
             continue
-        for finding in by_workflow.get(workflow, []):
-            names = finding.get("affected_jobs") or ([finding["job"]] if finding.get("job") else [])
-            if not names or job in names or _matrix_base_raw(job) in names:
+        if (_wf_base(workflow), _job_base(job)) in (pole_jobs or set()):
+            continue
+        graph = _as_dict(graphs.get(workflow))
+        keys = _graph_keys_for_job(graph, job)
+        names = {job, _matrix_base_raw(job) or job, *keys}
+        for finding in by_workflow.get(_wf_base(workflow), []):
+            jobs = {str(j) for j in _as_list(finding.get("affected_jobs")) if str(j)}
+            if finding.get("job"):
+                jobs.add(str(finding["job"]))
+            unresolved = jobs - set(graph) - measured.get(_wf_base(workflow), set())
+            if not jobs or jobs & names or (not keys and unresolved):
                 break
         else:
             runner = _flatten_cell(str(row.get("runner_label") or ""))
@@ -13609,7 +13649,7 @@ def _also_noticed_block(findings: list[dict[str, Any]],
     pole_jobs = pole_jobs or set()
     tier2_doc = doc
     doc = doc or {}
-    unexplained = _unexplained_spend_lines(doc, findings)
+    unexplained = _unexplained_spend_lines(doc, findings, pole_jobs)
     rare_names = spine_rare_names or set()
 
     # A dropped check gets exactly one framing: the spine's exclusion note wins over an
