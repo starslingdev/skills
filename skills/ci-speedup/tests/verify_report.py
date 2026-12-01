@@ -2056,7 +2056,11 @@ def _withheld_disclosure_violation(report: str, findings_path: Path | None
                 step = _vr_withheld_cell_text(_fence_safe(r.get("step") or ""))
                 where = " / ".join(part for part in (wf, job) if part)
                 entries.add(f"{where}{' (' + step + ')' if step else ''}: {phrases[r['gate']]}")
-            expected = f"{len(entries)} {noun} held back: " + "; ".join(sorted(entries)) + "."
+            ordered = sorted(entries)
+            shown = "; ".join(ordered[:_VR_WITHHELD_JOBS_SHOWN])
+            if len(ordered) > _VR_WITHHELD_JOBS_SHOWN:
+                shown += f", and {len(ordered) - _VR_WITHHELD_JOBS_SHOWN} more"
+            expected = f"{len(ordered)} {noun} held back: {shown}."
         else:
             counts: dict[str, int] = {}
             for r in rows:
@@ -3248,6 +3252,113 @@ def _all_events_scoped_poles(findings_path: Path | None) -> list[str]:
                 continue
             offenders.append(f"`{p.get('check')}` (workflow `{wf}` scoped all-events)")
     return offenders
+
+
+def check_non_pr_step_drill_source(report: str, findings_path: Path | None) -> Check:
+    name = "non-PR step breakdowns disclose their separate timing source"
+    data, error = _load_findings_doc(findings_path)
+    if error:
+        return Check(name, True, error, skipped=True)
+    doc = _as_dict(data)
+    poles = _as_list(_as_dict(doc.get("pr_critical_path")).get("poles"))
+    sources = _as_dict(doc.get("per_workflow_timing"))
+    observed = _as_dict(doc.get("events_by_wf"))
+    marker = "Level 2 - Step breakdown from non-PR runs"
+    by_pole = {}
+    for pole in poles:
+        if not isinstance(pole, dict) or "non_pr_step_drill" not in pole:
+            continue
+        drill = _as_dict(pole["non_pr_step_drill"])
+        path = str(pole.get("workflow_file") or "")
+        events = _as_list(drill.get("events"))
+        if (pole.get("timing_source") != "pr_check_runs"
+                or pole.get("job_timing_unavailable") or pole.get("steps")
+                or _as_dict(sources.get(path)).get("event_scope") != "all-events"
+                or not events or any(not isinstance(event, str) or not event
+                    or event in {"pull_request", "pull_request_target", "merge_group"}
+                    or event not in _as_list(observed.get(path)) for event in events)
+                or not _as_list(drill.get("steps"))):
+            return Check(name, False, f"{path}: non-PR drill uses an unsupported timing source")
+        by_pole[(_wf_base(path), _cmp_name(str(pole.get("check") or "")))] = events
+    for workflow, check, body in _pole_header_sections(report):
+        events = by_pole.get((_wf_base(workflow), _cmp_name(check)))
+        if events is not None:
+            if f"{marker} ({', '.join(events)})." not in body:
+                return Check(name, False, f"{workflow} / {check}: non-PR drill event label differs")
+        elif marker in body:
+            return Check(name, False, f"{workflow} / {check}: non-PR drill has no recorded source")
+    return Check(name, True, "non-PR step drills preserve their event labels")
+
+
+_VR_UNEXPLAINED_SPEND_TOP_N = 5
+_UNEXPLAINED_ROW_RE = re.compile(
+    r"^- `([^`]+)` ▸ `([^`]+)` \([^\n]*\): \*\*large and unexplained\*\* at "
+    r"(\S+) rounded-up runner min/mo\.$", re.MULTILINE)
+
+
+def _graph_keys_naming_job(graph: dict, job: str) -> set[str]:
+    """YAML keys whose display name (`name:` or key) yields the measured job name."""
+    keys = set()
+    for key, spec in graph.items():
+        display = str((spec.get("name") if isinstance(spec, dict) else None) or key).strip()
+        if "${{" in display:
+            rx = "^" + ".+".join(re.escape(part) for part in
+                                 re.split(r"\$\{\{.*?\}\}", display)) + "$"
+            hit = re.match(rx, job) is not None
+        else:
+            hit = job == display or job.startswith(display + " (")
+        if hit:
+            keys.add(str(key))
+    return keys
+
+
+def check_unexplained_spend_rows(report: str, findings_path: Path | None) -> Check:
+    """Each "large and unexplained" row is a cost-spine row among the top
+    `_VR_UNEXPLAINED_SPEND_TOP_N` by rounded-up minutes (ties at the cut count),
+    quotes that row's own minutes, and has no finding naming its job by display
+    name, matrix base or YAML key."""
+    name = "unexplained-spend rows are top cost rows with no finding on their job"
+    listed = _UNEXPLAINED_ROW_RE.findall(report)
+    if not listed:
+        return Check(name, True, "no unexplained-spend rows")
+    data, error = _load_findings_doc(findings_path)
+    if error:
+        return Check(name, True, error, skipped=True)
+    doc = _as_dict(data)
+    rows = [row for row in _as_list(_as_dict(doc.get("runner_minute_spine")).get("rows"))
+            if isinstance(row, dict)]
+    minutes = sorted((float(v) for row in rows
+                      if isinstance(v := row.get("billable_equiv_min_per_month"), (int, float))
+                      and not isinstance(v, bool)), reverse=True)
+    if not minutes:
+        return Check(name, False, "unexplained-spend rows render without a cost spine")
+    cut = minutes[min(len(minutes), _VR_UNEXPLAINED_SPEND_TOP_N) - 1]
+    graphs = _as_dict(doc.get("workflow_job_graph"))
+    for workflow, job, shown in listed:
+        row = next((r for r in rows if str(r.get("workflow_file") or "") == workflow
+                    and str(r.get("job_name") or "") == job), None)
+        value = row.get("billable_equiv_min_per_month") if row else None
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return Check(name, False, f"{workflow} / {job}: no cost-spine row")
+        if float(value) < cut:
+            return Check(name, False, f"{workflow} / {job}: outside the top "
+                                      f"{_VR_UNEXPLAINED_SPEND_TOP_N} cost rows")
+        if shown != f"{float(value):.3f}":
+            return Check(name, False, f"{workflow} / {job}: shows {shown}, row has {value}")
+        base = re.sub(r"\s*\([^()]*\)\s*$", "", job)
+        names = {job, base, *_graph_keys_naming_job(_as_dict(graphs.get(workflow)), job)}
+        for finding in _as_list(doc.get("findings")):
+            if not isinstance(finding, dict) or (
+                    _wf_base(str(finding.get("workflow_file") or "")) != _wf_base(workflow)):
+                continue
+            jobs = {str(j) for j in _as_list(finding.get("affected_jobs")) if str(j)}
+            if finding.get("job"):
+                jobs.add(str(finding["job"]))
+            if not jobs or jobs & names:
+                return Check(name, False, f"{workflow} / {job}: finding "
+                                          f"{finding.get('id') or finding.get('pattern')} "
+                                          "is attached to this job")
+    return Check(name, True, f"{len(listed)} unexplained-spend row(s) re-derived")
 
 
 def _push_floor_pole_keys(findings_path: Path | None) -> set[tuple[str, str]]:
@@ -11785,9 +11896,9 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
     ESLint, `ESLINT_USE_FLAT_CONFIG=false` and the nested-flat-config ambiguity
     the engine holds back on are not re-read here.
 
-    OPT84 is uncredited by design: the step's own p50 is the most a swap can
-    remove, and the published range is the catalog's, so any other number on the
-    card is a saving nobody measured."""
+    OPT84 is uncredited by design. The card can show a monthly ceiling
+    derived from the step median and measured workflow count, or explain why
+    volume is unavailable. Other savings claims fail."""
     name = "tool-swap findings re-derive from the pole, stay uncredited and pair with their card"
     data, err = _load_findings_doc(findings_path)
     if err:
@@ -11973,6 +12084,10 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                     bad.append(f"{fid}: tsc row source_version "
                                f"{t.get('source_version')!r} is already TypeScript "
                                f"{major}, the native compiler; nothing to swap")
+                if re.search(r"(?:^|[\s/])vue-tsc\b", str(t.get("leaf_command") or "")):
+                    if fit != "dual-run" or not any(".vue files" in reason
+                                                     for reason in stamped_reasons):
+                        bad.append(f"{fid}: a vue-tsc row must preserve Vue file coverage")
             # The install row: always the side-by-side recipe, and never in a
             # repo the scan's root read shows already on bun or blocked.
             if row == "install":
@@ -12127,6 +12242,28 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                        + ("missing beside its install row" if has_install
                           else "present without an install row"))
         card_lines = [" ".join(ln.split()) for ln in body.splitlines()]
+        volume = _as_dict(doc.get("per_workflow_monthly_volume"))
+        workflow = str(f.get("workflow_file") or "")
+        runs = volume.get(workflow)
+        if ts.get("workflow_runs_30d") != runs:
+            bad.append(f"{fid}: runner-minute ceiling uses a different 30-day workflow count")
+        if type(runs) is int and runs > 0:
+            upper = round(d * runs / 60, 1)
+            if f.get("runner_min_saving_ceiling") != upper or f.get("runner_min_unsized_reason"):
+                bad.append(f"{fid}: runner-minute ceiling must be the step median × "
+                           f"the 30-day workflow count ({upper:.1f} min/mo), uncredited")
+            effect = (f"at most {upper:.1f} min/mo (step median × {runs} workflow runs "
+                      "in 30 days; assuming one step per run; uncredited ceiling)")
+        else:
+            reason = ("the observed 30-day workflow run count is zero" if runs == 0
+                      else "the 30-day workflow run count is unavailable")
+            if (f.get("runner_min_unsized_reason") != reason
+                    or f.get("runner_min_saving_ceiling") is not None):
+                bad.append(f"{fid}: runner-minute saving is unsized and needs the volume reason")
+            effect = f"unsized ({reason})"
+        minute_line = f"- **Runner minutes:** runner-minute saving: {effect}."
+        if card_lines.count(minute_line) != 1:
+            bad.append(f"{fid}: card must state its runner-minute effect exactly once")
         for t in tools:
             row = str(t.get("row") or "")
             # The tool's own row: the target is named the native replacement,
@@ -12139,7 +12276,11 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                 if tline is None:
                     bad.append(f"{fid}: card has no row for {row!r}")
                 else:
-                    if f"{tgt} {_VR_OPT84_REPLACEMENT} (published range" not in tline:
+                    replacement = ("is a benchmark candidate with Vue-compatible tooling"
+                                   if row == "tsc" and re.search(
+                                       r"(?:^|[\s/])vue-tsc\b", str(t.get("leaf_command") or ""))
+                                   else _VR_OPT84_REPLACEMENT)
+                    if f"{tgt} {replacement} (published range" not in tline:
                         bad.append(f"{fid}: card's {row!r} row does not name {tgt} "
                                    f"{_VR_OPT84_REPLACEMENT!r}")
                     # The fit the row SHOWS is the fit the engine STAMPED: a
@@ -12179,7 +12320,7 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
             literal |= {str(x) for x in _as_list(t.get("benchmark_commands"))}
             literal |= {str(x) for x in _as_list(t.get("fit_reasons"))}
         literal |= {_flatten_cell(x) for x in list(literal)}
-        unquoted = flat
+        unquoted = flat.replace(minute_line, "", 1)
         for nm in sorted((" ".join(x.split()) for x in literal if x.strip()),
                          key=len, reverse=True):
             unquoted = unquoted.replace(nm, " ")
@@ -12192,7 +12333,8 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
         if others:
             bad.append(f"{fid}: card carries duration(s) {others} other than the "
                        f"step's {d:.0f}s and the job's {job_p50:.0f}s")
-        if re.search(r"\bsaves?\b|\*\*Saving:\*\*|min/mo|runner-minute", flat, re.I):
+        if re.search(r"\bsaves?\b|\*\*Saving:\*\*|min/mo|runner-minute",
+                     flat.replace(minute_line, "", 1), re.I):
             bad.append(f"{fid}: card claims a saving")
         want_pct = f"{(share or 0.0) * 100:.0f}%"
         pct = [p.replace(" ", "") for p in
@@ -18860,6 +19002,8 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_opt13_build_in_script_provenance(findings_path),
         check_opt106_runtime_loader_provenance(findings_path),
         check_speed_poles_complete(report, findings_path),
+        check_non_pr_step_drill_source(report, findings_path),
+        check_unexplained_spend_rows(report, findings_path),
         check_aggregation_gate_poles_never_prescribe(report, findings_path),
         check_pole_drill_belongs_to_its_job(report, findings_path),
         check_pole_audit_link_reference_resolves(report),
