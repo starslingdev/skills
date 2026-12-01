@@ -13328,6 +13328,16 @@ _OPT84_INSTALL_RECIPE = (
     "the dependency-update bot) and move each one; then commit `bun.lock` with the "
     "`package.json` changes the migration made, switch CI to `bun ci`, and delete "
     "the old lockfile in its own commit")
+_OPT84_TEST_RECIPE = (
+    "Test runner swap, side by side: Bun changes the runtime under test. Keep the "
+    "existing Vitest or Jest imports where Bun supports them. Run both runners on "
+    "the same commits and compare file counts, test counts, skips and failures "
+    "before removing the old runner. Check mocking and hoisting, fake timers, "
+    "snapshots, DOM environments, setupFiles, workspace projects and coverage "
+    "output. Keep incompatible files on the old runner in their own step until "
+    "they match. If files share module state, reset state after every file and "
+    "randomize file order to surface leaks (OPT78)")
+_OPT84_TEST_REPLACEMENT = "changes both the runner and the runtime under test"
 # What each tool row says the target is. Never "a drop-in": that is a fit, and
 # the row's own `fit:` says whether this repo's use of the tool is one (a
 # dual-run or an OPT82-first row is not).
@@ -13344,6 +13354,7 @@ _OPT84_DOCS_URLS: dict[str, str] = {
     "eslint": "https://oxc.rs/docs/guide/usage/linter.html",
     "tsc": "https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/",
     "install": "https://bun.com/docs/pm/cli/install",
+    "test": "https://bun.com/docs/test",
 }
 # The target's migration guide, per row (None: the row has none). The engine
 # stamps `migration_docs_url` from the same `_OPT84_DOCS` table; when the stamp
@@ -13353,12 +13364,13 @@ _OPT84_MIGRATION_DOCS_URLS: dict[str, "str | None"] = {
     "eslint": "https://oxc.rs/docs/guide/usage/linter/migrate-from-eslint.html",
     "tsc": None,
     "install": "https://bun.com/docs/pm/lockfile",
+    "test": "https://bun.com/docs/guides/test/migrate-from-jest",
 }
 _OPT84_SOURCE_NAME = {"prettier": "Prettier", "eslint": "ESLint", "tsc": "tsc",
-                      "install": "npm / pnpm / Yarn install"}
+                      "install": "npm / pnpm / Yarn install", "test": "Vitest / Jest"}
 _OPT84_TARGET_NAME = {"prettier": "oxfmt", "eslint": "oxlint",
                       "tsc": "TypeScript 7 (`typescript@^7`)",
-                      "install": "`bun install`"}
+                      "install": "`bun install`", "test": "`bun test`"}
 
 
 def _opt84_findings(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -13469,10 +13481,13 @@ def _opt84_card(f: dict[str, Any], catalog_url: str) -> list[str]:
         rng = (_flatten_cell(rng) if isinstance(rng, str) and rng.strip()
                else "not stamped")
         mig = t.get("migration_docs_url")
+        replacement = (_OPT84_TEST_REPLACEMENT if row == "test"
+                       else _OPT84_REPLACEMENT)
+        publication = (f"{rng}" if row == "test" else
+                       f"published range {rng}, the catalog's number, not this repo's")
         line = (f"- **{src} → {tgt}:** runs "
                 f"`{_flatten_cell(str(t.get('leaf_command') or ''))}`; {tgt} "
-                f"{_OPT84_REPLACEMENT} (published range {rng}, "
-                f"the catalog's number, not this repo's); fit: {_opt84_fit_words(t)}; "
+                f"{replacement} ({publication}); fit: {_opt84_fit_words(t)}; "
                 f"docs: {_flatten_cell(str(t.get('docs_url') or ''))}"
                 + (f"; migration guide: {_flatten_cell(mig)}"
                    if isinstance(mig, str) and mig.strip() else ""))
@@ -13486,6 +13501,8 @@ def _opt84_card(f: dict[str, Any], catalog_url: str) -> list[str]:
     bench = _opt84_bench_pairs(tools)
     if any(str(t.get("row") or "") == "install" for t in tools):
         out.append(f"- **{_OPT84_INSTALL_RECIPE}.**")
+    if any(t.get("row") == "test" for t in tools):
+        out.append(f"- **{_OPT84_TEST_RECIPE}.**")
     out += [ceil_line,
             f"- **Rail:** {_OPT84_RAIL}.",
             f"- **{_OPT84_BENCHMARK}.**" + (f" {'; '.join(bench)}." if bench else ""),

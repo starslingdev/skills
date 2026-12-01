@@ -7092,17 +7092,25 @@ fix_strategy: slow-tool-on-pole-has-native-drop-in
 title_template: "A slow step on the long pole runs a tool that has a native drop-in"
 -->
 
-**TL;DR**: A heavy step on the slowest job gating the merge runs a JavaScript dev tool (Prettier, ESLint or `tsc --noEmit`) that has a native, much faster drop-in (oxfmt, oxlint, TypeScript 7), or a dependency install (npm, pnpm or Yarn) that is a heavy share of the pole and could run as `bun install`. The audit names the step, its measured time, the tool, the drop-in and the target's own docs (its migration guide where one exists). The step's measured time is a ceiling, not a saving: nothing is credited until a benchmark confirms it.
+**TL;DR**: OPT84 identifies long-pole steps where a native tool is worth
+benchmarking. The table covers lint, formatting, type checks, dependency
+installation, and Vitest or Jest steps that could be compared with `bun test`.
+The card names the existing tool, the candidate, and the compatibility checks.
+The step's measured time is a ceiling. Credit requires a benchmark.
 
-**Anti-pattern**: A drilled long-pole job spends at least 20 seconds in a lint, format or type-check step whose command, directly or through a `package.json` script, runs a tool with a native replacement in the swap table below; or at least 20 seconds and 15% of the pole in an npm, pnpm or Yarn dependency install.
+**Anti-pattern**: A drilled long-pole job spends at least 20 seconds in a lint,
+format or type-check step eligible for the swap table, or at least 20 seconds
+and 15% of the pole in a dependency install or test runner in the table.
 
 **Detection heuristic** (routed from the measured critical path, once per drilled pole; no gh call of its own). A step is a candidate when:
 
-1. it measures at least 20s (OPT83's absolute floor; there is deliberately no share-of-job floor, because the swap's ceiling is the step's own time whatever share of the pole it is, and the card states that share);
-2. its measured category is `scan` or `build`, or `install` when the step is also at least 15% of the pole's measured time (`_OPT84_INSTALL_MIN_SHARE`, OPT83's share floor; an install step is read for the install row only);
+1. it measures at least 20s (OPT83's absolute floor);
+2. its measured category is `scan` or `build`, or it is an `install` or
+   `test` step that is also at least 15% of the pole's measured time. Read an
+   install or test step for its own row only;
 3. it is a `run:` step.
 
-The install row is the one row with a share floor: every job installs, so a quick install on a long pole is not the lever. An install inside a `scan` or `build` step (`pnpm install && pnpm build`) reports the row only when that step clears the same 15%, and when the step runs anything besides the install the card says that the ceiling and the floor are the whole step's time. On an `install` step, an exit the read cannot follow (a setup script, `make`, an action) is the `tool_not_in_table` verdict, not a held-back listing, unless the step's own `run:` names an npm, pnpm or Yarn install. A package-manager read that cannot be used drops only the install row: a lint row on the same step still reports.
+An install inside a `scan` or `build` step (`pnpm install && pnpm build`) reports the row only when that step clears the same 15%, and when the step runs anything besides the install the card says that the ceiling and the floor are the whole step's time. On an `install` step, an exit the read cannot follow (a setup script, `make`, an action) is the `tool_not_in_table` verdict, not a held-back listing, unless the step's own `run:` names an npm, pnpm or Yarn install. A package-manager read that cannot be used drops only the install row: a lint row on the same step still reports.
 
 Its command is split on `&&`, `||`, `;`, `|` and newlines. A package-manager script call (`pnpm lint`, `npm run format:check`, `yarn typecheck`, `bun run ...`) is followed through the `package.json` scripts of the step's working directory, up to five levels deep, and runner calls (`npx`, `pnpm exec`, `bunx`, `yarn dlx`) are unwrapped. A `pnpm <name>`, `yarn <name>` or `bun <name>` that no script defines in the nearest `package.json` at or above the step's directory runs the binary of that name, as those package managers do, and is read as that command: `pnpm eslint .` is ESLint, and `pnpm vite build` is a CLI the table has no row for. A path or script file in that place (`bun build.ts`, `pnpm ./x.js`), a colon name (`yarn lint:ci`, which Yarn Berry runs from whichever workspace defines it) and pnpm's workspace-wide `recursive` are held back. The resulting commands are matched against the v1 rows of the swap table:
 
@@ -7114,6 +7122,10 @@ Its command is split on `&&`, `||`, `;`, `|` and newlines. A package-manager scr
 | `npm ci`, `npm install` / `npm i`, `pnpm install` / `pnpm i`, `yarn`, `yarn install`, with flags only (a bare `yarn` is read only when the step's own `run:` writes it; one a script runs is not seen) | npm / pnpm / Yarn install → `bun install` | always run both (the side-by-side recipe below), with the caveats the repo root shows as the reasons: its lockfile's migration, dependency install scripts, the runtime staying Node, a `pnpm-workspace.yaml`'s packages and catalogs, a Windows runner. A global install (`-g`) or one naming packages (`npm install foo`) is not the repo's dependency install |
 
 The install row reads the package-manager files of the install's own directory and of every directory above it up to the repo root (the scan's `package_manager` read of the root and `package_manager_dirs` for each other directory with a `package.json`: lockfiles, `packageManager` field, `pnpm-workspace.yaml`, `.npmrc`, pnpm hook files and Yarn's `.yarnrc.yml` / Plug'n'Play loader). The nearest directory with a lockfile names the lockfile, and the nearest `.yarnrc.yml` that sets `nodeLinker` decides it, as Yarn's own nearer-wins config does. It is already done (`target_already_in_use`) when a `bun.lock` or `bun.lockb` is the nearest lockfile, the nearest `packageManager` names `bun@`, or the step itself runs `bun install`. It is blocked (`install_swap_blocked`, a verdict) when Yarn Plug'n'Play is on (a committed `.pnp.cjs`; or `nodeLinker` set to `pnp`, or unset, Yarn's `pnp` default, where Yarn 2+ is in use: a `.yarnrc.yml` or a `packageManager` of `yarn@2` or later): bun's documented linkers are hoisted and isolated, both into `node_modules`, and its Yarn migration does not carry `nodeLinker`. It is also blocked by a pnpm install hook (`.pnpmfile.cjs` / `.pnpmfile.mjs`, or a `pnpmfile` setting in `.npmrc` or `pnpm-workspace.yaml`), which rewrites packages at install time and is not among the settings bun's pnpm migration carries.
+
+The test-runner row reads `vitest run`, `vitest --run` and Jest invocations
+that execute tests. The same step already running `bun test` is
+`target_already_in_use`. The fit is always to run both.
 
 The Babel, Webpack and `bun check` rows are recipe only in v1: listed in the swap table, never detected. Several leaves of the same tool in one step (the same `eslint` run reached in several workspace packages, for example) are one tool row on the card, not one row per leaf.
 
@@ -7150,6 +7162,7 @@ What "not in the table" covers depends on the repo. In a repo with no JavaScript
 | **Webpack** (recipe only, not detected in v1) | **Turbopack** | **~2–5×** build | Yes (Next.js 16+) | [Turbopack](https://nextjs.org/docs/app/api-reference/turbopack) | Default in Next.js 16+. Check for `webpack:` overrides in `next.config.js` that force fallback to webpack — those often need to be ported or removed before Turbopack is actually active. |
 | **`tsc --noEmit`** (TypeScript 5.x/6.x) | **TypeScript 7** (`typescript@^7`, the native port; the command is still `tsc`) | Vendor-stated "typically 8x to 12x on full builds" (TypeScript 7.0 announcement); measure per repo | Yes for type-check-only steps | [Announcing TypeScript 7.0](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/) | Same checker, native and multithreaded: an upgrade of the real type-check, not a swap to a tool that skips it, and NOT the esbuild/swc anti-row below, which strips types. TypeScript 7.0 is stable (7.0.2 is `latest` on npm); the older `tsgo` / `@typescript/native-preview` preview is superseded, so do not recommend it. Caveats: 7.0 ships without a programmatic compiler API (expected in 7.1), so tools that call it (typescript-eslint type-aware rules, webpack/ts-loader style loaders) need the side-by-side `@typescript/typescript6` alias (`tsc6`); 7.0 changes defaults (`strict: true`, `types: []`, no `baseUrl`), so expect new errors on upgrade. On small CI runners, `--checkers` / `--singleThreaded` bound memory. Keep the old compiler for anything needing the API. |
 | **npm / pnpm / Yarn install** | **`bun install`** | Vendor-stated **5–19×** in CI without a cache and **8–21×** with a warm one, on one Next.js app with about 220 packages ([bun install benchmarks](https://bun.com/package-manager)); measure per repo | Installer swap, run side by side | [bun install](https://bun.com/docs/pm/cli/install); [Lockfile](https://bun.com/docs/pm/lockfile) (migration) | Works in an existing Node.js project; the runtime stays Node. The first `bun install` migrates one lockfile (the first it can of `npm-shrinkwrap.json`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`; never an npm 6 `lockfileVersion` 1 one) to the text `bun.lock` and keeps the original. Dependency lifecycle scripts run only for packages on bun's default trusted list or in `trustedDependencies` (setting the field replaces the default list), so a native addon built in `postinstall` (node-gyp) can be skipped; `bun pm untrusted` lists the blocked ones. Workspaces (`workspaces` globs, `workspace:`) and catalogs (`catalog:`) are supported; a `pnpm-workspace.yaml`'s packages and catalogs move to the root `package.json`. Windows 10 version 1809 or later. bun's documented linkers (hoisted, isolated) both install into `node_modules`, and its Yarn migration does not carry `nodeLinker`. Set up with `oven-sh/setup-bun` and pin its `bun-version` (1.2 or later writes the text `bun.lock`). |
+| **Vitest / Jest** | **`bun test`** | No suite-wide range established | Always run both (HIGH risk) | [Bun test runner](https://bun.com/docs/test); [Jest migration](https://bun.com/docs/guides/test/migrate-from-jest) | Bun changes the runtime under test. Compare both runners on the same commits and match file counts, test counts, skips and failures before removing the old runner. Keep incompatible files on the old runner in their own step until they match. |
 | **`tsc --noEmit`** | **`bun check`** (recipe only, not detected in v1) | Vendor-stated 1.4–7.8× faster than v1.4.3, and up to 15× for `bun check -b` versus the previous Bun; both compare against older Bun, not `tsc`; measure per repo | Alternative, not a drop-in | [Bun v1.4.4 release notes](https://bun.com/blog/bun-v1.4.4#new-in-bun-check) | alternative, not a drop-in: requires Bun in the job; type-check behavior must be verified against `tsc` on the repo before switching. |
 | **`tsc --noEmit`** | esbuild/swc typecheck | **DO NOT recommend** | **Anti-pattern** | none (never a target) | esbuild and swc do not typecheck. They strip types. A real type-check needs the TypeScript compiler itself (`tsc`, or its TypeScript 7 native port above). Recommending this swap is a coverage regression masquerading as a speedup — the "speed without coverage is a regression" principle explicitly forbids it. Skip it. |
 
@@ -7165,6 +7178,15 @@ What "not in the table" covers depends on the repo. In a repo with no JavaScript
 - **Runtime**: this row swaps the installer only. Scripts and tests keep running on Node; moving the runtime to bun is a separate decision this pattern does not make.
 - **Windows**: bun needs Windows 10 version 1809 or later; confirm the install and the tests on the Windows leg.
 - **Blocked (never reported)**: Yarn Plug'n'Play, and a pnpm install hook, above.
+
+**Test-runner recipe (side by side)**: Keep Vitest or Jest imports where Bun
+supports them. Check module mocks and hoisting, fake timers, snapshots,
+environment and DOM setup, `setupFiles`, workspace projects, and coverage
+output. Keep unsupported files on the existing runner. If files share module
+state, reset it after every file and randomize file order (OPT78). Report the
+step's measured p50 as a ceiling and keep the saving uncredited. The examples
+in #508 include a combined result for eight changes and a single-file trial.
+Neither establishes a suite-wide speedup for swapping runners.
 
 **Real-world example** (its numbers, not a forecast for any other repo):
 

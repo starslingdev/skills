@@ -105,6 +105,40 @@ def _held(cands, gate):
     return [{"workflow_file": _WF, "job": "Lint", "gate": gate, "step": _STEP}] == cands
 
 
+@pytest.mark.parametrize(("command", "scripts"), [
+    ("vitest run", {}),
+    ("npx vitest --run", {}),
+    ("npx jest --ci", {}),
+    ("pnpm run test:unit", {"test:unit": "vitest run"}),
+])
+def test_opt84_measured_test_step_always_runs_both(command, scripts):
+    out, _, _ = _run({"run": command}, pole=_pole(60, 200, "test"),
+                     block=_block(scripts={"": scripts}))
+    assert len(out) == 1
+    finding = out[0]
+    tool = _tool(finding, "test")
+    assert tool["fit"] == "dual-run"
+    assert tool["target"] == "bun test"
+    assert "changes the runtime under test" in " ".join(tool["fit_reasons"])
+    assert finding["risk"] == "HIGH"
+    assert finding["tool_swap"]["ceiling_s"] == 60
+    assert finding["runner_min_saving"] is None
+
+
+@pytest.mark.parametrize(("command", "seconds", "category", "gate"), [
+    ("vitest run", 19, "test", "no_candidate_step"),
+    ("vitest run", 29, "test", "no_candidate_step"),
+    ("vitest", 60, "test", "tool_not_in_table"),
+    ("jest --listTests", 60, "test", "tool_not_in_table"),
+    ("vitest run; bun test", 60, "test", "target_already_in_use"),
+    ("bun test", 60, "test", "target_already_in_use"),
+])
+def test_opt84_measured_test_step_withholds_ineligible_swaps(command, seconds, category, gate):
+    out, verdicts, _ = _run({"run": command}, pole=_pole(seconds, 200, category))
+    assert not out
+    assert verdicts.get(gate) == 1
+
+
 # ---- OPT82 keeps its results through the shared resolver ------------------------
 
 # The byte-identity replay of every OPT82 resolver and detector call against the
@@ -285,7 +319,8 @@ def test_published_range_is_stamped_per_tool_as_the_catalog_states_it():
 
 def test_docs_table_points_at_the_target_tools_own_pages():
     d = cr._OPT84_DOCS
-    assert set(d) == {"prettier", "eslint", "tsc", "install"}
+    assert set(d) == {"prettier", "eslint", "tsc", "install", "test"}
+    assert d["test"]["docs_url"] == "https://bun.com/docs/test"
     assert d["install"]["docs_url"].startswith("https://bun.com/docs/")
     assert d["prettier"]["docs_url"].startswith("https://oxc.rs/")
     assert d["eslint"]["docs_url"].startswith("https://oxc.rs/")
@@ -803,9 +838,10 @@ def test_the_floors_are_inclusive(p50, job, fires):
 
 
 @pytest.mark.parametrize("cat", ["test", "package", "other"])
-def test_only_scan_and_build_steps_are_candidates(cat):
+def test_other_step_categories_do_not_report_lint(cat):
     out, withheld, _c = _run({"run": "npx eslint ."}, pole=_pole(category=cat))
-    assert out == [] and withheld == {"no_candidate_step": 1}
+    assert out == [] and withheld == {
+        "tool_not_in_table" if cat == "test" else "no_candidate_step": 1}
 
 
 def test_an_install_step_is_read_for_the_install_row_only():
@@ -1346,8 +1382,8 @@ def _gate_only(pole):
 
 def test_an_ambiguous_pole_with_no_candidate_step_is_the_verdict():
     w, c = _gate_only(_ambiguous([
-        {"step": "test tauri", "category": "test", "p50_s": 199.0},
-        {"step": "test tauri-utils", "category": "test", "p50_s": 185.0},
+        {"step": "Checkout", "category": "setup", "p50_s": 199.0},
+        {"step": "Upload artifacts", "category": "other", "p50_s": 185.0},
         {"step": "install Rust", "category": "install", "p50_s": 12.0}]))
     assert w == {"no_candidate_step": 1} and c == [], (w, c)
 
@@ -1374,7 +1410,7 @@ def test_an_ambiguous_pole_whose_steps_cannot_be_read_stays_held_back(steps):
 
 
 def test_a_file_backed_pole_with_no_candidate_never_reaches_the_yaml_gates():
-    w, c = _gate_only(_pole(category="test"))          # no workflow YAML at all
+    w, c = _gate_only(_pole(category="other"))         # no workflow YAML at all
     assert w == {"no_candidate_step": 1} and c == []
 
 

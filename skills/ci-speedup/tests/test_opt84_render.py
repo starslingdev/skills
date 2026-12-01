@@ -61,6 +61,8 @@ def _tool(row, fit="drop-in", reasons=None):
                    ["time npx eslint .", "time npx --yes oxlint@1.0.0 ."]),
         "tsc": ("tsc --noEmit", "tsc", "typescript@^7",
                 ["time npx tsc --noEmit", "time npx --yes -p typescript@7 tsc --noEmit"]),
+        "test": ("vitest run", "Vitest / Jest", "bun test",
+                 ["time npx vitest run", "time bun test"]),
     }[row]
     return {"row": row, "leaf_command": leaf, "source_tool": src, "target": tgt,
             "fit": fit, "fit_reasons": list(reasons or []),
@@ -522,6 +524,8 @@ def test_verifier_floors_rows_fits_and_categories_equal_the_engines():
     assert vr._VR_OPT84_MIN_SHARE == cr._OPT84_MIN_SHARE
     assert vr._VR_OPT84_ROWS == set(cr._OPT84_TABLE)
     assert vr._VR_OPT84_CATEGORIES == cr._OPT84_CATEGORIES
+    assert vr._VR_OPT84_TEST_CATEGORY == cr._OPT84_TEST_CATEGORY
+    assert vr._VR_OPT84_TEST_MIN_SHARE == cr._OPT84_TEST_MIN_SHARE
     fits = _engine_fit_vocabulary()
     assert fits == {"drop-in", "dual-run", "deferred_to_opt82"}, fits
     assert vr._VR_OPT84_FITS == fits
@@ -570,6 +574,23 @@ def test_verifier_passes_an_honest_card(tmp_path):
     doc, report = _doc_and_report()
     c = _check(tmp_path, doc, report)
     assert c.ok, c.detail
+
+
+def test_test_runner_card_keeps_runtime_coverage_and_state_rails(tmp_path):
+    tool = _tool("test", "dual-run", ["Bun changes the runtime under test"])
+    f = _finding([tool])
+    f.update(severity="HIGH", risk="HIGH")
+    f["tool_swap"].update(category="test", command="vitest run")
+    doc, report = _doc_and_report(f)
+    doc["pr_critical_path"]["poles"][0]["steps"][1]["category"] = "test"
+    assert "changes both the runner and the runtime under test" in report
+    assert "file counts, test counts, skips and failures" in report
+    assert "reset state after every file" in report
+    assert "randomize file order" in report
+    assert _check(tmp_path, doc, report).ok
+    broken = report.replace("reset state after every file", "reuse module state")
+    c = _check(tmp_path, doc, broken)
+    assert not c.ok and "missing coverage or state guardrails" in c.detail
 
 
 def test_verifier_passes_a_deferred_tool_with_its_opt82_finding(tmp_path):
@@ -832,7 +853,7 @@ def test_opt82_prompt_points_its_native_option_at_opt84_not_the_deleted_opt14_co
 # ---- the step's category: scan or build, and the pole's own -------------------
 
 @pytest.mark.parametrize("ts_cat,pole_cat,needle", [
-    ("test", "test", "category 'test' is not one of"),
+    ("test", "test", "a test runner swap must be the only row on a test step"),
     ("build", "scan", "category 'build' != the pole step's 'scan'"),
     (None, "scan", "category None is not one of"),
 ], ids=["not-scan-or-build", "not-the-poles", "missing"])

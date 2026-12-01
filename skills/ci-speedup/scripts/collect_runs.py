@@ -23295,6 +23295,8 @@ _OPT84_CATEGORIES = frozenset({"scan", "build"})
 # step that installs first reports the row only when its p50 clears the floor.
 _OPT84_INSTALL_CATEGORY = "install"
 _OPT84_INSTALL_MIN_SHARE = 0.15
+_OPT84_TEST_CATEGORY = "test"
+_OPT84_TEST_MIN_SHARE = 0.15
 _OPT84_CEILING_BASIS = (
     "the step's own measured p50: the most swapping its tool can remove from this "
     "pole, not a forecast of the saving")
@@ -23406,6 +23408,10 @@ _OPT84_DOCS: dict[str, dict[str, "str | None"]] = {
         "docs_url": "https://bun.com/docs/pm/cli/install",
         "migration_docs_url": "https://bun.com/docs/pm/lockfile",
     },
+    "test": {
+        "docs_url": "https://bun.com/docs/test",
+        "migration_docs_url": "https://bun.com/docs/guides/test/migrate-from-jest",
+    },
 }
 # The swap table's DETECTED rows, as data. `binaries`: {leaf binary: flags of
 # which at least one must be present (empty = any invocation)}. `targets`: leaf
@@ -23432,6 +23438,10 @@ _OPT84_TABLE: dict[str, dict[str, Any]] = {
                 "target": "bun install", "binaries": {}, "targets": (),
                 "target_major": None,
                 "published_range": "5-21× in CI (vendor-stated)"},
+    "test": {"source_tool": "Vitest / Jest", "package": "", "target": "bun test",
+             "binaries": {"vitest": ("run", "--run"), "jest": ()},
+             "targets": (), "target_major": None,
+             "published_range": "no suite-wide range established"},
 }
 # npm / pnpm / Yarn install flags that take a separate value (never a package).
 _OPT84_INSTALL_VALUE_FLAGS = frozenset({
@@ -24044,6 +24054,8 @@ def _opt84_classify(tokens: list[str]) -> "tuple[str | None, str | None]":
     """(row, kind) for one leaf: kind "row" (a table tool this row swaps),
     "target" (the row's target already runs), "project" (needs a tsconfig
     read), "emits" (outside the type-check-only forms), or (None, None)."""
+    if _opt84_binary(tokens) == "bun" and tokens[1:2] == ["test"]:
+        return "test", "target"
     k = _opt84_install_kind(tokens)
     if k is not None:
         return "install", k
@@ -24054,6 +24066,13 @@ def _opt84_classify(tokens: list[str]) -> "tuple[str | None, str | None]":
         if b in spec["targets"]:
             return row, "target"
         if b not in spec["binaries"]:
+            continue
+        if row == "test" and (
+                any(a.split("=", 1)[0] in (
+                    "--watch", "--watchAll", "--listTests", "--showConfig",
+                    "--version", "--help", "-h", "-v") for a in args)
+                or (b == "vitest" and args[:1] in (
+                    ["bench"], ["dev"], ["list"], ["related"], ["watch"]))):
             continue
         if row == "tsc":
             # tsc reads its options case-insensitively and with one dash or two;
@@ -24243,6 +24262,8 @@ def _opt84_benchmark_commands(row: str, tokens: list[str], runner: str,
     elif row == "eslint":
         paths = _opt84_paths(args, _OPT84_ESLINT_VALUE_FLAGS) or ["."]
         target = "npx --yes oxlint " + shlex.join(paths)
+    elif row == "test":
+        target = "bun test"
     else:
         target = "npx --yes -p typescript@7 tsc" + (
             " " + shlex.join(args) if args else "")
@@ -24746,7 +24767,9 @@ def _detect_opt84_tool_swap(
                  if d >= _OPT84_MIN_STEP_S and d >= _OPT84_MIN_SHARE * job_p50
                  and (c in _OPT84_CATEGORIES
                       or (c == _OPT84_INSTALL_CATEGORY
-                          and d >= _OPT84_INSTALL_MIN_SHARE * job_p50))]
+                          and d >= _OPT84_INSTALL_MIN_SHARE * job_p50)
+                      or (c == _OPT84_TEST_CATEGORY
+                          and d >= _OPT84_TEST_MIN_SHARE * job_p50))]
         if not cands:
             _no("no_candidate_step", wf, job)
             continue
@@ -24903,6 +24926,8 @@ def _detect_opt84_tool_swap(
             if ("install" in targets and p50 >= _OPT84_INSTALL_MIN_SHARE * job_p50
                     and not any(r == "install" for r, _lf in found)):
                 silenced.append("install")      # a heavy `bun install` already
+            if category == _OPT84_TEST_CATEGORY and "test" in targets:
+                silenced.append("test")         # a heavy `bun test` already
             found = [(r, lf) for r, lf in found if r not in targets]
             deferred = (wf, yaml_key, " ".join(name.split())) in opt82_steps
             tools: list[dict[str, Any]] = []
@@ -24910,14 +24935,17 @@ def _detect_opt84_tool_swap(
             install_held = False
             for row, lf in found:
                 spec_row = _OPT84_TABLE[row]
-                if category == _OPT84_INSTALL_CATEGORY and row != "install":
-                    continue        # an install step is a candidate for that row only
+                if category in (_OPT84_INSTALL_CATEGORY, _OPT84_TEST_CATEGORY) and row != category:
+                    continue        # an install or test step is a candidate for that row only
+                if row == "test" and category != _OPT84_TEST_CATEGORY:
+                    continue
                 if row == "install" and p50 < _OPT84_INSTALL_MIN_SHARE * job_p50:
                     continue        # an install inside a quick scan / build step
                 group = lf.get("group") or [lf]
                 lwds = list(dict.fromkeys(str(g["wd"] or "") for g in group))
                 lwd = str(lf["wd"] or "")
-                version = _opt84_version(tal, lwd, spec_row["package"])
+                package = _opt84_binary(_opt84_leaf_tokens(lf["tokens"])) if row == "test" else spec_row["package"]
+                version = _opt84_version(tal, lwd, package)
                 if version is _OPT84_VERSION_UNREADABLE:
                     version = None              # informational here; tsc reads majors
                 fit, reasons = "drop-in", []
@@ -24943,6 +24971,9 @@ def _detect_opt84_tool_swap(
                             + ": the ceiling and the share floor are the whole "
                             "step's time, and how much of it the install takes is "
                             "unknown until measured")
+                elif row == "test":
+                    fit = "dual-run"
+                    reasons = ["Bun changes the runtime under test and may run a different file set"]
                 elif row == "tsc":
                     majors = [(g, _opt84_major(_opt84_version(
                         tal, str(g["wd"] or ""), spec_row["package"]))) for g in group]
@@ -25073,8 +25104,10 @@ def _opt84_finding(p: dict[str, Any], wf: str, job: str, yaml_key: str, name: st
     """The OPT84 finding for one pole step. Every number in it is the pole's own
     measurement; the step's p50 is a CEILING, never a saving."""
     live = [t for t in tools if t["fit"] != "deferred_to_opt82"]
-    eslint_live = any(t["row"] == "eslint" for t in live)
-    sev = "HIGH" if eslint_live else "MEDIUM"
+    test_swap = any(t["row"] == "test" for t in live)
+    sev = "HIGH" if test_swap or any(t["row"] == "eslint" for t in live) else "MEDIUM"
+    title = ("A Slow Test Step on the Long Pole Is a Bun Benchmark Candidate"
+             if test_swap else _OPT84_TITLE)
     ceiling = round(p50, 1)
     share = round(p50 / job_p50, 4) if job_p50 > 0 else 0.0
     split_unknown = len(tools) > 1
@@ -25085,15 +25118,16 @@ def _opt84_finding(p: dict[str, Any], wf: str, job: str, yaml_key: str, name: st
     evidence = (
         f"`{job}` is a measured long pole ({job_p50:.0f}s across its steps at p50). "
         f"Its step `{name}` measures {p50:.0f}s at p50 ({share * 100:.0f}% of the pole) "
-        f"and runs `{command}`, which resolves to: {swaps}. Each has a native "
-        "replacement. "
-        f"{ceiling:.0f}s, the step's own p50, is the CEILING on what the swap can "
+        f"and runs `{command}`, which resolves to: {swaps}. "
+        + ("Bun changes the runtime under test. " if test_swap
+           else "Each has a native replacement. ")
+        + f"{ceiling:.0f}s, the step's own p50, is the CEILING on what the swap can "
         "remove, not a forecast"
         + ("; the tools share one step, so how it splits between them is unknown "
            "until measured" if split_unknown else "")
         + ". No saving is credited until a benchmark measures it.")
     me = _measured_evidence(
-        ["Tool", "Runs", "Native drop-in", "Fit"],
+        ["Tool", "Runs", "Benchmark candidate" if test_swap else "Native drop-in", "Fit"],
         [[t["source_tool"], f"`{t['leaf_command']}`", t["target"], t["fit"]]
          for t in tools],
         summary=evidence,
@@ -25101,7 +25135,7 @@ def _opt84_finding(p: dict[str, Any], wf: str, job: str, yaml_key: str, name: st
               "timestamps). What it runs is read from the workflow YAML and "
               "package.json scripts, never from the timings."))
     f = _new_finding(
-        "OPT84", sev, _OPT84_TITLE, wf, job, evidence, _OPT84_FIX_STRATEGY,
+        "OPT84", sev, title, wf, job, evidence, _OPT84_FIX_STRATEGY,
         _catalog_anchor("OPT84", _OPT84_TITLE), idx, wc_p50=None, rm=None,
         size_note=(f"uncredited. The step's measured p50 ({ceiling:.0f}s) is the "
                    "CEILING, not a forecast; the saving needs a benchmark of both "
@@ -25110,6 +25144,8 @@ def _opt84_finding(p: dict[str, Any], wf: str, job: str, yaml_key: str, name: st
         realization="none", measured_evidence=me)
     f["pattern_class"] = "structural"
     f["sizing_basis"] = "uncredited"
+    if test_swap:
+        _unsized_runner_min(f, "the Bun test swap has not been benchmarked at equal coverage")
     f["risk"] = sev
     f["guardrail"] = (
         "Every rule, plugin, file set and check the repo relies on stays, and where "

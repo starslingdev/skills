@@ -11366,7 +11366,9 @@ _VR_OPT84_CATEGORIES = frozenset({"scan", "build"})
 # least this share of the pole.
 _VR_OPT84_INSTALL_CATEGORY = "install"
 _VR_OPT84_INSTALL_MIN_SHARE = 0.15
-_VR_OPT84_ROWS = frozenset({"prettier", "eslint", "tsc", "install"})
+_VR_OPT84_TEST_CATEGORY = "test"
+_VR_OPT84_TEST_MIN_SHARE = 0.15
+_VR_OPT84_ROWS = frozenset({"prettier", "eslint", "tsc", "install", "test"})
 _VR_OPT84_FITS = frozenset({"drop-in", "dual-run", "deferred_to_opt82"})
 # The ESLint fits that raise severity and risk to HIGH (collect_runs'
 # `_opt84_finding`: a live ESLint row, i.e. one not deferred to OPT82).
@@ -11418,28 +11420,32 @@ _VR_OPT84_INSTALL_RECIPE = (
     "`package.json` changes the migration made, switch CI to `bun ci`, and delete "
     "the old lockfile in its own commit")
 _VR_OPT84_REPLACEMENT = "is the native replacement"
+_VR_OPT84_TEST_REPLACEMENT = "changes both the runner and the runtime under test"
 _VR_OPT84_SOURCE_NAME = {"prettier": "Prettier", "eslint": "ESLint", "tsc": "tsc",
-                         "install": "npm / pnpm / Yarn install"}
+                         "install": "npm / pnpm / Yarn install", "test": "Vitest / Jest"}
 _VR_OPT84_TARGET_NAME = {"prettier": "oxfmt", "eslint": "oxlint",
                          "tsc": "TypeScript 7 (`typescript@^7`)",
-                         "install": "`bun install`"}
+                         "install": "`bun install`", "test": "`bun test`"}
 _VR_OPT84_PUBLISHED_RANGE = {
     "prettier": "~4-30×",
     "eslint": "~8-20×",
     "tsc": "8-12× (vendor-stated)",
     "install": "5-21× in CI (vendor-stated)",
+    "test": "no suite-wide range established",
 }
 _VR_OPT84_DOCS_URLS = {
     "prettier": "https://oxc.rs/docs/guide/usage/formatter.html",
     "eslint": "https://oxc.rs/docs/guide/usage/linter.html",
     "tsc": "https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/",
     "install": "https://bun.com/docs/pm/cli/install",
+    "test": "https://bun.com/docs/test",
 }
 _VR_OPT84_MIGRATION_DOCS_URLS = {
     "prettier": "https://oxc.rs/docs/guide/usage/formatter/migrate-from-prettier.html",
     "eslint": "https://oxc.rs/docs/guide/usage/linter/migrate-from-eslint.html",
     "tsc": None,
     "install": "https://bun.com/docs/pm/lockfile",
+    "test": "https://bun.com/docs/guides/test/migrate-from-jest",
 }
 _VR_OPT84_CARD_RE = re.compile(r'<a id="opt84-([^"]+)"></a>')
 _VR_OPT84_OWN_SECTION = "Tool swaps on other long poles"
@@ -11895,12 +11901,16 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
         cat = ts.get("category")
         rows0 = [str(_as_dict(t).get("row") or "") for t in _as_list(ts.get("tools"))]
         has_install = "install" in rows0
+        has_test = "test" in rows0
         if cat == _VR_OPT84_INSTALL_CATEGORY and rows0 and set(rows0) != {"install"}:
             bad.append(f"{fid}: an `install` step carries rows {rows0}; the engine "
                        "reads an install step for the install row only")
-        elif cat not in _VR_OPT84_CATEGORIES and cat != _VR_OPT84_INSTALL_CATEGORY:
+        elif (cat == _VR_OPT84_TEST_CATEGORY) != has_test or (
+                has_test and set(rows0) != {"test"}):
+            bad.append(f"{fid}: a test runner swap must be the only row on a test step")
+        elif cat not in _VR_OPT84_CATEGORIES | {_VR_OPT84_INSTALL_CATEGORY, _VR_OPT84_TEST_CATEGORY}:
             bad.append(f"{fid}: step category {cat!r} is not one of "
-                       f"{sorted(_VR_OPT84_CATEGORIES | {_VR_OPT84_INSTALL_CATEGORY})}")
+                       f"{sorted(_VR_OPT84_CATEGORIES | {_VR_OPT84_INSTALL_CATEGORY, _VR_OPT84_TEST_CATEGORY})}")
         elif cat != str(ps.get("category") or ""):
             bad.append(f"{fid}: step category {cat!r} != the pole step's "
                        f"{ps.get('category')!r}")
@@ -11915,7 +11925,8 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
         if not (job_p50 > 0 and d >= _VR_OPT84_MIN_STEP_S
                 and d >= _VR_OPT84_MIN_SHARE * job_p50
                 and (not (has_install or cat == _VR_OPT84_INSTALL_CATEGORY)
-                     or d >= _VR_OPT84_INSTALL_MIN_SHARE * job_p50)):
+                     or d >= _VR_OPT84_INSTALL_MIN_SHARE * job_p50)
+                and (not has_test or d >= _VR_OPT84_TEST_MIN_SHARE * job_p50)):
             bad.append(f"{fid}: step `{step}` ({d}s of {job_p50}s) does not qualify "
                        "as a candidate")
         share = _num(ts.get("share"))
@@ -12005,6 +12016,12 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                     if pnp or any(_as_list(pmf.get("pnpmfile")) for _d, pmf in reads):
                         bad.append(f"{fid}: install row in a repo whose Yarn "
                                    "Plug'n'Play or pnpm hook blocks the swap")
+            if row == "test":
+                if fit != "dual-run":
+                    bad.append(f"{fid}: test runner swaps must run both runners")
+                if any(re.match(r"^\s*(?:\S+/)?bun\s+test(?:\s|$)", str(leaf))
+                       for leaf in _as_list(ts.get("resolved_leaves"))):
+                    bad.append(f"{fid}: test runner swap on a step already running bun test")
             # A drop-in is re-derived from the scan facts the engine read: any
             # fact that makes the swap lossy contradicts it.
             if fit == "drop-in" and isinstance(tal, dict):
@@ -12060,7 +12077,7 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
         # ESLint row is reported here (fit drop-in or dual-run: a rule silently
         # missing after the swap is a coverage loss nobody sees); a row deferred
         # to OPT82 does not raise it. Everything else is MEDIUM.
-        want_sev = "HIGH" if any(str(t.get("row") or "") == "eslint"
+        want_sev = "HIGH" if any(str(t.get("row") or "") in ("eslint", "test")
                                  and str(t.get("fit") or "") in _VR_OPT84_HIGH_FITS
                                  for t in tools) else "MEDIUM"
         for key in ("severity", "risk"):
@@ -12126,6 +12143,12 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
             bad.append(f"{fid}: card's install recipe is "
                        + ("missing beside its install row" if has_install
                           else "present without an install row"))
+        if has_test and not all(clause in flat for clause in (
+                "Bun changes the runtime under test",
+                "file counts, test counts, skips and failures",
+                "Keep incompatible files on the old runner",
+                "reset state after every file", "randomize file order")):
+            bad.append(f"{fid}: test runner swap card is missing coverage or state guardrails")
         card_lines = [" ".join(ln.split()) for ln in body.splitlines()]
         for t in tools:
             row = str(t.get("row") or "")
@@ -12139,9 +12162,12 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                 if tline is None:
                     bad.append(f"{fid}: card has no row for {row!r}")
                 else:
-                    if f"{tgt} {_VR_OPT84_REPLACEMENT} (published range" not in tline:
+                    replacement = (_VR_OPT84_TEST_REPLACEMENT if row == "test"
+                                   else _VR_OPT84_REPLACEMENT)
+                    suffix = "" if row == "test" else " (published range"
+                    if f"{tgt} {replacement}{suffix}" not in tline:
                         bad.append(f"{fid}: card's {row!r} row does not name {tgt} "
-                                   f"{_VR_OPT84_REPLACEMENT!r}")
+                                   f"{replacement!r}")
                     # The fit the row SHOWS is the fit the engine STAMPED: a
                     # dual-run shown as a drop-in is a coverage loss in waiting.
                     want_fit = " ".join(_vr_opt84_fit_words(t).split())
@@ -12165,7 +12191,7 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
             if mig and f"migration guide: {mig}" not in flat:
                 bad.append(f"{fid}: card is missing the migration guide for {row!r}")
             rng = _VR_OPT84_PUBLISHED_RANGE.get(row)
-            if rng and f"published range {rng}" not in flat:
+            if rng and (rng if row == "test" else f"published range {rng}") not in flat:
                 bad.append(f"{fid}: card is missing the published range for {row!r}")
         # Names and commands are repo text, not duration claims: they come out
         # before the scan. Anything else with a time unit must be the step's or
