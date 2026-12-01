@@ -102,7 +102,7 @@ captured log before sharing it externally if your workflow names are sensitive.
 
 ## Registry-scanner triggers
 
-Before changing anything under `skills/`, check it against the five shapes the
+Before changing anything under `skills/`, check it against the six shapes the
 registry security scan has flagged before; the table and the two hand-review
 rules live in AGENTS.md, section "Registry-scanner triggers".
 

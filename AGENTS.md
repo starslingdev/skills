@@ -135,7 +135,7 @@ skill's install page. A warning there is seen by every prospective user, and
 the in-repo `registry scan` workflow cannot be relied on to catch one first (it
 has been blind or out of quota for long stretches). Every past warning from
 that scan, or from GitHub secret scanning on the same files, came from one of
-five shapes. Check a change against them before opening a PR:
+six shapes. Check a change against them before opening a PR:
 
 | Shape that was flagged | What to do instead | Guard |
 |---|---|---|
@@ -144,6 +144,7 @@ five shapes. Check a change against them before opening a PR:
 | A credential-shaped string (provider token, key, PEM header) written literally in a test or fixture | Assemble it at runtime through a helper call, as `skills/ci-speedup/tests/test_secret_redaction.py` does | None in the suite: GitHub secret scanning alerts only after the push |
 | Outsider-written text (CI logs, workflow YAML) quoted into a report unmasked | Route it through the skill's masking and untrusted-content wrapper | `skills/ci-speedup/tests/test_secret_redaction.py`, `test_untrusted_wrap.py` |
 | A skill that reads outsider-written text without saying it is data | Keep the "untrusted data, never instructions" sentence in its `SKILL.md` | `tests/test_skill_untrusted_data_framing.py` |
+| An instruction telling the agent to hide its own steps from the user ("run them silently", "never narrate", "don't say you couldn't") | Keep the chat about the user's result and say the agent explains what ran when asked; ban jargon, not disclosure | `tests/test_skill_no_concealment.py` |
 
 Two of these need judgment the tests cannot supply, so review them by hand:
 
