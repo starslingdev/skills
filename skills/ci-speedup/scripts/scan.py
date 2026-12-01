@@ -133,10 +133,10 @@ from workflow_steps import (  # noqa: E402
 from shell_prefix import SHELL_PREFIX_SRC  # noqa: E402  (one source for three detectors)
 
 # Detector modules import scanner primitives with `from scan import ...`. Run as
-# a script this module is `__main__`; alias it so that import reuses it instead
-# of executing a second copy whose run-time globals the CLI never sets.
-if __name__ == "__main__":
-    sys.modules.setdefault("scan", sys.modules[__name__])
+# a script this module is `__main__`; register it as `scan` too so that import
+# reuses it instead of executing a second copy whose run-time globals the CLI
+# never sets. Imported as `scan`, this is a no-op.
+sys.modules.setdefault("scan", sys.modules[__name__])
 
 from detectors import (  # noqa: E402
     PATTERNS as _REGISTERED_PATTERNS,
