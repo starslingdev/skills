@@ -9689,11 +9689,15 @@ def _non_pr_step_drill(wf_doc: dict[str, Any], job_name: str,
     # A literal configuration resolves to the same job for both triggers.
     # Refuse computed steps, labels and inherited defaults instead of trying
     # to evaluate expressions or following event data into a shell.
+    # `strategy` too: a matrix computed from the event is refused, not reasoned
+    # about. `inputs` exists only on workflow_dispatch / workflow_call, so a bare
+    # `if: inputs.x` (no `${{`) is event-dependent as well.
     surfaces = [runner, steps, spec.get("if"), spec.get("env"), spec.get("defaults"),
-                spec.get("container"), spec.get("services"), wf_doc.get("env"),
-                wf_doc.get("defaults")]
+                spec.get("container"), spec.get("services"), spec.get("strategy"),
+                wf_doc.get("env"), wf_doc.get("defaults")]
     runtime_context = _re.compile(
         r"\$\{\{|github\s*(?:\.|\[)\s*['\"]?(?:event|ref|head_ref|base_ref)"
+        r"|\binputs\s*(?:\.|\[)"
         r"|\bGITHUB_(?:EVENT|REF|HEAD_REF|BASE_REF)\w*", _re.IGNORECASE)
     seen: set[int] = set()
     for _ in range(10_000):

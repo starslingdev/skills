@@ -4422,10 +4422,22 @@ def test_collect_uses_pr_check_run_timing_when_declared_pr_workflow_sample_is_pu
     ), "no structural fix should be inferred from all-events push job timing"
 
 
-@pytest.mark.parametrize("condition", ["", "job", "step", "computed runner"])
+@pytest.mark.parametrize("condition", ["", "job", "step", "computed runner",
+                                       "inputs step", "inputs job", "event matrix",
+                                       "reusable workflow"])
 def test_non_pr_step_drill_requires_the_same_job_across_events(monkeypatch, tmp_path, condition):
     import verify_report as vr
     class SameJobClient(_FakeDeclaredPrButPushSampleClient):
+        def __init__(self) -> None:
+            super().__init__()
+            if condition == "inputs step":
+                # The jobs API lists every declared step, skipped ones included,
+                # so the step-name sequence alone cannot tell the two events apart.
+                for jobs in self._jobs.values():
+                    for job in jobs:
+                        if job["name"] == "Windows (firefox)":
+                            job["steps"].append({**job["steps"][0], "name": "e2e"})
+
         def json(self, endpoint: str, allow_missing: bool = False):
             if endpoint.endswith("contents/.github/workflows/secondary.yml"):
                 spec = {"name": "Windows (firefox)", "runs-on": "ubuntu-latest",
@@ -4436,6 +4448,20 @@ def test_non_pr_step_drill_requires_the_same_job_across_events(monkeypatch, tmp_
                     spec["steps"][0]["if"] = "github.event.pull_request.draft == false"
                 elif condition == "computed runner":
                     spec["runs-on"] = "${{ github.event.inputs.runner }}"
+                elif condition == "inputs step":
+                    # `inputs` is set only for workflow_dispatch / workflow_call.
+                    spec["steps"].append({"name": "e2e", "if": "inputs.full",
+                                          "run": "npm run e2e"})
+                elif condition == "inputs job":
+                    spec["if"] = "inputs.full != true"
+                elif condition == "event matrix":
+                    spec["name"] = "Windows"
+                    spec["strategy"] = {"matrix": {"browser":
+                        "${{ fromJSON(github.event_name == 'push' && '[\"firefox\"]'"
+                        " || '[\"chrome\"]') }}"}}
+                elif condition == "reusable workflow":
+                    spec = {"name": "Windows (firefox)",
+                            "uses": "./.github/workflows/reusable.yml"}
                 raw = json.dumps({"on": ["push", "pull_request"], "jobs": {"win": spec}})
                 return {"content": base64.b64encode(raw.encode()).decode()}
             return super().json(endpoint, allow_missing)
