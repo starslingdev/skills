@@ -17,10 +17,10 @@ license: MIT
 
 # ci-speedup — CI Optimization Audit for GitHub Actions
 
-Audits GitHub Actions workflows against the
-[generated catalog](references/optimization-patterns.md),
-covering **hygiene/data-driven** and **structural / critical-path**
-patterns.
+Audits GitHub Actions workflows against the pattern catalog in
+[`references/patterns/`](references/patterns/INDEX.md) (see
+[Pattern catalog](#pattern-catalog)), covering **hygiene/data-driven** and
+**structural / critical-path** patterns.
 It produces a **root-cause-analysis** report with measured impact on two
 axes — developer wall-clock wait and runner-minutes (cloud bill). The
 report opens with a **Long poles** section — the checks that gate the
@@ -424,7 +424,7 @@ file's frontmatter declares the id, impact tier, finding class (`static` /
 entries add a `risk` rating + mandatory guardrail/rollout. When a finding,
 prompt or review names `OPT<N>`, read that one file in full; read
 `references/patterns/INDEX.md` only to find which pattern covers a stack.
-Use the index and individual files during an audit.
+Never open `references/optimization-patterns.md`: it is the generated public copy.
 
 Adding or cutting a pattern (catalog entry + detector registration, coverage
 bookkeeping, the intentionally-cut OPT49/50/51 / router-less OPT74, OPT78 and OPT87 cases) is a

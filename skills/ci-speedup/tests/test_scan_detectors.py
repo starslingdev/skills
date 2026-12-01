@@ -8326,11 +8326,17 @@ def test_catalog_pattern_count_matches_doc_claims():
                 f"{count} — reconcile the doc with references/patterns/")
 
 
-def test_skill_and_architecture_point_to_the_generated_catalog():
-    for rel in ("SKILL.md", "ARCHITECTURE.md"):
+def test_skill_and_architecture_point_to_the_catalog_without_a_total():
+    # The agent finds patterns through the index and never reads the compiled
+    # public copy; the maintainer doc links the generated file.
+    links = {"SKILL.md": "](references/patterns/INDEX.md)",
+             "ARCHITECTURE.md": "[generated catalog](references/optimization-patterns.md)"}
+    for rel, link in links.items():
         text = (_SKILL_DIR / rel).read_text(encoding="utf-8")
-        assert "[generated catalog](references/optimization-patterns.md)" in text
+        assert link in text, rel
         assert not re.search(r"\b\d+[- ]pattern\s+catalog", text), rel
+    skill = (_SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+    assert "Never open `references/optimization-patterns.md`" in skill
 
 
 # =============================================================================
