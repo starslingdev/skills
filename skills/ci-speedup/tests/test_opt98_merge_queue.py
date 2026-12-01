@@ -388,7 +388,7 @@ def test_real_shaped_workflow_reaches_the_static_check():
     'nx affected -t test', 'npx nx affected --target=test',
     'turbo run test --filter=...[base]', 'pnpm turbo run test --filter="...[origin/main]"',
     'pnpm --filter "...[origin/main]" test', 'turbo run test --affected',
-    'pnpm vitest run --changed origin/main', 'npx jest --onlyChanged', 'npx jest --changedSince=origin/main',
+    'pnpm vitest run --changed origin/main', 'bun test --changed="$base"', 'npx jest --onlyChanged', 'npx jest --changedSince=origin/main',
     'npx playwright test --only-changed', 'git diff --name-only origin/main | xargs pytest',
     'bazel test --remote_cache=https://cache.invalid //...', 'bazel test --disk_cache=/tmp/b //...',
     './gradlew test --build-cache'])

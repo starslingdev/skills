@@ -4,6 +4,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "skills" / "ci-speedup" / "scripts" / "blocking_path.py"
@@ -64,3 +66,36 @@ def test_selection_fixes_require_a_measurable_safety_bar():
             "test neighbours", "not a speedup",
         ):
             assert marker in text, (number, marker)
+
+
+def test_opt70_resolves_a_merge_base_before_running_either_import_selector():
+    text = _pattern(70)
+    recipe = text.split("**Fix recipe**:", 1)[1].split("**Run everything", 1)[0]
+    for marker in (
+        'vitest --changed "$base"', 'bun test --changed="$base"',
+        "git merge-base", "fetch-depth: 0", "fail the job or run the full suite",
+        "never select nothing",
+    ):
+        assert marker in recipe
+
+
+@pytest.mark.parametrize("trigger", [
+    "lockfiles", "scoping tool", "test-runner config", "tsconfig*.json",
+    ".github/workflows/**", "generated code", "runtime-read inputs",
+])
+def test_opt70_bypasses_selection_for_each_shared_input(trigger):
+    text = _pattern(70)
+    full_run = text.split("**Run everything when the ground shifts:**", 1)[1].split(
+        "**A full run after merge:**", 1)[0]
+    assert trigger.lower() in full_run.lower()
+    assert "forceRerunTriggers" in full_run
+    assert "path check before the selected run" in full_run
+
+
+def test_opt70_keeps_vitest_default_rerun_triggers():
+    # Setting forceRerunTriggers replaces Vitest's defaults (package.json and
+    # the Vitest/Vite config); the recipe must say to keep them.
+    full_run = _pattern(70).split("**Run everything when the ground shifts:**", 1)[1].split(
+        "**A full run after merge:**", 1)[0]
+    assert "replaces Vitest's defaults" in full_run
+    assert "configDefaults.forceRerunTriggers" in full_run

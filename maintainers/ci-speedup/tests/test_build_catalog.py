@@ -40,9 +40,11 @@ def test_scoping_recipe_keeps_full_run_safety_nets_and_exercises_skip_logic():
     text = (bc.PATTERNS / "opt70-scope-build-test-to-changed.md").read_text()
     for phrase in (
         "**Run everything when the ground shifts:**",
-        "any change to the lockfile(s), to the scoping tool's config "
-        "(`nx.json`, `turbo.json`, `pnpm-workspace.yaml`, root `package.json`), "
-        "or to `.github/workflows/**` must bypass scoping and run the full set",
+        "bypass scoping and run the full set on changes to any of these inputs",
+        "Dependency lockfiles",
+        "Scoping tool configuration such as `nx.json`, `turbo.json`, "
+        "`pnpm-workspace.yaml`, or the root `package.json`",
+        "Workflow files under `.github/workflows/**`",
         "run the unscoped full suite on every push to the default branch, "
         "or at least on a schedule",
         "[OPT90's post-merge guardrail]",
@@ -56,7 +58,7 @@ def test_scoping_recipe_keeps_full_run_safety_nets_and_exercises_skip_logic():
     ):
         assert phrase in text
     guardrail = text.split("**Mandatory guardrail", 1)[1].split("**Conservative rollout", 1)[0]
-    assert "Lockfile, scoping-config and workflow changes must run the full set" in guardrail
+    assert 'Every trigger in "Run everything when the ground shifts" must run the full set' in guardrail
     assert "The full suite must run on every push to the default branch or at least on a schedule" in guardrail
 
 
