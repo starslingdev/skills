@@ -31,6 +31,7 @@ import functools
 import json
 import logging
 import os
+import posixpath
 import re
 import shlex
 import subprocess
@@ -7631,8 +7632,132 @@ def _static_cache_family(
     return "declared-cache"
 
 
+_BUN_CACHE_ENV = "BUN_INSTALL_CACHE_DIR"
+_BUN_CACHE_DEFAULT = "~/.bun/install/cache"
+_BUN_INSTALL_RE = re.compile(r"^\s*(bun[ \t]+(?:install|i|ci))(?=\s|$)")
+_BUN_PERSIST_ACTION_RE = re.compile(r"sticky-?disk", re.I)
+
+
+def _bun_literal_dir(value: object, cwd: str = ".") -> str | None:
+    if not isinstance(value, str) or not value or re.search(r"[\n\r\$`%*?\[\]{}]", value):
+        return None
+    path = value.strip().replace("\\", "/")
+    if not path or (path.startswith("~") and not path.startswith("~/")):
+        return None
+    if path.startswith(("/", "~/")) or re.match(r"^[A-Za-z]:/", path):
+        return posixpath.normpath(path)
+    return posixpath.normpath(posixpath.join(cwd, path))
+
+
+def _bun_config_cache_dir(root: Path, cwd: str) -> str | None:
+    """The literal `[install.cache] dir`, "" when none is set, None when unreadable."""
+    # Read the config next to the install, falling back to the checkout config.
+    for directory in dict.fromkeys((root / cwd, root)):
+        path = directory / "bunfig.toml"
+        try:
+            path.lstat()
+            text = _read_config_text(path)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return None
+        if text is None:
+            return None
+        try:
+            import tomllib
+        except ImportError:  # Older supported Python cannot safely parse this config.
+            return None
+        try:
+            install = tomllib.loads(text).get("install", {})
+        except tomllib.TOMLDecodeError:
+            return None
+        if not isinstance(install, dict):
+            return None
+        cache = install.get("cache", {})
+        if not isinstance(cache, dict) or cache.get("disable") is True:
+            return None
+        if "dir" not in cache:
+            return ""
+        return _bun_literal_dir(cache.get("dir"), cwd)
+    return ""
+
+
+def _bun_home_path_covers(saved: str, source: str) -> bool:
+    """Whether an absolute saved path may spell the runner home part of `~/...`."""
+    if not source.startswith("~/") or not (
+            saved.startswith("/") or re.match(r"^[a-z]:/", saved, re.I)):
+        return False
+    parts = source[2:].split("/")
+    return any(saved.casefold().endswith("/" + "/".join(parts[:count]).casefold())
+               for count in range(1, len(parts) + 1))
+
+
+def _bun_missing_cache(doc: dict, job: dict, root: Path,
+                       cache_paths: list[str]) -> tuple[str, str] | None:
+    if _is_self_hosted(job):
+        return None
+    saved = [_bun_literal_dir(path) for path in cache_paths]
+    for step in _steps(job):
+        uses = _uses(step)
+        if uses.startswith("./"):
+            return None  # A local action may persist the cache itself.
+        values = step.get("with") if isinstance(step.get("with"), dict) else {}
+        if _BUN_PERSIST_ACTION_RE.search(uses) and values.get("path") is not None:
+            saved.extend(_bun_literal_dir(line.strip())
+                         for line in str(values.get("path")).splitlines() if line.strip())
+    if None in saved:
+        return None
+    for step in _steps(job):
+        run = _run(step)
+        # A preceding shell write can override the YAML or the checkout config.
+        if ("GITHUB_ENV" in run or "BUN_INSTALL" in run or "XDG_CACHE_HOME" in run
+                or "bunfig.toml" in run
+                or re.search(r"(?:^|[;&\n])\s*(?:cd|pushd|Set-Location)\s", run)):
+            return None
+        for line in run.splitlines():
+            install = _BUN_INSTALL_RE.match(line)
+            if not install:
+                continue
+            if re.search(r"(?:^|\s)(?:--config|--cwd|--no-cache|--help|-h|-g|--global)"
+                         r"(?:[=\s]|$)", line) or re.search(r"[\$`\\]", line):
+                continue
+            cwd = _script_working_directory(job, step, doc)
+            cwd = _bun_literal_dir(cwd)
+            if (cwd is None or cwd.startswith(("/", "~")) or ":" in cwd
+                    or ".." in cwd.split("/") or not _inside_scan_root(root / cwd)):
+                continue
+            env: dict[str, object] = {}
+            for scope in (doc.get("env"), job.get("env"), step.get("env")):
+                if isinstance(scope, dict):
+                    env.update({str(name): value for name, value in scope.items()})
+            # Bun's order: BUN_INSTALL_CACHE_DIR, bunfig.toml, then
+            # <BUN_INSTALL>/install/cache, <XDG_CACHE_HOME>/.bun/install/cache, ~.
+            configured = _bun_config_cache_dir(root, cwd)
+            if _BUN_CACHE_ENV in env:
+                source = _bun_literal_dir(env[_BUN_CACHE_ENV], cwd)
+            elif configured != "":
+                source = configured
+            elif "BUN_INSTALL" in env:
+                base = _bun_literal_dir(env["BUN_INSTALL"], cwd)
+                source = None if base is None else posixpath.join(base, "install/cache")
+            elif "XDG_CACHE_HOME" in env:
+                base = _bun_literal_dir(env["XDG_CACHE_HOME"], cwd)
+                source = None if base is None else posixpath.join(base, ".bun/install/cache")
+            else:
+                source = _BUN_CACHE_DEFAULT
+            if source is None:
+                continue
+            # A restored node_modules already holds the installed packages.
+            modules = posixpath.normpath(posixpath.join(cwd, "node_modules"))
+            if any(_cache_path_covers(path, source) or _cache_path_covers(path, modules)
+                   or _bun_home_path_covers(path, source) for path in saved):
+                continue
+            return install.group(1), source
+    return None
+
+
 def _detect_opt61(
-    doc: dict, raw: str, *, saved_keys: list[str] | None = None,
+    doc: dict, raw: str, *, saved_keys: list[str] | None = None, root: Path | None = None,
 ) -> list[Hit]:
     """Find cache declarations whose own workflow shape prevents useful reuse."""
     hits: list[Hit] = []
@@ -7670,6 +7795,18 @@ def _detect_opt61(
             cache_paths_by_step[id(cache_step)] = step_cache_paths
         blob = "\n".join((_job_run_blob(job), _job_env_blob(job, doc)))
         reasons: list[tuple[str, str, str]] = []
+        bun = _bun_missing_cache(doc, job, root, cache_paths) if root is not None else None
+        if bun is not None:
+            command, path = bun
+            hits.append(Hit(
+                line=_line_of_in_job(raw, job_name, command),
+                affected_jobs=[job_name],
+                evidence=(f"job `{job_name}` runs `{command}` without a cache action "
+                          f"covering Bun's install cache at `{path}`"),
+                match_text=command,
+                facts={"static_cache_lint": True, "cache_family": "bun",
+                       "bun_install_cache_missing": True},
+            ))
 
         for step in cache_steps:
             values = step.get("with") if isinstance(step.get("with"), dict) else {}
@@ -11661,6 +11798,211 @@ _OPT25_POSITIONAL_SIZE_NOTE = (
     f"runner-minute saving: unsized ({_OPT25_POSITIONAL_UNSIZED}); the wall-clock "
     "saving is unsized until CI per-test timings measure the imbalance")
 
+_OPT25_JS_SHARD_FIX = (
+    "Record per-file durations from CI with Vitest's JSON reporter or Jest's --json "
+    "and upload the results from every shard. In the custom sequencer's shard() sort "
+    "longest first, break ties by path, and assign each file to the lightest shard "
+    "using recorded time or an estimate for a new file. Refresh the committed "
+    "timings on a schedule from full default-branch runs, averaging old and new "
+    "timings; PRs only read them. For every shard count, verify that the union is "
+    "the full test file list with no duplicates. Split any single file that exceeds "
+    "the per-shard target at the atomic-unit level.")
+_OPT25_JS_SHARD_UNSIZED = "the effect of repartitioning on shard timeouts and reruns was not measured"
+_OPT25_MATRIX_REF_RE = re.compile(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}")
+# `npm test` / `npm t` / `pnpm test` / `yarn test` run the package's `test`
+# script, the same as `<pm> run test` (never `bun test`: that is Bun's runner).
+_OPT25_TEST_SHORTHAND_RE = re.compile(
+    r"(?P<lead>(?:^|[;&|\n])\s*)(?P<pm>npm|pnpm|yarn)\s+(?:test|(?<=npm )t)(?=\s|$)",
+    re.MULTILINE)
+
+
+def _opt25_js_sequencer_source(root: Path, config: Path, text: str,
+                               runner: str) -> str | None:
+    """Read the configured shard sorter without executing JS config or packages."""
+    text = _tal_strip_js_comments(text)
+    exports = re.search(r"(?:export\s+default|module\.exports\s*=)\s*"
+                        r"(?:defineConfig\s*\(\s*)?(?=\{)", text)
+    start = exports.end() if exports else 0
+    value = _tal_balanced(text, start) if text[start:start + 1] == "{" else ""
+    if (not value.endswith("}") or re.search(r"\.\.\.|\b(?:projects|extends)\b", value)
+            or re.search(r"(?:[,{]\s*)\[", value)):
+        return None
+    key = "sequencer" if runner == "vitest" else "testSequencer"
+    members = list(re.finditer(rf"(?:^|[,{{])\s*['\"]?{key}['\"]?\b", value))
+    if not members:
+        # A Jest preset can set testSequencer. Only ts-jest's presets are known
+        # to set none; any other preset is unread, so the order is unclassified.
+        preset = re.search(r"""(?:^|[,{])\s*['"]?preset['"]?\s*:\s*(?:(['"])([^'"\n]+)\1)?""",
+                           value)
+        if runner == "jest" and preset and not re.fullmatch(
+                r"ts-jest(?:/[\w./-]+)?", preset.group(2) or ""):
+            return None
+        # An opaque value can hide an entire sequence/test object.
+        if runner == "vitest" and re.search(
+                r"(?:^|[,{{])\s*['\"]?(?:test|sequence)['\"]?\s*:\s*[^\s{]", value):
+            return None
+        return "the runner's default file assignment"
+    if len(members) != 1:
+        return None
+    assigned = re.match(r"""['"]?\s*:\s*(?:(['"])([^'"\n]+)\1|([\w$]+))\s*[,}]""",
+                        value[members[0].end():])
+    if not assigned:
+        return None
+    reference = assigned.group(2)
+    if reference is None:
+        name = assigned.group(3)
+        reference = next((m.group("spec")
+                          for rx in (_VITEST_IMPORT_CLAUSE_RE, _VITEST_REQUIRE_CLAUSE_RE)
+                          for m in rx.finditer(text)
+                          if name in _import_bindings(m.group("clause"))), None)
+    if reference is None:
+        source = text                 # a sequencer may be declared in this config
+    else:
+        if not reference.startswith(("./", "../")):
+            return None
+        resolved = _resolve_local_import(config, reference, root)
+        if resolved is None:
+            return None
+        try:
+            source = _read_config_text(resolved)
+        except (OSError, ValueError):
+            return None
+        if source is None:
+            return None
+        source = _tal_strip_js_comments(source)
+    shard = re.search(r"\bshard\s*\([^)]*\)\s*\{", source)
+    if not shard:
+        return None
+    start = shard.end() - 1
+    method = _tal_balanced(source, start)
+    definitions: dict[str, str | None] = {}
+    comparators = list(re.compile(r"\.sort\s*\((?P<args>)")
+                       .finditer(source, start, start + len(method)))
+    if (method.endswith("}") and comparators
+            and all(_opt25_sort_order(source, match, definitions) for match in comparators)):
+        # A greedy packer can read recorded times outside the comparator
+        # (`loads[i] += durations[path]`): the order it builds is unclassified.
+        if _opt25_follows_measured(source, method, definitions):
+            return None
+        return "a readable custom shard sorter without a measured sort key"
+    return None
+
+
+def _opt25_js_shard_order(root: Path, cwd: str, tokens: list[str]) -> str | None:
+    tool, *args = tokens
+    runner = tool.rsplit("/", 1)[-1].split("@", 1)[0]
+    if runner not in ("jest", "vitest") or (
+            runner == "vitest" and args[:1] in (["list"], ["bench"], ["related"])):
+        return None
+    flags = {}
+    for token, following in zip(args, [*args[1:], ""]):
+        if token.startswith("-"):
+            key, equals, value = token.partition("=")
+            flags[key] = value if equals else following
+    shard = re.fullmatch(r"([1-9]\d{0,4})/([1-9]\d{0,4})", flags.get("--shard", ""))
+    if (shard is None or not 1 <= int(shard[1]) <= int(shard[2]) or int(shard[2]) < 2
+            or flags.keys() & {"--root", "--rootDir", "--projects", "--project",
+                               "--workspace", "--testSequencer", "--sequence.sequencer",
+                               "--help", "--version", "--listTests", "-h", "-v"}):
+        return None
+    directory = root / cwd
+    explicit = flags.get("--config", flags.get("-c"))
+    stems = ("vitest.config", "vite.config") if runner == "vitest" else ("jest.config",)
+    candidates = [directory / f"{stem}{ext}"
+                  for stem in stems for ext in _VITEST_RESOLVE_EXTS]
+    if explicit is not None:
+        if not explicit or "${" in explicit or explicit.startswith(("{", "-")):
+            return None
+        candidates = [directory / explicit]
+    try:
+        if runner == "vitest" and any(
+                path.is_file() or path.is_symlink()
+                for stem in ("vitest.workspace", "vitest.projects")
+                for ext in _VITEST_RESOLVE_EXTS for path in [directory / f"{stem}{ext}"]):
+            return None
+        configs = [path for path in candidates if path.is_file() or path.is_symlink()]
+        if explicit is not None and not configs:
+            return None
+        if runner == "vitest" and not explicit:
+            primary = [path for path in configs if path.name.startswith("vitest.")]
+            configs = primary or configs
+        if len(configs) > 1:
+            return None
+        if configs:
+            config = configs[0]
+            text = _read_config_text(config)
+            return _opt25_js_sequencer_source(root, config, text, runner) if text else None
+        if directory != root:
+            return None  # config discovery from another directory is ambiguous
+        if runner == "jest":
+            package = directory / "package.json"
+            if package.is_file() or package.is_symlink():
+                data = json.loads(_read_config_text(package) or "")
+                if not isinstance(data, dict):
+                    return None
+                if "jest" in data:
+                    text = json.dumps(data["jest"])
+                    return _opt25_js_sequencer_source(root, package, text, runner)
+        return "the runner's default file assignment"
+    except (OSError, ValueError):
+        return None
+
+
+def _detect_opt25_builtin_shards(doc: dict, raw: str, root: Path,
+                                 package_scripts: dict[str, Any]) -> list[Hit]:
+    import collect_runs as cr
+
+    scripts = package_scripts.get("package_scripts") or {}
+    unreadable = frozenset(package_scripts.get("package_scripts_unreadable") or ())
+    hits: list[Hit] = []
+    for job_name, job in _jobs_from_doc(doc).items():
+        strategy = job.get("strategy") if isinstance(job, dict) else None
+        matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+        if not isinstance(matrix, dict) or not any(
+                key not in ("include", "exclude") and isinstance(axis, list) and len(axis) > 1
+                for key, axis in matrix.items()):
+            continue
+
+        def matrix_value(match: re.Match[str]) -> str:
+            values = matrix.get(match[1])
+            if (isinstance(values, list) and values
+                    and all(re.fullmatch(r"[1-9]\d{0,4}(?:/[1-9]\d{0,4})?", str(v))
+                            for v in values)):
+                return str(values[0])
+            return match[0]
+
+        for step in _steps(job):
+            run = _run(step)
+            cwd = _opt16_norm_dir(_script_working_directory(job, step, doc))
+            if cwd is None or "$" in cwd or "--shard" not in run:
+                continue
+            expanded = _OPT25_TEST_SHORTHAND_RE.sub(
+                r"\g<lead>\g<pm> run test", _OPT25_MATRIX_REF_RE.sub(matrix_value, run))
+            leaves = cr._resolve_run_leaves(expanded, cwd, scripts, unreadable)
+            for leaf in leaves.leaves:
+                if leaf["wd"] is None or not leaf["tokens"]:
+                    continue
+                order = _opt25_js_shard_order(root, leaf["wd"], leaf["tokens"])
+                if order is None:
+                    continue
+                hits.append(Hit(
+                    line=_line_of_in_job(raw, job_name, "--shard"),
+                    affected_jobs=[job_name], match_text="--shard",
+                    evidence=(f"job `{job_name}` passes `--shard` to "
+                              f"`{leaf['tokens'][0]}` with {order}"),
+                    facts={"positional_splitter_static": True, "pattern_class": "static",
+                           "fix_strategy": _OPT25_JS_SHARD_FIX,
+                           "runner_min_unsized_reason": _OPT25_JS_SHARD_UNSIZED,
+                           "runner_min_saving": None, "wall_clock_p50_s": None,
+                           "size_note": f"runner-minute saving: unsized ({_OPT25_JS_SHARD_UNSIZED})",
+                           "tier": 2, "realization": "none"},
+                ))
+                break
+            else:
+                continue
+            break
+    return hits
+
 
 def _opt25_positional_use(text: str, name: str) -> re.Match[str] | None:
     escaped = re.escape(name)
@@ -13197,7 +13539,7 @@ def scan(root: Path, catalog_path: Path, default_branch: str | None = None) -> d
             # not-yet-implemented (already counted in unmatched_patterns above).
             fn = _DETECTORS.get(entry.pattern)
             if entry.pattern == "OPT61":
-                hits = list(_detect_opt61(doc, raw, saved_keys=repo_cache_saved_keys))
+                hits = list(_detect_opt61(doc, raw, saved_keys=repo_cache_saved_keys, root=root))
             elif entry.pattern == "OPT32":
                 hits = list(_detect_opt32(
                     doc, raw, root=root, default_branch=default_branch))
@@ -13343,6 +13685,9 @@ def scan(root: Path, catalog_path: Path, default_branch: str | None = None) -> d
     # uncredited and hand off the stable-hash + CI-weighted recipe.
     opt25_source_hits, opt25_source_incomplete = _detect_opt25_positional_splitters(root)
     scan_incomplete.extend(opt25_source_incomplete)
+    opt25_source_hits.extend(("OPT25", rel, hit) for rel, doc, raw in parsed
+                             for hit in _detect_opt25_builtin_shards(
+                                 doc, raw, root, type_aware_lint))
     for pat, source_path, hit in opt25_source_hits:
         entry = catalog_by_id.get(pat)
         if entry is None:

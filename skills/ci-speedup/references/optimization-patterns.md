@@ -2633,13 +2633,38 @@ Strip trailing digits and separators from named variants (`slow-0` → `large`),
 - Collect per-leg median duration of a matrix base across sampled runs; flag an atomic-unit ratio of at least 1.6×, or a plain imbalance if `max_leg_median / min_leg_median > 3` (**lower to 2x** when the slow leg is the workflow's long pole).
 - **Classify the case**: without a named family, the matrix is *sharded* (case 1) only when the varying axis token is an explicit `shard`/`partition` marker. A prefix-varying / named-package / named-config axis is *heterogeneous* (case 2). Bare-number axes (node versions, etc.) are treated as heterogeneous (they are not interchangeable shards).
 - **Static early warning**: inspect repository sharding scripts for a sorted test list assigned by position (`names[index::count]`, or a sorted JavaScript list filtered by `index % count`). Inserting one test reshuffles most existing assignments even before sampled legs cross the imbalance threshold. A stable name hash, or a list whose sort key/comparator demonstrably reads measured timings or weights, stays quiet: dealing a timing-sorted list is already timing-based. A custom key or comparator alone is not proof: name-derived ordering such as `key=str.lower`, `key=len`, or `a.length - b.length` still warns. The key reads timings when it names a timings, durations, or weights map or field, including as part of a compound name (`weights_map[name]`, `test_durations.get(name, 0)`, `testTimings[a]`, `b.durationMs`), or calls a helper defined in the same script that does. A key or comparator imported from another module, or a module attribute, cannot be read, so the scan cannot classify it and withholds the warning.
+- A matrix using Vitest or Jest `--shard=i/n` also gets an early warning when
+  it uses the default file assignment or a readable custom shard sorter without
+  a measured sort key. The scanner reads Vitest
+  `test.sequence.sequencer` or Jest `testSequencer`. The same measured-key rule
+  applies. A computed config, an unfollowable sequencer, a Jest preset other
+  than ts-jest, or a shard packer that reads recorded times elsewhere stays
+  unclassified.
 
 **Fix — case 1 (sharded suite), achievable by redistribution**:
 
 - Hash-based partitioning (nextest): increase shard count to dilute hot shards.
 - Explicit test lists: rebalance based on measured per-test runtimes.
 - Timing-based sharding (pytest-split, nextest timing data): enable it.
-- Runner distributes by whole file (Jest `--shard`, Playwright `--shard` without `fullyParallel: true`, file-granular splitters): the imbalance is one oversized file, so find it from measured per-file runtime and split it before adding shards; more shards cannot spread one file. Playwright with `fullyParallel: true` shards individual tests, so this does not apply there.
+- For [Vitest](https://vitest.dev/config/sequence) and
+  [Jest](https://jestjs.io/docs/configuration#testsequencer-string), upload
+  per-file durations from every CI shard using Vitest's
+  `--reporter=json --outputFile=shard-$N.json` or Jest's `--json`.
+  Add a custom `shard()` sequencer that sorts files longest-first, breaks ties
+  by path and assigns each file to the currently lightest shard. Estimate new
+  files by size until CI measures them. Refresh a committed timing file on a
+  schedule from full default-branch runs and average each new measurement with
+  the previous value. PRs only read the file. For every supported shard count,
+  check that the union is the full file list with no duplicates. If one file
+  exceeds the per-shard target, use the atomic-unit split above. The public
+  examples cited in
+  [starslingdev/skills#509](https://github.com/starslingdev/skills/issues/509)
+  show the packing and an hourly timing refresh from main. Their author
+  reported ten duration-balanced shards at about 150 s each on a lockfile
+  bump, with no sample size or statistic stated.
+- When a whole-file splitter is dominated by one oversized file, find it
+  from measured per-file runtime and split it before adding shards. Playwright
+  with `fullyParallel: true` can shard individual tests.
 - Sizing: the slow shard can drop toward the mean leg duration → `Δwc ≈ slow − mean(legs)`.
 - For a hand-written positional splitter, place every unlisted test by a stable hash of its test name. Keep a checked-in list of measured slow tests and pack those heaviest first onto the currently lightest shard. Take weights from the per-test timings printed by CI shards, not local runs, and exclude per-shard constants such as a one-time build paid by the first caller. Every test must land on exactly one shard: listed tests only through the packing, unlisted tests only through the hash, and a listed name that no longer exists is dropped; add a check that the union of all shards equals the full test listing with no duplicates. The same existing jobs still execute the same tests, so the runner-minute effect is roughly neutral for passing runs; any saving from fewer shard timeouts and reruns is unsized, and the wall-clock saving remains unsized until CI timings measure the imbalance. Public examples show that a net +2 tests moved 1,949 existing assignments under the stride rule and zero under the hash rule in [openclaw/crabbox#2826](https://github.com/openclaw/crabbox/pull/2826), with weights then taken from CI timings in [openclaw/crabbox#2832](https://github.com/openclaw/crabbox/pull/2832).
 
@@ -6003,6 +6028,14 @@ title_template: "Missing Dependency Caching"
    - Go: `go build`, `go test` → check for `actions/setup-go` with `cache: true` or `actions/cache` targeting `GOMODCACHE`
    - Java: `mvn`, `gradle` → check for `actions/cache` targeting `~/.m2` or `~/.gradle`
    - JS: `npm ci`, `pnpm install`, `yarn install` → check for `actions/setup-node` with `cache:` or `actions/cache`
+   - Bun: `bun install`, `bun i`, `bun ci` → check whether a cache action covers
+     Bun's install cache: the literal directory set by `BUN_INSTALL_CACHE_DIR` or
+     `[install.cache] dir` in `bunfig.toml`, else `$BUN_INSTALL/install/cache`,
+     else `$XDG_CACHE_HOME/.bun/install/cache`, else `~/.bun/install/cache`.
+     A cached `node_modules` for the install directory also counts as persisted.
+     Hold the finding when the directory cannot be resolved or a local action
+     may persist it. `actions/setup-node` caching does not cover this directory,
+     and `oven-sh/setup-bun` caches only the Bun executable.
    - C++: `cmake`, `make`, `ninja` → check for `actions/cache` targeting build dir, or `ccache`/`sccache`
 2. Flag if the ecosystem's build/install commands are present but no corresponding cache action exists.
 3. Count total jobs affected — in sharded/matrix workflows, the waste multiplies.
@@ -6031,6 +6064,24 @@ cache budget. In multi-job workflows, use one key family per compilation mode so
 incompatible artifacts cannot overwrite or restore each other. Give only one job
 permission to save each mode's cache, such as with a `save-if` condition; the
 other jobs restore it without racing to publish separate entries.
+
+For Bun, persist the install cache with `actions/cache`, key it by OS and
+`hashFiles('bun.lock')`, and use a stable Bun/OS restore prefix. Restore from
+pull requests and save from the default branch so later PRs can find the entry
+(see OPT96). Compare cold and warm installs on the same runner class and
+measure actual hit rate from sampled runs before crediting runner-minute
+savings. A sample without a warm install is unsized.
+
+If the repository already uses `[install] linker = "isolated"`, benchmark
+`globalStore = true` as a follow-up only. It puts shared package installations
+under the same cache directory. With that directory persisted, time installs
+after deleting `node_modules`, with and without the setting, on the same
+commit and runner class. The single comparison linked in #512 does not identify
+the repo, machine, or cache state.
+[Bun global cache](https://bun.com/docs/pm/global-cache) ·
+[bunfig.toml](https://bun.com/docs/runtime/bunfig) ·
+[Isolated installs](https://bun.com/docs/pm/isolated-installs) ·
+[Bun in CI](https://bun.com/docs/guides/runtime/cicd)
 
 ---
 
@@ -7092,17 +7143,25 @@ fix_strategy: slow-tool-on-pole-has-native-drop-in
 title_template: "A slow step on the long pole runs a tool that has a native drop-in"
 -->
 
-**TL;DR**: A heavy step on the slowest job gating the merge runs a JavaScript dev tool (Prettier, ESLint or `tsc --noEmit`) that has a native, much faster drop-in (oxfmt, oxlint, TypeScript 7), or a dependency install (npm, pnpm or Yarn) that is a heavy share of the pole and could run as `bun install`. The audit names the step, its measured time, the tool, the drop-in and the target's own docs (its migration guide where one exists). The step's measured time is a ceiling, not a saving: nothing is credited until a benchmark confirms it.
+**TL;DR**: OPT84 identifies long-pole steps where a native tool is worth
+benchmarking. The table covers lint, formatting, type checks, dependency
+installation, and Vitest or Jest steps that could be compared with `bun test`.
+The card names the existing tool, the candidate, and the compatibility checks.
+The step's measured time is a ceiling. Credit requires a benchmark.
 
-**Anti-pattern**: A drilled long-pole job spends at least 20 seconds in a lint, format or type-check step whose command, directly or through a `package.json` script, runs a tool with a native replacement in the swap table below; or at least 20 seconds and 15% of the pole in an npm, pnpm or Yarn dependency install.
+**Anti-pattern**: A drilled long-pole job spends at least 20 seconds in a lint,
+format or type-check step eligible for the swap table, or at least 20 seconds
+and 15% of the pole in a dependency install or test runner in the table.
 
 **Detection heuristic** (routed from the measured critical path, once per drilled pole; no gh call of its own). A step is a candidate when:
 
-1. it measures at least 20s (OPT83's absolute floor; there is deliberately no share-of-job floor, because the swap's ceiling is the step's own time whatever share of the pole it is, and the card states that share);
-2. its measured category is `scan` or `build`, or `install` when the step is also at least 15% of the pole's measured time (`_OPT84_INSTALL_MIN_SHARE`, OPT83's share floor; an install step is read for the install row only);
+1. it measures at least 20s (OPT83's absolute floor);
+2. its measured category is `scan` or `build`, or it is an `install` or
+   `test` step that is also at least 15% of the pole's measured time. Read an
+   install or test step for its own row only;
 3. it is a `run:` step.
 
-The install row is the one row with a share floor: every job installs, so a quick install on a long pole is not the lever. An install inside a `scan` or `build` step (`pnpm install && pnpm build`) reports the row only when that step clears the same 15%, and when the step runs anything besides the install the card says that the ceiling and the floor are the whole step's time. On an `install` step, an exit the read cannot follow (a setup script, `make`, an action) is the `tool_not_in_table` verdict, not a held-back listing, unless the step's own `run:` names an npm, pnpm or Yarn install. A package-manager read that cannot be used drops only the install row: a lint row on the same step still reports.
+An install inside a `scan` or `build` step (`pnpm install && pnpm build`) reports the row only when that step clears the same 15%, and when the step runs anything besides the install the card says that the ceiling and the floor are the whole step's time. On an `install` step, an exit the read cannot follow (a setup script, `make`, an action) is the `tool_not_in_table` verdict, not a held-back listing, unless the step's own `run:` names an npm, pnpm or Yarn install. A package-manager read that cannot be used drops only the install row: a lint row on the same step still reports.
 
 Its command is split on `&&`, `||`, `;`, `|` and newlines. A package-manager script call (`pnpm lint`, `npm run format:check`, `yarn typecheck`, `bun run ...`) is followed through the `package.json` scripts of the step's working directory, up to five levels deep, and runner calls (`npx`, `pnpm exec`, `bunx`, `yarn dlx`) are unwrapped. A `pnpm <name>`, `yarn <name>` or `bun <name>` that no script defines in the nearest `package.json` at or above the step's directory runs the binary of that name, as those package managers do, and is read as that command: `pnpm eslint .` is ESLint, and `pnpm vite build` is a CLI the table has no row for. A path or script file in that place (`bun build.ts`, `pnpm ./x.js`), a colon name (`yarn lint:ci`, which Yarn Berry runs from whichever workspace defines it) and pnpm's workspace-wide `recursive` are held back. The resulting commands are matched against the v1 rows of the swap table:
 
@@ -7113,8 +7172,13 @@ Its command is split on `&&`, `||`, `;`, `|` and newlines. A package-manager scr
 | `tsc` with `--noEmit`, bare `tsc` / `tsc -p ...` with `compilerOptions.noEmit: true`, or `tsc -b` / `tsc --build` with all resolved projects set to `noEmit` | type-check-only `tsc` → TypeScript 7 | drop-in for a type-check-only step. The config read follows `extends`: relative files, and packages installed under `node_modules` in the checkout. Build mode must resolve every requested and referenced project; emitting or unreadable builds stay outside the recommendation |
 | `vue-tsc --noEmit` | TypeScript 7 benchmark with Vue-compatible tooling | run both. The native compiler alone does not check `.vue` files. Retain `vue-tsc` until the candidate toolchain can run the same Vue check with equivalent diagnostics |
 | `npm ci`, `npm install` / `npm i`, `pnpm install` / `pnpm i`, `yarn`, `yarn install`, with flags only (a bare `yarn` is read only when the step's own `run:` writes it; one a script runs is not seen) | npm / pnpm / Yarn install → `bun install` | always run both (the side-by-side recipe below), with the caveats the repo root shows as the reasons: its lockfile's migration, dependency install scripts, the runtime staying Node, a `pnpm-workspace.yaml`'s packages and catalogs, a Windows runner. A global install (`-g`) or one naming packages (`npm install foo`) is not the repo's dependency install |
+| `vitest run` / `vitest --run`, or `jest`, on a `test` step: not watch mode (`--watch`, `--watchAll`, Vitest's `-w`, unless set `=false`), not `vitest bench` / `dev` / `list` / `related` / `watch`, and not a print, cache or setup command (`--listTests`, `--showConfig`, `--clearCache`, `--init`, `--version`, `--help`). A bare `vitest` is not read | Vitest / Jest → `bun test` | always run both: Bun changes the runtime under test, and the file and test counts must match before the old runner goes |
 
 The install row reads the package-manager files of the install's own directory and of every directory above it up to the repo root (the scan's `package_manager` read of the root and `package_manager_dirs` for each other directory with a `package.json`: lockfiles, `packageManager` field, `pnpm-workspace.yaml`, `.npmrc`, pnpm hook files and Yarn's `.yarnrc.yml` / Plug'n'Play loader). The nearest directory with a lockfile names the lockfile, and the nearest `.yarnrc.yml` that sets `nodeLinker` decides it, as Yarn's own nearer-wins config does. It is already done (`target_already_in_use`) when a `bun.lock` or `bun.lockb` is the nearest lockfile, the nearest `packageManager` names `bun@`, or the step itself runs `bun install`. It is blocked (`install_swap_blocked`, a verdict) when Yarn Plug'n'Play is on (a committed `.pnp.cjs`; or `nodeLinker` set to `pnp`, or unset, Yarn's `pnp` default, where Yarn 2+ is in use: a `.yarnrc.yml` or a `packageManager` of `yarn@2` or later): bun's documented linkers are hoisted and isolated, both into `node_modules`, and its Yarn migration does not carry `nodeLinker`. It is also blocked by a pnpm install hook (`.pnpmfile.cjs` / `.pnpmfile.mjs`, or a `pnpmfile` setting in `.npmrc` or `pnpm-workspace.yaml`), which rewrites packages at install time and is not among the settings bun's pnpm migration carries.
+
+The test-runner row reads `vitest run`, `vitest --run` and Jest invocations
+that execute tests. The same step already running `bun test` is
+`target_already_in_use`. The fit is always to run both.
 
 The Babel, Webpack and `bun check` rows are recipe only in v1: listed in the swap table, never detected. Several leaves of the same tool in one step (the same `eslint` run reached in several workspace packages, for example) are one tool row on the card, not one row per leaf.
 
@@ -7160,6 +7224,7 @@ What "not in the table" covers depends on the repo. In a repo with no JavaScript
 | **Webpack** (recipe only, not detected in v1) | **Turbopack** | **~2–5×** build | Yes (Next.js 16+) | [Turbopack](https://nextjs.org/docs/app/api-reference/turbopack) | Default in Next.js 16+. Check for `webpack:` overrides in `next.config.js` that force fallback to webpack — those often need to be ported or removed before Turbopack is actually active. |
 | **`tsc --noEmit`** (TypeScript 5.x/6.x) | **TypeScript 7** (`typescript@^7`, the native port; the command is still `tsc`) | Vendor-stated "typically 8x to 12x on full builds" (TypeScript 7.0 announcement); measure per repo | Yes for type-check-only steps | [Announcing TypeScript 7.0](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/) | Same checker, native and multithreaded: an upgrade of the real type-check, not a swap to a tool that skips it, and NOT the esbuild/swc anti-row below, which strips types. TypeScript 7.0 is stable (7.0.2 is `latest` on npm); the older `tsgo` / `@typescript/native-preview` preview is superseded, so do not recommend it. Caveats: 7.0 ships without a programmatic compiler API (expected in 7.1), so tools that call it (typescript-eslint type-aware rules, webpack/ts-loader style loaders) need the side-by-side `@typescript/typescript6` alias (`tsc6`); 7.0 changes defaults (`strict: true`, `types: []`, no `baseUrl`), so expect new errors on upgrade. On small CI runners, `--checkers` / `--singleThreaded` bound memory. Keep the old compiler for anything needing the API. |
 | **npm / pnpm / Yarn install** | **`bun install`** | Vendor-stated **5–19×** in CI without a cache and **8–21×** with a warm one, on one Next.js app with about 220 packages ([bun install benchmarks](https://bun.com/package-manager)); measure per repo | Installer swap, run side by side | [bun install](https://bun.com/docs/pm/cli/install); [Lockfile](https://bun.com/docs/pm/lockfile) (migration) | Works in an existing Node.js project; the runtime stays Node. The first `bun install` migrates one lockfile (the first it can of `npm-shrinkwrap.json`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`; never an npm 6 `lockfileVersion` 1 one) to the text `bun.lock` and keeps the original. Dependency lifecycle scripts run only for packages on bun's default trusted list or in `trustedDependencies` (setting the field replaces the default list), so a native addon built in `postinstall` (node-gyp) can be skipped; `bun pm untrusted` lists the blocked ones. Workspaces (`workspaces` globs, `workspace:`) and catalogs (`catalog:`) are supported; a `pnpm-workspace.yaml`'s packages and catalogs move to the root `package.json`. Windows 10 version 1809 or later. bun's documented linkers (hoisted, isolated) both install into `node_modules`, and its Yarn migration does not carry `nodeLinker`. Set up with `oven-sh/setup-bun` and pin its `bun-version` (1.2 or later writes the text `bun.lock`). |
+| **Vitest / Jest** | **`bun test`** | No suite-wide range established | Always run both (HIGH risk) | [Bun test runner](https://bun.com/docs/test); [Jest migration](https://bun.com/docs/guides/test/migrate-from-jest) | Bun changes the runtime under test. Compare both runners on the same commits and match file counts, test counts, skips and failures before removing the old runner. Keep incompatible files on the old runner in their own step until they match. |
 | **`tsc --noEmit`** | **`bun check`** (recipe only, not detected in v1) | Vendor-stated 1.4–7.8× faster than v1.4.3, and up to 15× for `bun check -b` versus the previous Bun; both compare against older Bun, not `tsc`; measure per repo | Alternative, not a drop-in | [Bun v1.4.4 release notes](https://bun.com/blog/bun-v1.4.4#new-in-bun-check) | alternative, not a drop-in: requires Bun in the job; type-check behavior must be verified against `tsc` on the repo before switching. |
 | **`tsc --noEmit`** | esbuild/swc typecheck | **DO NOT recommend** | **Anti-pattern** | none (never a target) | esbuild and swc do not typecheck. They strip types. A real type-check needs the TypeScript compiler itself (`tsc`, or its TypeScript 7 native port above). Recommending this swap is a coverage regression masquerading as a speedup — the "speed without coverage is a regression" principle explicitly forbids it. Skip it. |
 
@@ -7176,7 +7241,18 @@ What "not in the table" covers depends on the repo. In a repo with no JavaScript
 - **Windows**: bun needs Windows 10 version 1809 or later; confirm the install and the tests on the Windows leg.
 - **Blocked (never reported)**: Yarn Plug'n'Play, and a pnpm install hook, above.
 
+**Test-runner recipe (side by side)**: Keep Vitest or Jest imports where Bun
+supports them. Check module mocks and hoisting, fake timers, snapshots,
+environment and DOM setup, `setupFiles`, workspace projects, and coverage
+output. Keep unsupported files on the existing runner. If files share module
+state, reset it after every file and randomize file order (OPT78). Report the
+step's measured p50 as a ceiling and keep the saving uncredited. The examples
+below give one combined result for eight changes and a one-file example;
+neither is a suite-wide speedup for swapping runners.
+
 **Real-world example** (its numbers, not a forecast for any other repo):
+
+- Three posts by @pontusab on X, linked from [starslingdev/skills#508](https://github.com/starslingdev/skills/issues/508): "Our full CI pipeline is now sub 1 min." lists "Vitest -> bun test" as the first of eight changes, with one combined result for all eight and no per-change number. The author's published prompt for the change keeps the `vitest` imports, resets state after every file, runs in random order, and runs old and new side by side first. A follow-up post shows "12× faster test runs with Bun canary" for `vitest run → bun test` on a single one-file example test, not a real suite.
 
 - Linear, ["AI coding has made CI a bottleneck, so we reworked ours to keep up"](https://linear.app/now/ci-bottleneck-reworked) (2026-09-21): tsgo cut the weekly median type-check 73%; AST-only lint rules cut API lint 68% and full-repo lint 55%, and Oxlint came after.
 
