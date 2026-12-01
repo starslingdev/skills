@@ -56,6 +56,7 @@ REQUIRED_VERIFIER_MIRRORS = {
     "verify_report.py:_VR_AGG_GATE_TRIVIAL_S",
     "verify_report.py:_VR_TIER2_CAP",
     "verify_report.py:_VR_RUNNER_MINUTE_SPINE_CAP",
+    "verify_report.py:_VR_UNEXPLAINED_SPEND_TOP_N",
     "verify_report.py:_VR_OPT64_MIN_RETRIED_RUNS",
     "verify_report.py:_VR_OPT108_SHORT_RUN_S",
     "verify_report.py:_VR_OPT108_MIN_PRICED_RUNS",
@@ -271,6 +272,7 @@ REQUIRED_CURRENT_SOURCES = {
     "verify_report.py:_VR_RARE_PRESENCE_MIN_PR": 6,
     "verify_report.py:_VR_RUNNER_MINUTE_SPINE_CAP": 12,
     "verify_report.py:_VR_TIER2_CAP": 12,
+    "verify_report.py:_VR_UNEXPLAINED_SPEND_TOP_N": 5,
     "verify_report.py:_VR_WITHHELD_JOBS_SHOWN": 5,
     "verify_report.py:_WALL_CLOCK_LONG_POLE_FLOOR_S": 30.0
 }

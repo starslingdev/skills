@@ -1137,6 +1137,7 @@ implementation lands.
       "blocking_path.py:_WITHHELD_JOBS_SHOWN": 5,
       "verify_report.py:_VR_RUNNER_MINUTE_SPINE_CAP": 12,
       "verify_report.py:_VR_TIER2_CAP": 12,
+      "verify_report.py:_VR_UNEXPLAINED_SPEND_TOP_N": 5,
       "verify_report.py:_VR_WITHHELD_JOBS_SHOWN": 5
     }
   },

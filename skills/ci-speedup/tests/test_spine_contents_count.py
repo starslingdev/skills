@@ -126,3 +126,23 @@ def test_unexplained_spend_skips_a_row_drilled_as_a_long_pole():
     pole = doc["pr_critical_path"]["poles"][0]
     pole["job"] = "job-03"
     assert "job-03" not in _unexplained_jobs(bp.render(doc))
+
+
+def test_verifier_rejects_an_unexplained_row_that_has_a_finding(tmp_path):
+    doc = _render_ready_spine_doc(row_count=7)
+    wf = ".github/workflows/pipeline.yml"
+    doc["workflow_job_graph"] = {wf: {"six": {"name": "job-06", "needs": []}}}
+    doc["findings"] = [{"id": "a", "pattern": "OPT33", "workflow_file": wf,
+                        "affected_jobs": ["six"]}]
+    path = _write(tmp_path, doc)
+    report = bp.render(doc)
+    vr = _load_verify_report()
+    check = vr.check_unexplained_spend_rows(report, path)
+    assert check.ok and not check.skipped, check
+    line = next(l for l in report.splitlines() if "▸ `job-05`" in l)
+    # A covered row (finding on its YAML key), a row outside the top 5, and a
+    # minutes figure the cost table does not hold are each refused.
+    for forged in (line.replace("job-05", "job-06"), line.replace("job-05", "job-00"),
+                   line.replace("20.000", "21.000")):
+        assert not vr.check_unexplained_spend_rows(
+            report.replace(line, line + "\n" + forged), path).ok, forged
