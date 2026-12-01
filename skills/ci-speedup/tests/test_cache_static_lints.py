@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 import collect_runs
 import scan
 
@@ -31,6 +33,66 @@ def _scan_workflow(tmp_path: Path, workflow: str) -> list[dict]:
     workflows.mkdir(parents=True)
     (workflows / "ci.yml").write_text(workflow, encoding="utf-8")
     return scan.scan(tmp_path, _CATALOG)["findings"]
+
+
+@pytest.mark.parametrize("command", ["bun install", "bun i", "bun ci"])
+def test_opt61_detects_bun_without_a_persisted_install_cache(tmp_path, command):
+    rows = _scan(tmp_path, f"""      - uses: actions/setup-node@v4
+        with:
+          cache: npm
+      - uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: deps
+      - run: {command}
+""")
+    bun = [row for row in rows if row["pattern"] == "OPT61" and row.get("cache_family") == "bun"]
+    assert len(bun) == 1
+    assert "~/.bun/install/cache" in bun[0]["evidence"]
+
+
+@pytest.mark.parametrize(("config", "env", "saved_path", "expected"), [
+    ("", "", "~/.bun/install/cache", False),
+    ("", "", "~/.bun/install", False),
+    ("", "", "node_modules", True),
+    ('[install.cache]\ndir = ".ci/bun-cache"\n', "", ".ci/bun-cache", False),
+    ('[install.cache]\ndir = ".ci/bun-cache"\n', "", "~/.bun/install/cache", True),
+    ('[install.cache]\ndir = "$DYNAMIC_DIR"\n', "", "node_modules", False),
+    ('[install.cache]\ndir = [\n', "", "node_modules", False),
+    ("", "          BUN_INSTALL_CACHE_DIR: .ci/bun-cache\n",
+     "${{ env.BUN_INSTALL_CACHE_DIR }}", False),
+    ("", "          BUN_INSTALL_CACHE_DIR: .ci/bun-cache\n", "~/.bun/install/cache", True),
+    ("", "          BUN_INSTALL_CACHE_DIR: ${{ matrix.cache }}\n", "node_modules", False),
+    ("", "", "${{ steps.cache-dir.outputs.path }}", False),
+])
+def test_opt61_bun_checks_the_install_cache_path(tmp_path, config, env, saved_path, expected):
+    if config:
+        (tmp_path / "bunfig.toml").write_text(config, encoding="utf-8")
+    cache_env = f"        env:\n{env}" if env else ""
+    steps = f"""      - uses: actions/cache@v4
+        with:
+          path: {saved_path}
+          key: bun-lock
+{cache_env}      - run: bun install
+{cache_env}"""
+    rows = _scan(tmp_path, steps)
+    bun = [row for row in rows if row["pattern"] == "OPT61" and row.get("cache_family") == "bun"]
+    assert bool(bun) is expected
+
+
+@pytest.mark.parametrize("command", ["bun run install", 'echo "bun install"', "bun install --help"])
+def test_opt61_bun_does_not_treat_other_commands_as_an_install(tmp_path, command):
+    rows = _scan(tmp_path, f"      - run: '{command}'\n")
+    assert "OPT61" not in _patterns(rows)
+
+
+def test_opt61_bun_stays_unsized_with_only_misses():
+    finding = {"pattern": "OPT61", "bun_install_cache_missing": True,
+               "static_cache_lint": True, "cache_family": "bun",
+               "cache_log_confirmation": {"misses": 3, "hits": 0}}
+    collect_runs._size_finding(finding, {}, 100)
+    assert finding["runner_min_saving"] is None
+    assert "warm Bun install" in finding["runner_min_unsized_reason"]
 
 
 def test_opt61_flags_restore_prefix_that_cannot_match_saved_key(tmp_path) -> None:

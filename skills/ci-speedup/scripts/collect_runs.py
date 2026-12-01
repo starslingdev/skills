@@ -7681,6 +7681,15 @@ def _size_finding(f: dict[str, Any], crit: dict[str, Any],
             "affected test duration and monthly run count were not measured",
         )
         return
+    if f.get("bun_install_cache_missing"):
+        f["wall_clock_p50_s"] = None
+        f["runner_min_saving"] = None
+        f["tier"] = 2
+        f["realization"] = "none"
+        reason = "the proposed cache's hit rate and warm Bun install time have not been measured"
+        f["size_note"] = f"runner-minute saving: unsized ({reason})"
+        _unsized_runner_min(f, reason)
+        return
     cache_confirmation = f.get("cache_log_confirmation")
     confirmed_miss_majority = (
         isinstance(cache_confirmation, dict)
@@ -28297,6 +28306,9 @@ def _attach_cache_log_evidence(client: "GhClient", repo: str,
         logs get fetched."""
         sel = []
         for f in findings:
+            if f.get("bun_install_cache_missing"):
+                # Existing logs cannot measure the proposed cache's warm install.
+                continue
             pat = f.get("pattern")
             if pat not in _CACHE_FAMILY and not f.get("static_cache_lint"):
                 continue
