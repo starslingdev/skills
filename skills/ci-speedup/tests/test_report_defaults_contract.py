@@ -318,6 +318,7 @@ blocking_path.py:_TIER2_SHORT_TITLE_MAX
 blocking_path.py:_TIMING_SPREAD_VERSION
 collect_runs.py:_BILL_GAP_TOP_JOBS
 collect_runs.py:_BILL_GAP_TOP_WORKFLOWS
+collect_runs.py:_CACHE_DEFAULT_BUDGET_BYTES
 collect_runs.py:_CACHE_LIMIT_UNKNOWN_ABOVE
 collect_runs.py:_CACHE_PUSH_PROBE_MAX
 collect_runs.py:_COLLISION_WORKFLOWS_NAMED
@@ -370,6 +371,7 @@ collect_runs.py:_OPT84_MAX_LEAF_EXPANSIONS
 collect_runs.py:_OPT84_MAX_UNWRAP
 collect_runs.py:_OPT84_TABLE
 collect_runs.py:_OPT97_DENSE_JOB_RUNS
+collect_runs.py:_OPT97_DENSE_LOOKBACK
 collect_runs.py:_OPT97_DENSE_RUN_PAGES
 collect_runs.py:_REST_BURST
 collect_runs.py:_REST_RATE_PER_MIN
@@ -381,6 +383,7 @@ collect_runs.py:_STEP_START_SENTINEL_MAX_YEAR
 collect_runs.py:_STRUCTURAL_TOP_N
 collect_runs.py:_STRUCT_TEST_SCOPE_FRACTION
 collect_runs.py:_STRUCT_WARM_FLOOR_S
+collect_runs.py:_TEXT_WINDOW
 collect_runs.py:_TIMING_SPREAD_MAX_SAMPLE_IDS
 collect_runs.py:_TIMING_SPREAD_VERSION
 joint_scenario.py:CONCURRENCY_TOLERANCE_S
@@ -388,17 +391,20 @@ joint_scenario.py:DISPLAY_DECIMALS
 joint_scenario.py:SCENARIO_CONTRACT_VERSION
 pr_lifecycle.py:PAGE_SIZE
 request_estimate.py:COLLECT_MAX_RUNS
+request_estimate.py:FAMILIES
 request_estimate.py:LIFECYCLE_GRAPHQL_PAGES
 request_estimate.py:RULESET_DETAIL_ALLOWANCE
 request_estimate.py:_CACHE_EVIDENCE_CAP
 request_estimate.py:_MAGNITUDE_SAMPLE_MAX
 run.py:_STEP_TIMEOUT_S
 scan.py:_IF_DNF_CAP
+scan.py:_LEGACY_PATTERN_IDS
 scan.py:_MAX_LOCAL_ACTION_DEPTH
 scan.py:_MAX_STATUS_SOURCES
 scan.py:_OPT113_FILE_CAP
 scan.py:_OPT113_MAX_BYTES
 scan.py:_OPT19_FILE_CAP
+scan.py:_OPT19_PATTERNS
 scan.py:_OPT28_JUSTIFY_LOOKBACK
 scan.py:_OPT32_PATH_SCAN_DIR_CAP
 scan.py:_OPT32_SOURCE_BYTES
@@ -408,6 +414,7 @@ scan.py:_OPT91_REPO_FILE_CAP
 scan.py:_SCRIPT_MAX_BYTES
 scan.py:_STATUS_SOURCE_MAX_CHARS
 scan.py:_TAL_MAX_FOLLOW
+scan.py:_TAL_RULES_PATH
 scan.py:_VITEST_CONFIG_MAX_DEPTH
 scan.py:_VITEST_CONFIG_MAX_FILES
 scan.py:_VITEST_CONFIG_MAX_FOLLOW
@@ -452,6 +459,9 @@ _BINARY_OPS = {
     ast.Mult: operator.mul,
     ast.Div: operator.truediv,
     ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+    ast.LShift: operator.lshift,
 }
 
 
@@ -535,8 +545,22 @@ def _contains_number(value: object) -> bool:
     return False
 
 
+def _has_numeric_literal(node: ast.AST | None) -> bool:
+    return node is not None and any(
+        isinstance(child, ast.Constant) and type(child.value) in (int, float)
+        for child in ast.walk(node))
+
+
 def _new_engine_defaults() -> dict[str, object]:
-    """New module-level numeric constants require a default or a local exemption."""
+    """New module-level numeric constants require a default or a local exemption.
+
+    A constant is a report-default candidate when it is a module-level
+    upper-case name whose value is numeric or whose expression contains a
+    numeric literal, a named constant in a detector module, or one marked
+    `# report-defaults: tracked`. A candidate the contract cannot read
+    (a call, a conditional, a tuple unpack, a number inline in a PATTERN
+    record) fails closed rather than passing unclassified.
+    """
     expected = {}
     verifier = SKILL / "tests" / "verify_report.py"
     for path in [*sorted(SCRIPTS.rglob("*.py")), verifier]:
@@ -546,22 +570,35 @@ def _new_engine_defaults() -> dict[str, object]:
         for node in _syntax_tree(path).body:
             if not isinstance(node, (ast.Assign, ast.AnnAssign)):
                 continue
+            comment = lines[node.end_lineno - 1].partition("#")[2].strip()
+            if comment == "report-defaults: internal":
+                continue
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for target in targets:
+                if isinstance(target, (ast.Tuple, ast.List)):
+                    names = [f"{module}:{name.id}" for name in ast.walk(target)
+                             if isinstance(name, ast.Name) and name.id.isupper()]
+                    assert not names or not _has_numeric_literal(node.value), (
+                        f"cannot read report default {names[0]}: assign each "
+                        "constant on its own line")
+                    continue
                 if not isinstance(target, ast.Name) or not target.id.isupper():
                     continue
                 source = f"{module}:{target.id}"
-                comment = lines[node.end_lineno - 1].partition("#")[2].strip()
                 if source in REQUIRED_CURRENT_SOURCES or source in REQUIRED_PROVISIONAL_SOURCES:
                     continue
-                if comment == "report-defaults: internal":
+                if module.startswith("detectors/opt") and target.id == "PATTERN":
+                    assert not _has_numeric_literal(node.value), (
+                        f"cannot read report default {source}: move the number "
+                        "into a named module constant and document it")
                     continue
-                detector_constant = (
-                    module.startswith("detectors/opt") and target.id != "PATTERN")
-                if comment == "report-defaults: tracked" or detector_constant or (
+                if comment == "report-defaults: tracked" or module.startswith("detectors/opt") or (
                         source not in LEGACY_UNDOCUMENTED_CONSTANTS
-                        and _contains_number(values.get(target.id))):
-                    assert target.id in values, f"cannot read report default {source}"
+                        and (_contains_number(values.get(target.id))
+                             or _has_numeric_literal(node.value))):
+                    assert target.id in values, (
+                        f"cannot read report default {source}: write it as a literal "
+                        "expression, or mark it `# report-defaults: internal`")
                     expected[source] = values[target.id]
     return expected
 
@@ -722,3 +759,63 @@ def test_undocumented_report_cap_fails_the_contract(tmp_path, monkeypatch):
         f"```json report-defaults-contract\n{json.dumps(row)}\n```\n", encoding="utf-8")
     monkeypatch.setitem(globals(), "PATTERN_DOCS", pattern_docs)
     test_report_defaults_machine_contract_matches_the_engine()
+
+
+def _mutated_scripts(tmp_path, monkeypatch, relative: str, anchor: str, inserted: str):
+    scripts = tmp_path / "scripts"
+    shutil.copytree(SCRIPTS, scripts, ignore=shutil.ignore_patterns("__pycache__"))
+    target = scripts / relative
+    before = target.read_text(encoding="utf-8")
+    assert before.count(anchor) == 1, anchor
+    target.write_text(before.replace(anchor, inserted + anchor, 1), encoding="utf-8")
+    monkeypatch.setitem(globals(), "SCRIPTS", scripts)
+
+
+@pytest.mark.parametrize(("relative", "anchor", "inserted", "message"), [
+    # Shapes a value-only classifier skips because the evaluator cannot read
+    # them: each must fail closed instead of passing silently.
+    ("collect_runs.py", "\n_BILL_GAP_TOP_JOBS = ", "\n_NEW_LOG_BYTES_CAP = 2 ** 20",
+     "collect_runs.py:_NEW_LOG_BYTES_CAP"),
+    ("collect_runs.py", "\n_BILL_GAP_TOP_JOBS = ",
+     "\n_NEW_REPORT_WINDOW = _dt.timedelta(days=14)", "collect_runs.py:_NEW_REPORT_WINDOW"),
+    ("blocking_path.py", "\n_UNEXPLAINED_SPEND_TOP_N = ",
+     "\n_NEW_ROWS = 6 if _UNEXPLAINED_SPEND_TOP_N else 4", "blocking_path.py:_NEW_ROWS"),
+    ("blocking_path.py", "\n_UNEXPLAINED_SPEND_TOP_N = ",
+     "\n_NEW_ROW_CAP, _NEW_COL_CAP = 3, 4", "blocking_path.py:_NEW_ROW_CAP"),
+    # A pattern record that carries sizing numbers inline declares a report
+    # default with no name to document it under.
+    ("detectors/opt23_serial_matrix.py", '"model": "parallel-rebalance"',
+     '"hit_rate": 0.3, ', "opt23_serial_matrix.py:PATTERN"),
+])
+def test_unreadable_report_shapes_fail_closed(tmp_path, monkeypatch, relative, anchor,
+                                              inserted, message):
+    _mutated_scripts(tmp_path, monkeypatch, relative, anchor, inserted)
+    with pytest.raises(AssertionError, match=re.escape(message)):
+        test_report_defaults_machine_contract_matches_the_engine()
+
+
+def _stale_legacy_constants() -> list[str]:
+    """Legacy entries whose constant is gone; a later constant reusing the
+    name would otherwise inherit the exemption without review."""
+    stale = []
+    for source in sorted(LEGACY_UNDOCUMENTED_CONSTANTS):
+        path, symbol = _module(source)
+        module_names = {
+            target.id
+            for node in (_syntax_tree(path).body if path.exists() else [])
+            if isinstance(node, (ast.Assign, ast.AnnAssign))
+            for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+            if isinstance(target, ast.Name)
+        }
+        if symbol not in module_names:
+            stale.append(source)
+    return stale
+
+
+def test_legacy_inventory_only_names_live_constants():
+    assert _stale_legacy_constants() == []
+
+
+def test_removed_legacy_constant_is_reported_stale(tmp_path, monkeypatch):
+    _mutated_scripts(tmp_path, monkeypatch, "run.py", "_STEP_TIMEOUT_S =", "_RENAMED")
+    assert _stale_legacy_constants() == ["run.py:_STEP_TIMEOUT_S"]

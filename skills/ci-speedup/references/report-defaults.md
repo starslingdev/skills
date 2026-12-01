@@ -774,6 +774,12 @@ sources in a `json report-defaults-contract` block in that pattern's file,
 using the row schema below and an existing decision ID. Use a source path
 relative to `scripts/` for detector modules.
 
+A new upper-case module-level constant whose value is numeric or whose
+expression contains a number is checked. If the contract cannot read the
+value (a call, a conditional or a tuple unpack), the suite fails until the
+constant is rewritten as a literal expression or marked internal. Numbers in
+a detector's `PATTERN` record belong in a named module constant.
+
 Mark implementation-only constants with `# report-defaults: internal` at
 their assignment. Use `# report-defaults: tracked` for a nonnumeric default
 in a shared engine module. Existing reviewed values and new source values
