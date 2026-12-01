@@ -2656,10 +2656,12 @@ Strip trailing digits and separators from named variants (`slow-0` → `large`),
   schedule from full default-branch runs and average each new measurement with
   the previous value. PRs only read the file. For every supported shard count,
   check that the union is the full file list with no duplicates. If one file
-  exceeds the per-shard target, use the atomic-unit split above. The examples
-  in #509 show the packing and timing refresh shape. One reported suite had ten
-  shards at about 150 s on a lockfile bump, with no baseline or sample size
-  stated.
+  exceeds the per-shard target, use the atomic-unit split above. The public
+  examples cited in
+  [starslingdev/skills#509](https://github.com/starslingdev/skills/issues/509)
+  show the packing and an hourly timing refresh from main. Their author
+  reported ten duration-balanced shards at about 150 s each on a lockfile
+  bump, with no sample size or statistic stated.
 - When a whole-file splitter is dominated by one oversized file, find it
   from measured per-file runtime and split it before adding shards. Playwright
   with `fullyParallel: true` can shard individual tests.
