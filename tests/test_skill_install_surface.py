@@ -103,7 +103,8 @@ def test_directory_inventory_matches_catalog_and_reports_extra_files(tmp_path, m
         "references/patterns/INDEX.md",
     ]}))
     (patterns / "INDEX.md").write_text("- OPT123 — A test pattern\n")
-    (patterns / "opt123-test.md").touch()
+    pattern = patterns / "opt123-test.md"
+    pattern.write_text("---\npattern: OPT123\n---\n# OPT123 — A test pattern\n")
     (scripts / "opt123_test.py").touch()
     (scripts / "__init__.py").touch()
     (scripts / ".DS_Store").touch()
@@ -116,6 +117,12 @@ def test_directory_inventory_matches_catalog_and_reports_extra_files(tmp_path, m
     (patterns / "opt123-duplicate.md").touch()
     assert has_extra_files(tmp_path)
     (patterns / "opt123-duplicate.md").unlink()
+    (scripts / "opt123_test.py").unlink()
+    pattern.write_text("---\npattern: OPT123\nstatus: removed\n---\n# OPT123 — A test pattern\n")
+    assert not has_extra_files(tmp_path)
+    (scripts / "opt123_test.py").touch()
+    assert has_extra_files(tmp_path)
+    pattern.write_text("---\npattern: OPT123\n---\n# OPT123 — A test pattern\n")
     (scripts / "opt123_link.py").symlink_to(scripts / "opt123_test.py")
     assert has_extra_files(tmp_path)
 

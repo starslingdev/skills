@@ -207,30 +207,21 @@ def main(argv: list[str] | None = None) -> int:
     except (BuildError, ValueError, scan.yaml.YAMLError) as exc:
         print(f"build_catalog: {exc}", file=sys.stderr)
         return 2
-    outputs = {COMPILED: text}
-    stale = []
-    for path, built in outputs.items():
-        current = path.read_text(encoding="utf-8") if path.is_file() else ""
-        if current == built:
-            continue
-        stale.append(path)
-        if args.check:
-            diff = difflib.unified_diff(current.splitlines(), built.splitlines(), "committed", "built",
-                                        lineterm="", n=1)
-            print("\n".join(list(diff)[:60]))
-            print(f"build_catalog: {path.relative_to(_REPO)} is stale or hand-edited", file=sys.stderr)
-    if args.check:
-        if stale:
-            print("build_catalog: run python3 maintainers/ci-speedup/scripts/build_catalog.py and commit "
-                  "the result", file=sys.stderr)
-            return 1
-        print(f"build_catalog: {COMPILED.relative_to(_REPO)} is current")
+    name = COMPILED.relative_to(_REPO)
+    current = COMPILED.read_text(encoding="utf-8") if COMPILED.is_file() else ""
+    if current == text:
+        print(f"build_catalog: {name} is current")
         return 0
-    for path in stale:
-        path.write_text(outputs[path], encoding="utf-8")
-        print(f"build_catalog: wrote {path.relative_to(_REPO)} ({len(outputs[path].encode()):,} bytes)")
-    if not stale:
-        print("build_catalog: everything is current")
+    if args.check:
+        diff = difflib.unified_diff(current.splitlines(), text.splitlines(), "committed", "built",
+                                    lineterm="", n=1)
+        print("\n".join(list(diff)[:60]))
+        print(f"build_catalog: {name} is stale or hand-edited. Run "
+              "python3 maintainers/ci-speedup/scripts/build_catalog.py and commit the result.",
+              file=sys.stderr)
+        return 1
+    COMPILED.write_text(text, encoding="utf-8")
+    print(f"build_catalog: wrote {name} ({len(text.encode()):,} bytes)")
     return 0
 
 if __name__ == "__main__":

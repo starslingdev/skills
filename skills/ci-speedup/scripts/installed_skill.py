@@ -6,6 +6,7 @@ import json
 import os
 import re
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 
 MANIFEST_NAME = "install-manifest.json"
@@ -27,6 +28,12 @@ PATTERN_DIRECTORY = "references/patterns/"
 _PATTERN_DOC = re.compile(r"opt([1-9]\d*)-[a-z0-9][a-z0-9_-]*\.md")
 _DETECTOR_MODULE = re.compile(r"opt([1-9]\d*)_[a-z0-9_]+\.py")
 _INDEXED_PATTERN = re.compile(r"^- OPT([1-9]\d*) — ", re.M)
+_RETIRED_PATTERN = re.compile(r"^status:\s*(?:cut|removed)\s*$", re.M)
+
+
+class PatternDocument(NamedTuple):
+    name: str
+    active: bool
 
 
 def inventory_path(path: PurePosixPath) -> bool:
@@ -56,22 +63,25 @@ def inventory_entry(path: PurePosixPath) -> str:
     return path.as_posix()
 
 
-def indexed_pattern_files(root: Path) -> dict[str, str]:
+def indexed_pattern_files(root: Path) -> dict[str, PatternDocument]:
     directory = root / PATTERN_DIRECTORY
     if directory.is_symlink():
         return {}
     index = _read_metadata(directory / "INDEX.md") or ""
     indexed = set(_INDEXED_PATTERN.findall(index))
-    files: dict[str, list[str]] = {}
+    files: dict[str, list[PatternDocument]] = {}
     for path in directory.glob("opt*.md"):
         match = _PATTERN_DOC.fullmatch(path.name)
         if match and match[1] in indexed and not path.is_symlink() and path.is_file():
-            files.setdefault(match[1], []).append(path.name)
-    return {pid: names[0] for pid, names in files.items() if len(names) == 1}
+            text = _read_metadata(path)
+            frontmatter = text.split("\n---\n", 1)[0] if text else ""
+            active = frontmatter.startswith("---\n") and not _RETIRED_PATTERN.search(frontmatter)
+            files.setdefault(match[1], []).append(PatternDocument(path.name, active))
+    return {pid: docs[0] for pid, docs in files.items() if len(docs) == 1}
 
 
 def inventory_covers(path: PurePosixPath, entries: set[str],
-                     patterns: dict[str, str], *, is_link: bool = False) -> bool:
+                     patterns: dict[str, PatternDocument], *, is_link: bool = False) -> bool:
     if path.as_posix() in entries:
         return True
     entry = inventory_entry(path)
@@ -81,10 +91,12 @@ def inventory_covers(path: PurePosixPath, entries: set[str],
         if path.name == "__init__.py":
             return True
         match = _DETECTOR_MODULE.fullmatch(path.name)
-        return bool(match and match[1] in patterns)
+        doc = patterns.get(match[1]) if match else None
+        return bool(doc and doc.active)
     if entry == PATTERN_DIRECTORY:
         match = _PATTERN_DOC.fullmatch(path.name)
-        return bool(match and patterns.get(match[1]) == path.name)
+        doc = patterns.get(match[1]) if match else None
+        return bool(doc and doc.name == path.name)
     return False
 
 
