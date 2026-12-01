@@ -768,6 +768,23 @@ them from findings or omit the hidden count.
 
 ## Machine-readable contract
 
+New numeric engine constants and named constants in detector modules must
+have a contract source when they shape the report. Put pattern-specific
+sources in a `json report-defaults-contract` block in that pattern's file,
+using the row schema below and an existing decision ID. Use a source path
+relative to `scripts/` for detector modules.
+
+A new upper-case module-level constant whose value is numeric or whose
+expression contains a number is checked. If the contract cannot read the
+value (a call, a conditional or a tuple unpack), the suite fails until the
+constant is rewritten as a literal expression or marked internal. Numbers in
+a detector's `PATTERN` record belong in a named module constant.
+
+Mark implementation-only constants with `# report-defaults: internal` at
+their assignment. Use `# report-defaults: tracked` for a nonnumeric default
+in a shared engine module. Existing reviewed values and new source values
+must match the contract exactly.
+
 The suite compares this block with named engine constants. Proposed values that
 do not exist in current behavior remain in the decision sections until their
 implementation lands.
