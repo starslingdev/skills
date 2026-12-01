@@ -62,6 +62,33 @@ def test_scoping_recipe_keeps_full_run_safety_nets_and_exercises_skip_logic():
     assert "The full suite must run on every push to the default branch or at least on a schedule" in guardrail
 
 
+def test_opt70_import_graph_overselection_keeps_coverage_guardrails():
+    text = (bc.PATTERNS / "opt70-scope-build-test-to-changed.md").read_text()
+    reasoning = " ".join(text.split("**Why this", 1)[0].split())
+    assert "recent merged PRs" in reasoning
+    assert "run the repo's own selector against that PR's merge base" in reasoning
+    assert "most-often-selected test files with their selection counts" in reasoning
+    # A smaller selection on a merged PR is not proof it keeps the full-run
+    # result; the count may only be reported as an upper bound.
+    assert "upper bound on the selectable share" in reasoning
+    assert "preserving the full-run result" not in reasoning
+    # Without a real measurement the reasoning withholds rather than estimates.
+    assert "`selectable share: unmeasured (<reason>)`" in reasoning
+    assert "do not estimate it" in reasoning
+    assert "name no wide importers" in reasoning
+    recipe = " ".join(text.split("**Runtime map for wide importers:**", 1)[1].split(
+        "**Mandatory guardrail", 1)[0].split())
+    for marker in (
+        "reasoning step 4 measured", "those tests only", "recorded with coverage on a full run",
+        "every full run on the default branch", "missing", "older than the code",
+        "changed file", "newly added test", "Every other test keeps the import-graph selector",
+        "full suite in the merge queue or on every default-branch push",
+        "hide a real change", "confirm the scoped gate goes red",
+    ):
+        assert marker in recipe
+    assert "risk: HIGH" in text
+
+
 def test_bun_check_recipe_is_an_alternative_with_bun_only_benchmarks():
     text = (bc.PATTERNS / "opt84-slow-tool-on-pole-has-native-drop-in.md").read_text()
     row = next(line for line in text.splitlines() if "| **`bun check`**" in line)
