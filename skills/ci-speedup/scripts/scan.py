@@ -11665,6 +11665,11 @@ _OPT25_JS_SHARD_FIX = (
     "the per-shard target at the atomic-unit level.")
 _OPT25_JS_SHARD_UNSIZED = "the effect of repartitioning on shard timeouts and reruns was not measured"
 _OPT25_MATRIX_REF_RE = re.compile(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}")
+# `npm test` / `npm t` / `pnpm test` / `yarn test` run the package's `test`
+# script, the same as `<pm> run test` (never `bun test`: that is Bun's runner).
+_OPT25_TEST_SHORTHAND_RE = re.compile(
+    r"(?P<lead>(?:^|[;&|\n])\s*)(?P<pm>npm|pnpm|yarn)\s+(?:test|(?<=npm )t)(?=\s|$)",
+    re.MULTILINE)
 
 
 def _opt25_js_sequencer_source(root: Path, config: Path, text: str,
@@ -11681,6 +11686,13 @@ def _opt25_js_sequencer_source(root: Path, config: Path, text: str,
     key = "sequencer" if runner == "vitest" else "testSequencer"
     members = list(re.finditer(rf"(?:^|[,{{])\s*['\"]?{key}['\"]?\b", value))
     if not members:
+        # A Jest preset can set testSequencer. Only ts-jest's presets are known
+        # to set none; any other preset is unread, so the order is unclassified.
+        preset = re.search(r"""(?:^|[,{])\s*['"]?preset['"]?\s*:\s*(?:(['"])([^'"\n]+)\1)?""",
+                           value)
+        if runner == "jest" and preset and not re.fullmatch(
+                r"ts-jest(?:/[\w./-]+)?", preset.group(2) or ""):
+            return None
         # An opaque value can hide an entire sequence/test object.
         if runner == "vitest" and re.search(
                 r"(?:^|[,{{])\s*['\"]?(?:test|sequence)['\"]?\s*:\s*[^\s{]", value):
@@ -11724,6 +11736,10 @@ def _opt25_js_sequencer_source(root: Path, config: Path, text: str,
                        .finditer(source, start, start + len(method)))
     if (method.endswith("}") and comparators
             and all(_opt25_sort_order(source, match, definitions) for match in comparators)):
+        # A greedy packer can read recorded times outside the comparator
+        # (`loads[i] += durations[path]`): the order it builds is unclassified.
+        if _opt25_follows_measured(source, method, definitions):
+            return None
         return "a readable custom shard sorter without a measured sort key"
     return None
 
@@ -11816,7 +11832,8 @@ def _detect_opt25_builtin_shards(doc: dict, raw: str, root: Path,
             cwd = _opt16_norm_dir(_script_working_directory(job, step, doc))
             if cwd is None or "$" in cwd or "--shard" not in run:
                 continue
-            expanded = _OPT25_MATRIX_REF_RE.sub(matrix_value, run)
+            expanded = _OPT25_TEST_SHORTHAND_RE.sub(
+                r"\g<lead>\g<pm> run test", _OPT25_MATRIX_REF_RE.sub(matrix_value, run))
             leaves = cr._resolve_run_leaves(expanded, cwd, scripts, unreadable)
             for leaf in leaves.leaves:
                 if leaf["wd"] is None or not leaf["tokens"]:

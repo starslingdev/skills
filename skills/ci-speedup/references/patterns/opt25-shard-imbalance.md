@@ -41,7 +41,9 @@ Strip trailing digits and separators from named variants (`slow-0` → `large`),
   it uses the default file assignment or a readable custom shard sorter without
   a measured sort key. The scanner reads Vitest
   `test.sequence.sequencer` or Jest `testSequencer`. The same measured-key rule
-  applies. A computed config or an unfollowable sequencer stays unclassified.
+  applies. A computed config, an unfollowable sequencer, a Jest preset other
+  than ts-jest, or a shard packer that reads recorded times elsewhere stays
+  unclassified.
 
 **Fix — case 1 (sharded suite), achievable by redistribution**:
 

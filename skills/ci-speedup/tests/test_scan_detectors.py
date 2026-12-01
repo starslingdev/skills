@@ -1025,6 +1025,75 @@ jobs:
     assert not [row for row in _scan(tmp_path)["findings"] if row["pattern"] == "OPT25"]
 
 
+_OPT25_GREEDY_PACKER = """class Sequencer {
+  shard(tests, { shardIndex, shardCount }) {
+    const items = tests.map((test) => ({ test, w: durations[test.path] ?? 1 }));
+    items.sort((x, y) => y.w - x.w || x.test.path.localeCompare(y.test.path));
+    const loads = Array(shardCount).fill(0);
+    const mine = [];
+    for (const item of items) {
+      const lightest = loads.indexOf(Math.min(...loads));
+      loads[lightest] += item.w;
+      if (lightest === shardIndex - 1) mine.push(item.test);
+    }
+    return mine;
+  }
+}
+module.exports = Sequencer;
+"""
+
+
+@pytest.mark.parametrize("files", [
+    # A preset can set testSequencer; an unread package preset is unclassified.
+    {"jest.config.js": "module.exports = { preset: '@example/jest-preset' }"},
+    {"package.json": json.dumps({"jest": {"preset": "@example/jest-preset"}})},
+    # A greedy packer reads recorded times outside the comparator's own field.
+    {"jest.config.js": "module.exports = { testSequencer: './sequencer.js' }",
+     "sequencer.js": _OPT25_GREEDY_PACKER},
+])
+def test_opt25_builtin_shards_withhold_unread_preset_or_measured_packer(
+    tmp_path: Path, files: dict[str, str],
+):
+    _write_workflow(tmp_path, "ci.yml", """on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        shard: [1, 2]
+    steps:
+      - run: npx jest --shard=${{ matrix.shard }}/2
+""")
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    assert not [row for row in _scan(tmp_path)["findings"] if row["pattern"] == "OPT25"]
+
+
+@pytest.mark.parametrize("run", [
+    "npm test -- --shard=${{ matrix.shard }}/2",
+    "npm t -- --shard=${{ matrix.shard }}/2",
+    "pnpm test --shard=${{ matrix.shard }}/2",
+    "yarn test --shard=${{ matrix.shard }}/2",
+])
+def test_opt25_builtin_shards_follow_the_test_script_shorthand(tmp_path: Path, run: str):
+    _write_workflow(tmp_path, "ci.yml", f"""on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        shard: [1, 2]
+    steps:
+      - run: {run}
+""")
+    (tmp_path / "package.json").write_text(
+        json.dumps({"scripts": {"test": "jest"}, "jest": {"preset": "ts-jest"}}),
+        encoding="utf-8")
+    rows = [row for row in _scan(tmp_path)["findings"]
+            if row["pattern"] == "OPT25" and row.get("positional_splitter_static")]
+    assert len(rows) == 1
+
+
 def test_opt25_finds_sorted_positional_shard_splitter(tmp_path: Path):
     _write_workflow(tmp_path, "ci.yml", "name: x\non: push\njobs: {}\n")
     scripts = tmp_path / "scripts"
