@@ -1,0 +1,1 @@
+- **2026-12-01** — Preserve planner dependencies for output-named matrix jobs when the same run establishes an unambiguous match (#514).

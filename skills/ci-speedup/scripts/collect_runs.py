@@ -2222,6 +2222,8 @@ def _chain_facts_for_pr(
     caps: dict[str, float],
     job_graph: "dict[str, dict[str, dict[str, Any]]] | None",
     crit_by_wf: dict[str, dict[str, Any]],
+    *,
+    output_nodes: dict[tuple[str, str], str] | None = None,
 ) -> "dict[str, Any] | None":
     """ENG-1 PR-N1: the per-PR chain TIMING facts — the longest path through each
     workflow-local `needs:` DAG, path length = sum of the members' CAPPED spans
@@ -2255,7 +2257,7 @@ def _chain_facts_for_pr(
     node_checks: dict[tuple[str, str], list[str]] = {}
     peers: list[str] = []
     for name in sorted(capped):
-        node = _check_to_job_node(name, graph, crit_by_wf)
+        node = _check_to_job_node(name, graph, crit_by_wf, output_nodes=output_nodes)
         if node is None:
             peers.append(name)
         else:
@@ -2544,6 +2546,8 @@ def _stamp_chain_facts(
     job_graph: "dict[str, dict[str, dict[str, Any]]] | None",
     crit_by_wf: dict[str, dict[str, Any]],
     sha_intervals: "dict[str, dict[str, tuple[str, str]]]",
+    *,
+    output_nodes_by_sha: dict[str, dict[tuple[str, str], str]] | None = None,
 ) -> "list[dict[str, Any]]":
     """PR-N2 requirement (i), as a pure seam so its revert turns a unit test
     red: BOTH legs of the chain cross-check are scoped to the SPINE's check
@@ -2555,7 +2559,10 @@ def _stamp_chain_facts(
     out: list[dict[str, Any]] = []
     for sha, sha_checks in zip(repr_shas, per_sha_checks):
         scoped = {n: v for n, v in sha_checks.items() if n in spine_checks}
-        cf = _chain_facts_for_pr(scoped, caps, job_graph, crit_by_wf)
+        cf = _chain_facts_for_pr(
+            scoped, caps, job_graph, crit_by_wf,
+            output_nodes=(None if output_nodes_by_sha is None
+                          else output_nodes_by_sha.get(sha, {})))
         if cf is None:
             continue
         intervals = {n: iv for n, iv in (sha_intervals.get(sha) or {}).items()
@@ -11234,6 +11241,18 @@ def _opt25_family(variant: str) -> str | None:
     return ", ".join(parts)
 
 
+def _matrix_output_source(job: dict[str, Any]) -> tuple[str, str] | None:
+    """Read a direct needs output used as a matrix or its include list."""
+    strategy = job.get("strategy")
+    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+    if isinstance(matrix, dict):
+        matrix = matrix.get("include")
+    match = _re.fullmatch(
+        r"\s*\$\{\{\s*fromJSON\(\s*needs\.([\w-]+)\.outputs\.([\w-]+)\s*\)\s*\}\}\s*",
+        matrix, _re.IGNORECASE) if isinstance(matrix, str) else None
+    return (match[1], match[2]) if match else None
+
+
 def _opt25_planner_knobs(base: str, workflow_doc: dict[str, Any]) -> list[str]:
     """Follow matrix -> job output -> producing step, never execute repo code."""
     import shlex
@@ -11247,18 +11266,15 @@ def _opt25_planner_knobs(base: str, workflow_doc: dict[str, Any]) -> list[str]:
                         and _matrix_base_name(str(job["name"])) == base))]
     if len(matches) != 1:
         return []
-    strategy = matches[0].get("strategy") or {}
-    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
-    producer = _re.fullmatch(
-        r"\s*\$\{\{\s*fromJSON\(\s*needs\.([\w-]+)\.outputs\.([\w-]+)\s*\)\s*\}\}\s*",
-        matrix or "") if isinstance(matrix, str) else None
+    producer = _matrix_output_source(matches[0])
     if not producer:
         return []
-    job = jobs.get(producer[1]) or {}
+    producer_key, output_key = producer
+    job = jobs.get(producer_key) or {}
     if not isinstance(job, dict):
         return []
     outputs = job.get("outputs") or {}
-    expression = outputs.get(producer[2], "") if isinstance(outputs, dict) else ""
+    expression = outputs.get(output_key, "") if isinstance(outputs, dict) else ""
     step_ref = _re.fullmatch(
         r"\s*\$\{\{\s*steps\.([\w-]+)\.outputs\.[\w-]+\s*\}\}\s*", str(expression))
     if not step_ref:
@@ -12129,6 +12145,82 @@ def _opt97_job(doc: dict[str, Any], name: str) -> tuple[str, dict[str, Any]] | N
     return candidates[0] if len(candidates) == 1 else None
 
 
+def _output_named_matrix_job(job: dict[str, Any]) -> bool:
+    name = job.get("name")
+    return (not job.get("uses") and isinstance(name, str)
+            and bool(_re.fullmatch(r"\s*\$\{\{\s*matrix\.[\w.-]+\s*\}\}\s*", name))
+            and _matrix_output_source(job) is not None)
+
+
+def _output_matrix_matches(
+    doc: dict[str, Any], run: list[dict[str, Any]],
+) -> dict[int, tuple[str, dict[str, Any]]]:
+    """Bind otherwise unclaimed jobs using the producer in this job list."""
+    jobs = doc.get("jobs")
+    if not isinstance(jobs, dict):
+        return {}
+    candidates = [(str(key), job) for key, job in jobs.items()
+                  if isinstance(job, dict) and _output_named_matrix_job(job)]
+    if len(candidates) != 1:
+        return {}
+    candidate = candidates[0]
+    source = _matrix_output_source(candidate[1])
+    assert source is not None
+    producer, output = source
+    needs = candidate[1].get("needs")
+    producer_job = jobs.get(producer)
+    outputs = producer_job.get("outputs") if isinstance(producer_job, dict) else None
+    if (not (needs == producer or isinstance(needs, list) and producer in needs)
+            or not isinstance(outputs, dict) or output not in outputs):
+        return {}
+
+    def run_id(job: dict[str, Any]) -> str:
+        api_id, context_id = job.get("run_id"), job.get("_run_id")
+        if api_id and context_id and str(api_id) != str(context_id):
+            return ""
+        return str(api_id or context_id or "")
+
+    # A direct, templated, or reusable-caller claim blocks the fallback, even
+    # when several named jobs claim the row and ordinary resolution refuses it.
+    def claims(key: str, spec: dict[str, Any], name: str) -> bool:
+        display = str(spec.get("name") or key)
+        strategy = spec.get("strategy")
+        return (display == name
+                or _name_template_regex(display).fullmatch(name) is not None
+                or _static_matrix_leg_match(
+                    display, isinstance(strategy, dict) and bool(strategy.get("matrix")), name)
+                or bool(spec.get("uses") and name.startswith(display + " / ")))
+
+    other_jobs = [(str(key), job) for key, job in jobs.items()
+                  if str(key) != candidate[0] and isinstance(job, dict)]
+    upstream = [
+        job for job in run
+        if job.get("conclusion") not in {"skipped", "cancelled"}
+        and job.get("status") in {None, "completed"}
+        and _opt97_job(doc, str(job.get("name") or "")) == (producer, producer_job)
+    ]
+    if len(upstream) != 1:
+        return {}
+    parent = upstream[0]
+    parent_run = run_id(parent)
+    parent_end = _parse_dt(parent.get("completed_at"))
+    if not parent_run or parent_end is None:
+        return {}
+    proven = {}
+    for job in run:
+        name = str(job.get("name") or "")
+        started = _parse_dt(job.get("started_at"))
+        child_attempt = job.get("run_attempt") or job.get("_run_attempt")
+        parent_attempt = parent.get("run_attempt") or parent.get("_run_attempt")
+        if (name and job.get("conclusion") != "skipped" and run_id(job) == parent_run
+                and started is not None and started > parent_end
+                and (child_attempt is None or parent_attempt is None
+                     or child_attempt == parent_attempt)
+                and not any(claims(key, spec, name) for key, spec in other_jobs)):
+            proven[id(job)] = candidate
+    return proven
+
+
 # A group key naming any of these differs per ref, PR, commit or run, so it never
 # makes unrelated PRs wait on each other. Anything else is shared across PRs.
 _OPT97_SCOPED_GROUP = re.compile(
@@ -12169,7 +12261,9 @@ def _opt97_intervals(wf_path, run, doc):
     the group frees), else the job's created_at, moved past the last needed
     upstream completion. None when an upstream completion is unknown. Unresolved
     jobs (no single YAML job) keep their created_at and carry no group."""
-    resolved = {id(j): _opt97_job(doc, str(j.get("name", ""))) for j in run}
+    matrix_matches = _output_matrix_matches(doc, run)
+    resolved = {id(j): _opt97_job(doc, str(j.get("name", ""))) or matrix_matches.get(id(j))
+                for j in run}
     out = []
     for j in run:
         if j.get("conclusion") == "skipped":
@@ -21074,6 +21168,8 @@ def _static_matrix_leg_match(name: str, is_matrix: bool, check: str) -> bool:
 def _check_to_job_node(
     check: str, job_graph: dict[str, dict[str, dict[str, Any]]],
     crit_by_wf: dict[str, dict[str, Any]],
+    *,
+    output_nodes: dict[tuple[str, str], str] | None = None,
 ) -> tuple[str, str] | None:
     """Map a measured check-run name to its (workflow_file, job_id) in `job_graph`,
     or None when no job produces it (a fileless/managed/external check, or one we
@@ -21122,6 +21218,8 @@ def _check_to_job_node(
             if (info.get("name") or jid) == check:
                 return (wf, jid)
         for jid, info in jobs.items():           # matrix-template match
+            if info.get("output_named_matrix"):
+                continue  # a placeholder-only name is not attribution evidence
             nm = info.get("name") or jid
             # Same leading-placeholder refusal as the scanned/static resolvers, but only for a
             # NON-direct (token-subset) anchor: `_map_check_to_job` anchors a WORKFLOW, so a subset
@@ -21140,6 +21238,11 @@ def _check_to_job_node(
         for jid, info in jobs.items():           # static-name matrix-leg match
             if _static_matrix_leg_match(info.get("name") or jid, info.get("matrix"), check):
                 return (wf, jid)
+        if m[1] == check:
+            observed = (output_nodes.get((wf, check)) if output_nodes is not None
+                        else (crit_by_wf[wf].get("output_matrix_job_nodes") or {}).get(check))
+            if observed is not None and jobs.get(observed, {}).get("output_named_matrix"):
+                return wf, observed
     # 2. Same-workflow templated/plain match WITHOUT a sampled anchor (the scan saw the job
     #    but a triage-skipped workflow left no sampled job to anchor). Scan-only, template-
     #    aware, and bails to None on cross-file ambiguity — this binds a SINGLE-producer
@@ -36575,6 +36678,38 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     _wf_docs = _fetch_workflow_docs(
         client, repo, set(crit_by_wf) | set(jobs_per_run_by_wf), root=root,
         source_counts=workflow_yaml_source)
+    _graph = findings_doc.get("workflow_job_graph") or {}
+
+    def _record_output_matrix_nodes(wf: str) -> None:
+        wf_doc = _wf_docs.get(wf, {})
+        specs = wf_doc.get("jobs")
+        nodes = _graph.get(wf) or {}
+        if not isinstance(specs, dict):
+            return
+        dynamic = {key for key, spec in specs.items()
+                   if key in nodes and isinstance(spec, dict)
+                   and spec.get("name") == nodes[key].get("name")
+                   and _output_named_matrix_job(spec)}
+        if not dynamic:
+            return
+        for key in dynamic:
+            nodes[key]["output_named_matrix"] = True
+        # Population-level consumers may use a name only when every sampled
+        # occurrence of that exact name resolved to the same node.
+        observed: dict[str, set[str | None]] = defaultdict(set)
+        for run_jobs in jobs_per_run_by_wf.get(wf, []):
+            matches = _output_matrix_matches(wf_doc, run_jobs)
+            for job in run_jobs:
+                name = str(job.get("name") or "")
+                match = matches.get(id(job))
+                observed[name].add(match[0] if match else None)
+        crit_by_wf[wf]["output_matrix_job_nodes"] = {
+            name: next(iter(keys)) for name, keys in observed.items()
+            if name and len(keys) == 1 and None not in keys
+        }
+
+    for _wf_path in crit_by_wf:
+        _record_output_matrix_nodes(_wf_path)
     logger.info("workflow YAML: %d read from the checkout, %d fetched from the gh "
                 "contents API (default-branch HEAD)",
                 workflow_yaml_source.get("checkout", 0),
@@ -36859,6 +36994,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                 # Refresh landed: real job timing replaces the triaged stub, the crown's spine
                 # flips to `workflow_jobs`, and it drops out of `triaged_fast_workflows`.
                 jobs_per_run_by_wf[_crown_wf] = _cr_crit_runs
+                _record_output_matrix_nodes(_crown_wf)
                 events_jobs_by_wf[_crown_wf] = _cr_jbe
                 # Deliberately NOT stashed into `deepen_stash`: the deepen pass already ran above,
                 # so a stash here could never deepen the crown but WOULD inflate the
@@ -37105,6 +37241,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             if not _run_jobs:
                 _missing.add(_wf)
                 continue
+            _run_matrix_matches = _output_matrix_matches(_wf_docs.get(_wf, {}), _run_jobs)
             _completed_here = False
             for _job in _run_jobs:
                 _started_dt = _parse_dt(str(_job.get("started_at") or ""))
@@ -37143,13 +37280,21 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                         f"{_wf}/{str(_job.get('name') or '')}/{step['name']}"
                         for step in _steps],
                 })
+                _node = _commit_job_node(_wf, str(_job.get("name") or ""))
+                _dynamic_match = _run_matrix_matches.get(id(_job))
+                if (_dynamic_match is not None
+                        and (_jg.get(_wf) or {}).get(_dynamic_match[0], {}).get(
+                            "output_named_matrix")):
+                    _node = _dynamic_match[0]
+                elif (_jg.get(_wf) or {}).get(_node, {}).get("output_named_matrix"):
+                    _node = None  # a population match cannot prove this run's edge
                 _job_rows.append({
                     "name": str(_job.get("name") or ""),
                     "workflow_file": _wf,
                     "duration_s": round(_duration, 3),
                     "started_ts": _started_dt.timestamp(),
                     "completed_ts": _completed_dt.timestamp(),
-                    "node": _commit_job_node(_wf, str(_job.get("name") or "")),
+                    "node": _node,
                     "run_id": str(_job.get("_run_id") or ""),
                     "run_attempt": _job.get("_run_attempt"),
                     "runner": _job_runner_label(_job),
@@ -37746,9 +37891,18 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             _opt107_jobs_by_run[(_push_run_wf.get(_rid, ""), _rid)] = list(_jobs)
         _push_lane["opt107_job_fetch_count"] = len(_opt107_rows)
         _push_lane["opt107_job_fetch_failures"] = int(_opt107_failures)
+    _output_nodes_by_sha = {
+        fact["sha"]: {
+            (row["workflow_file"], row["name"]): row["node"]
+            for row in fact["job_projections"]
+            if (_jg.get(row["workflow_file"]) or {}).get(row["node"], {}).get(
+                "output_named_matrix")
+        }
+        for fact in _commit_facts
+    }
     _chain_facts = _stamp_chain_facts(
         _era_repr_shas, _era_per_sha_checks, _chain_spine, _span_caps, _jg,
-        crit_by_wf, _era_sha_intervals)
+        crit_by_wf, _era_sha_intervals, output_nodes_by_sha=_output_nodes_by_sha)
     _chain_summary_val = _chain_summary(_chain_facts)
     _opt21_workflows = {
         str(f.get("workflow_file") or "") for f in findings

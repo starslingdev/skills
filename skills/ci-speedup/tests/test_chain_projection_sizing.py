@@ -9,6 +9,9 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 
+import pytest
+import yaml
+
 import wall_clock as wc
 
 
@@ -166,6 +169,7 @@ def test_verifier_rederives_a_chained_projection_from_the_commit_fact(tmp_path: 
 
 import collect_runs as cr  # noqa: E402
 import blocking_path as bp  # noqa: E402
+import scan  # noqa: E402
 import test_commit_wall_clock as cw  # noqa: E402
 
 _CHAIN_WF = ".github/workflows/first.yml"
@@ -273,6 +277,135 @@ def test_collector_projects_a_chained_slowest_job_along_its_chain(
     check = verifier.check_commit_wall_clock_projection(report, findings_path)
     assert not check.ok
     assert "780.0 != 600.0" in check.detail
+
+
+_DYNAMIC_WORKFLOW = """
+name: first
+on: pull_request
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      legs: ${{ steps.p.outputs.legs }}
+    steps:
+      - id: p
+        run: echo 'legs=[{"name":"work 1/2"},{"name":"work 2/2"}]' >> "$GITHUB_OUTPUT"
+  work:
+    needs: plan
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.legs) }}
+    steps:
+      - run: sleep 60
+"""
+
+
+class _DynamicMatrixClient(cw._TwoWorkflowClient):
+    def json(self, endpoint: str, allow_missing: bool = False):
+        if endpoint.startswith("repos/o/r/actions/workflows?"):
+            return {"workflows": [{"id": 1, "path": _CHAIN_WF, "name": "first"}]}
+        if re.match(r"repos/o/r/actions/workflows/1/runs\?", endpoint):
+            if re.search(r"per_page=1(?![0-9])", endpoint):
+                return {"total_count": 1}
+            return {"workflow_runs": [{
+                "id": 101, "event": "pull_request", "head_sha": cw._SHA,
+                "status": "completed", "conclusion": "success",
+                "created_at": cw._iso(0), "run_started_at": cw._iso(0),
+                "updated_at": cw._iso(125),
+            }]}
+        jobs = self.jobs()
+        if endpoint.startswith("repos/o/r/actions/runs/101/jobs"):
+            return {"jobs": jobs}
+        if re.match(r"repos/o/r/commits/[^/]+/check-runs", endpoint):
+            return {"check_runs": jobs}
+        if endpoint == "repos/o/r/branches/main/protection/required_status_checks":
+            return {"contexts": ["work 2/2"]}
+        return super().json(endpoint, allow_missing)
+
+    @staticmethod
+    def jobs():
+        jobs = [cw._job("plan", 101, 0, 60),
+                cw._job("work 1/2", 101, 62, 120),
+                cw._job("work 2/2", 101, 65, 125)]
+        for ident, job in enumerate(jobs, start=1):
+            job.update(id=ident, run_id=101, conclusion="success",
+                       status="completed", created_at=job["started_at"])
+        return jobs
+
+
+def test_output_named_matrix_keeps_planner_on_the_critical_path(monkeypatch, tmp_path):
+    workflow = tmp_path / _CHAIN_WF
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text(_DYNAMIC_WORKFLOW, encoding="utf-8")
+    monkeypatch.setattr(cr, "GhClient", _DynamicMatrixClient)
+    monkeypatch.setattr(cr, "_root_is_clone_of", lambda root, repo: True)
+    doc = scan.scan(tmp_path, cw.SCRIPTS.parent / "references" / "optimization-patterns.md")
+    doc["findings"].append({"id": "seed", "workflow_file": _CHAIN_WF})
+    result = cr.collect(doc, "o/r", max_runs=1, shallow_runs=1, root=tmp_path)
+    critical = result["pr_critical_path"]
+    projected = critical["commit_wall_clock"]["facts"][0]["job_projections"]
+    assert {row["name"]: row["node"] for row in projected} == {
+        "plan": "plan", "work 1/2": "work", "work 2/2": "work",
+    }
+    assert all(note["reason"] != "unresolved jobs"
+               for note in result["opt97_notes"])
+    assert critical["chain_summary"]["modal_chain"] == ["plan", "work 2/2"]
+    assert critical["chain_summary"]["chain_p50_s"] == 120
+    assert any(pole["job"] == "plan" for pole in critical["poles"])
+
+
+def test_output_named_matrix_has_no_unmatched_jobs():
+    notes = [0, 0]
+    rows = cr._opt97_samples(_CHAIN_WF, [_DynamicMatrixClient.jobs()],
+                             yaml.safe_load(_DYNAMIC_WORKFLOW), notes)
+    assert notes == [0, 3]
+    assert {row["job"]["name"]: row["node"] for row in rows} == {
+        "plan": "plan", "work 1/2": "work", "work 2/2": "work",
+    }
+
+
+@pytest.mark.parametrize("display", ["Tests", "Tests (2)"])
+def test_named_matrix_job_keeps_the_existing_mapping(display):
+    doc = yaml.safe_load(_DYNAMIC_WORKFLOW)
+    doc["jobs"]["work"]["name"] = "Tests"
+    jobs = _DynamicMatrixClient.jobs()
+    jobs[1]["name"] = display
+    notes = [0, 0]
+    rows = cr._opt97_samples(_CHAIN_WF, [jobs[:2]], doc, notes)
+    assert notes == [0, 2]
+    assert rows[1]["node"] == "work"
+
+
+@pytest.mark.parametrize("reason", ["two candidates", "early start", "same second", "other run"])
+def test_output_named_matrix_does_not_guess(reason, monkeypatch, tmp_path):
+    raw = _DYNAMIC_WORKFLOW
+    if reason == "two candidates":
+        raw += raw[raw.index("  work:"):].replace("  work:", "  more:", 1)
+    workflow = tmp_path / _CHAIN_WF
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text(raw, encoding="utf-8")
+
+    class Client(_DynamicMatrixClient):
+        @staticmethod
+        def jobs():
+            jobs = _DynamicMatrixClient.jobs()
+            if reason == "early start":
+                jobs[-1]["started_at"] = cw._iso(59)
+            elif reason == "same second":
+                jobs[-1]["started_at"] = cw._iso(60)
+            elif reason == "other run":
+                jobs[-1]["run_id"] = 102
+            return jobs
+
+    monkeypatch.setattr(cr, "GhClient", Client)
+    monkeypatch.setattr(cr, "_root_is_clone_of", lambda root, repo: True)
+    doc = scan.scan(tmp_path, cw.SCRIPTS.parent / "references" / "optimization-patterns.md")
+    doc["findings"].append({"id": "seed", "workflow_file": _CHAIN_WF})
+    result = cr.collect(doc, "o/r", max_runs=1, shallow_runs=1, root=tmp_path)
+    projected = result["pr_critical_path"]["commit_wall_clock"]["facts"][0]["job_projections"]
+    assert next(row["node"] for row in projected if row["name"] == "work 2/2") is None
 
 
 def test_commit_projection_bound_keeps_the_chain_floor():
