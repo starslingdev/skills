@@ -23,6 +23,7 @@ def _job(name, run_id, start, build_s, end, label, *, job_id):
         "started_at": _iso(start), "completed_at": _iso(end),
         "html_url": f"https://example.invalid/job/{job_id}",
         "_run_id": str(run_id), "_run_head_sha": f"sha{run_id}", "_run_event": "pull_request",
+        "_run_created_at": _iso(start),
         "_run_pr_number": 7,
         "steps": [{"name": label, "number": 1, "status": "completed", "conclusion": "success",
                    "started_at": _iso(start), "completed_at": _iso(start + build_s)}],
@@ -39,7 +40,11 @@ def _graph(doc):
     return nodes
 
 
-def _detect(workflows, runs, logs=None, volumes=None):
+# Every fixture workflow last changed well before its sampled runs.
+_CURRENT_ERA = ("2026-01-01T00:00:00Z", None)
+
+
+def _detect(workflows, runs, logs=None, volumes=None, eras=None):
     withheld = []
     log_map = logs or {}
     context = CollectedRuns(
@@ -48,6 +53,7 @@ def _detect(workflows, runs, logs=None, volumes=None):
         graph={wf: _graph(doc) for wf, doc in workflows.items()},
         job_log=lambda job: log_map.get(job["id"]),
         withhold=lambda wf, patterns, reason: withheld.append((wf, tuple(patterns), reason)),
+        config_eras=eras if eras is not None else {wf: _CURRENT_ERA for wf in workflows},
     )
     return list(detect(context)), withheld
 
@@ -410,7 +416,8 @@ jobs:
     context = CollectedRuns(
         root=None, workflows={"ci.yml": doc}, runs={}, jobs={"ci.yml": [run]},
         volumes={"ci.yml": 100}, poles=(), pole_logs=(),
-        graph={"ci.yml": _graph(doc)}, job_log=job_log, withhold=lambda *a: None)
+        graph={"ci.yml": _graph(doc)}, job_log=job_log, withhold=lambda *a: None,
+        config_eras={"ci.yml": _CURRENT_ERA})
     [finding] = list(detect(context))
     fact = finding["opt13_workflow_build"]
     assert len(downloads) <= cap
@@ -418,3 +425,29 @@ jobs:
     assert fact["sampled_steps"] == cap
     assert fact["cache_proof_unchecked"] == shards - cap
     assert f"{shards - cap} further executions" in finding["evidence"]
+
+
+
+def test_runs_from_an_older_workflow_config_are_not_counted():
+    """The current YAML says nothing about what a pre-change run executed."""
+    doc = yaml.safe_load(_REPEAT.format(env=""))
+    runs = {"ci.yml": _repeat_runs()}
+    # The workflow changed after every sampled run, so all of them are pre-change.
+    later = {"ci.yml": (_iso(10 ** 6), None)}
+    findings, withheld = _detect({"ci.yml": doc}, runs, eras=later)
+    assert findings == []
+    assert ("ci.yml", ("OPT13",), "no sampled build ran on the current workflow configuration"
+            ) in withheld
+    # Content eras win over timestamps: a run whose head SHA carries the current
+    # file counts even when it predates the timestamp boundary.
+    by_content = {"ci.yml": (_iso(10 ** 6), {"sha1": "post", "sha2": "post"})}
+    findings, _ = _detect({"ci.yml": doc}, runs, eras=by_content)
+    assert len(findings) == 1
+
+
+def test_an_unknown_config_boundary_withholds_the_check():
+    doc = yaml.safe_load(_REPEAT.format(env=""))
+    findings, withheld = _detect({"ci.yml": doc}, {"ci.yml": _repeat_runs()},
+                                 eras={"ci.yml": (None, None)})
+    assert findings == []
+    assert any("current workflow configuration" in reason for _wf, _p, reason in withheld)

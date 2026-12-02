@@ -63,6 +63,12 @@ pattern. Collection also recognizes two measured forms:
   build log must report cache misses. A CLI flag such as Turbo's
   `--remote-only` alone does not distinguish read-only from read-write.
 
+Both forms read the build inputs from the current workflow file, so they
+count only runs that executed that file: the run's head commit carries the
+current workflow content, or the run started after the file's last change.
+When no sampled build qualifies, or the last change cannot be read, the check
+is withheld and disclosed.
+
 For both forms, the observed step median is a ceiling. The runner-minute
 ceiling sums every repeating leg in a run, so a four-shard matrix counts four
 builds. A repeated build bounds the wall-clock saving only when its job

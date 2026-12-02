@@ -252,6 +252,8 @@ _READER_ENV_DIFFERS = (
 _CONTEXT_DIFFERS = (
     "the two builds differ in runner, container, checkout or setup steps, or a matrix "
     "expression hides them")  # report-defaults: internal
+_STALE_CONFIG = (
+    "no sampled build ran on the current workflow configuration")  # report-defaults: internal
 _TRIGGERS_UNREADABLE = "the workflow trigger declarations could not be read"  # report-defaults: internal
 
 
@@ -441,11 +443,22 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
     # under its module name, so a script run shares its run-time globals.
     from collect_runs import (
         _OUTPUT_MATRIX_CURRENT_HEADS, _link, _measured_evidence, _name_template_is_degenerate,
-        _name_template_regex, _new_finding, _output_matrix_matches, _static_matrix_leg_match,
-        _step_span,
+        _name_template_regex, _new_finding, _output_matrix_matches, _run_config_era,
+        _static_matrix_leg_match, _step_span,
     )
 
     workflows, graph, volumes = context.workflows, context.graph, context.volumes
+    stale: set[str] = set()
+    counted: set[str] = set()
+
+    def current(wf, job):
+        # The build inputs come from today's workflow file, so only a run that
+        # executed that configuration (content first, timestamp fallback) counts.
+        boundary, content_era = context.config_eras.get(wf) or (None, None)
+        if not boundary:
+            return False
+        run = {"head_sha": job.get("_run_head_sha"), "created_at": job.get("_run_created_at")}
+        return _run_config_era(run, boundary, dict(content_era or {})) == "post"
 
     def observe(wf, build, run):
         output_matrix = _output_matrix_matches(
@@ -474,6 +487,10 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
                      and step.get("conclusion") == "success"]
             if len(steps) == 1 and (span := _step_span(steps[0], job)) is not None:
                 if span[1] > span[0]:
+                    if not current(wf, job):
+                        stale.add(wf)
+                        continue
+                    counted.add(wf)
                     yield TimedBuild(job, *span)
 
     def log_for(job):
@@ -551,6 +568,9 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
                        opt13_wall_clock_ceiling_s=elapsed if fact["on_gating_path"] else None,
                        opt13_runner_min_ceiling=monthly, workflow_runs_30d=runs)
         yield finding
+    for wf in sorted(stale - counted):
+        if context.withhold is not None:
+            context.withhold(wf, ["OPT13"], _STALE_CONFIG)
 
 
 # Per-run placeholder for an OPT13 row that reaches the shared sizing pass

@@ -39877,6 +39877,12 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         job_log=(lambda job: _fetch_job_log(client, repo, job)) if with_logs else None,
         withhold=_skip_detectors,
         tree_dirty=bool(findings_doc.get("workflows_tree_dirty")),
+        config_eras={
+            wf: (config_era_boundary_by_wf.get(wf), next(
+                (dict(fact["content_era_by_sha"]) for fact in config_era_facts
+                 if fact.get("workflow_file") == wf
+                 and isinstance(fact.get("content_era_by_sha"), dict)), None))
+            for wf in config_era_boundary_checked},
     ))
     _opt96_check_default_branch(findings_doc, default_branch)
     _ground_opt96(findings, drill_poles or poles, _wf_docs,

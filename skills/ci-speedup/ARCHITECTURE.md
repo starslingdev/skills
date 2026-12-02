@@ -4201,8 +4201,9 @@ their IDs after the legacy findings and before shared sizing. Log detectors
 run only when the capture pass returned logs. `CollectedRuns` also carries
 the scanner's job graph, a fetcher for one sampled job's log (absent when
 log collection is off), a hook that records a withheld check with its
-reason, and whether the audited workflow tree differs from the sampled
-commit. `collect_runs.py` registers itself under its module name, so a
+reason, whether the audited workflow tree differs from the sampled
+commit, and each workflow's config-era boundary with its content-era map, so
+a detector that reads today's YAML can count only runs that executed it. `collect_runs.py` registers itself under its module name, so a
 detector's dispatch-time `from collect_runs import ...` shares the running
 collector's state when it runs as a script.
 

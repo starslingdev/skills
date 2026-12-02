@@ -2116,7 +2116,8 @@ def _collect_in_process(tmp_path, monkeypatch, edit_fixtures=None):
     return cr.collect(json.loads(scan.stdout), _REPO, 20, root=repo_root)
 
 
-@pytest.mark.parametrize("shape", ["same", "different_targets", "writable", "unrecognized_log"])
+@pytest.mark.parametrize("shape", ["same", "different_targets", "writable", "unrecognized_log",
+                                   "stale_config"])
 def test_opt13_collects_repeat_and_cold_sibling_builds(tmp_path, monkeypatch, shape):
     from datetime import datetime, timedelta
 
@@ -2203,6 +2204,18 @@ jobs:
     assert scan.returncode == 0, scan.stderr
     monkeypatch.setenv("CI_SPEEDUP_GH_FIXTURES", str(fixtures))
     monkeypatch.delenv("CI_SPEEDUP_GH_RECORD", raising=False)
+    # Each workflow's last change: before every sampled run (June), or after
+    # them all for the stale shape, whose runs executed an older file.
+    boundary = "2026-12-01T00:00:00Z" if shape == "stale_config" else "2026-01-01T00:00:00Z"
+    replayed = cr.GhClient.json
+
+    def with_history(self, endpoint, *args, **kwargs):
+        if endpoint.startswith(f"repos/{_REPO}/commits?path=.github/workflows/") and any(
+                f"path={path}&" in endpoint for path in (_CHAINED, ".github/workflows/ci.yml")):
+            return [{"sha": "c" * 40, "commit": {"committer": {"date": boundary}}}]
+        return replayed(self, endpoint, *args, **kwargs)
+
+    monkeypatch.setattr(cr.GhClient, "json", with_history)
     doc = cr.collect(json.loads(scan.stdout), _REPO, 20, root=root, with_logs=True,
                      data_dir=tmp_path / "logs")
     builds = {fact["kind"]: fact for finding in doc["findings"]
@@ -2210,6 +2223,12 @@ jobs:
               and (fact := finding.get("opt13_workflow_build"))}
     if shape == "different_targets":
         assert builds == {}
+        return
+    if shape == "stale_config":
+        assert builds == {}
+        skipped = doc["data_sources"]["detectors_skipped"]
+        assert any("current workflow configuration" in row["reason"]
+                   and "OPT13" in row["detectors"] for row in skipped)
         return
     if shape in {"writable", "unrecognized_log"}:
         assert set(builds) == {"repeat_after_needs"}
