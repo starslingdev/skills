@@ -1,0 +1,1 @@
+- **2026-12-02** — The data pass fits its sample to the available REST budget, caps concurrent requests, and reports REST requests and GraphQL points separately (#545).
