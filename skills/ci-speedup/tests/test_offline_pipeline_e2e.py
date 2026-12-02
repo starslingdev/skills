@@ -2316,8 +2316,57 @@ jobs:
     assert "Full Git History Checkout on `detect`: up to **46s**" in report
     assert "**Recipe:**" not in report
     assert report.index("on `detect`: up to **46s**") < report.index("## 🧹 Also noticed")
+    # #542 review: an upstream lever keeps its Also-noticed card and agent prompt.
+    also = report[report.index("## 🧹 Also noticed"):]
+    card = next(block for block in also.split("<details>")
+                if "OPT28 - Full Git History Checkout" in block and "(detect)" in block)
+    assert "#### 🤖 Prompt for your coding agent" in card
+    assert "Agent prompt: see the OPT28 card in Also noticed." in report
     verified = _verify(report_path, findings_path, env)
     assert verified.returncode == 0, verified.stdout + verified.stderr
+
+
+def _start_delay_runs(selector_needs_detect):
+    def at(seconds):
+        return f"2026-11-01T00:{seconds // 60:02d}:{seconds % 60:02d}Z"
+
+    def job(name, start, end, job_id):
+        return {"id": job_id, "name": name, "conclusion": "success",
+                "started_at": at(start), "completed_at": at(end), "steps": []}
+
+    selector = (120, 170) if selector_needs_detect else (0, 170)
+    runs = [[job("detect", 0, 120, 1), job("build", 120, 180, 2),
+             job("select", *selector, 3), job("unit", 182, 300, 4)] for _ in range(3)]
+    graph = {"detect": {"needs": []}, "build": {"needs": ["detect"]},
+             "select": {"needs": ["detect"] if selector_needs_detect else []},
+             "unit": {"needs": ["build", "select"]}}
+    return runs, graph
+
+
+@pytest.mark.parametrize("selector_needs_detect, detect_margin", [(True, None), (False, 10)])
+def test_start_delay_margin_ignores_a_competitor_that_shares_the_shortened_job(
+        selector_needs_detect, detect_margin):
+    # #542 review: shortening `detect` moves every job that needs it, so a selector that
+    # also needs `detect` does not cap the gain. An independent selector still does.
+    runs, graph = _start_delay_runs(selector_needs_detect)
+    delay = cr._pole_start_delay("unit", runs, graph, {}, None)
+    margins = {stage["node"]: stage["median_path_margin_s"] for stage in delay["predecessors"]}
+    assert margins == {"detect": detect_margin, "build": 10}
+
+
+def test_opt21_edge_ceiling_uses_the_released_jobs_margin():
+    # Removing `detect` -> `build` moves `build`, not `detect`'s other dependents: the
+    # ceiling is bounded by the margin `build` holds over the shared selector.
+    runs, graph = _start_delay_runs(True)
+    delay = cr._pole_start_delay("unit", runs, graph, {}, None)
+    pole = {"workflow_file": "ci.yml", "start_delay": delay}
+    finding = {"id": "f1", "pattern": "OPT21", "workflow_file": "ci.yml",
+               "affected_jobs": ["build"],
+               "opt21_edge_sizing": {"dependency": "detect", "dependent": "build",
+                                     "chain_before_s": 300, "chain_after_s": 180}}
+    cr._stamp_predecessor_levers([pole], [finding], {"ci.yml": {"jobs": {}}})
+    levers = delay["predecessors"][0]["levers"]
+    assert [(lever["pattern"], lever["ceiling_s"]) for lever in levers] == [("OPT21", 10)]
 
 
 def test_collect_does_not_charge_a_needs_job_its_upstream_run_time_as_queue(

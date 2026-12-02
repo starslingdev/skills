@@ -480,6 +480,14 @@ def _fence_safe(s: object) -> str:
     return _redact_secrets(_defuse_backtick_runs(s))
 
 
+def _also_card_holds(also_lines: list[str], pattern: str, where: str) -> bool:
+    """True when the Also-noticed appendix renders a `pattern` card listing `where`, so
+    a drill line may point to that card's agent prompt (#542)."""
+    text = "\n".join(also_lines)
+    return any(f"<strong>{pattern} - " in block and where in block
+               for block in text.split("<details>"))
+
+
 def _predecessor_lever_name(lever: dict[str, Any], stage: dict[str, Any],
                             finding: dict[str, Any]) -> str:
     """Plain-English name of an upstream lever (#542): the pattern's title, then where
@@ -16629,16 +16637,10 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                   for stage in stages for lever in stage.get("levers") or []
                   if lever["finding_id"] in admitted_by_id]
         predecessor_levers[id(pole)] = sorted(levers, key=lambda item: -item[0]["ceiling_s"])
-    upstream_finding_ids = {
-        finding.get("id") for levers in predecessor_levers.values()
-        for _, _, finding in levers
-        # A separately credited finding may also be linked from its own pole.
-        if not _saves_wall_clock(finding)
-        and _as_dict(finding.get("runner_minute_effect")).get("direction") != "added_cost"
-    }
+    # Upstream levers keep their Also-noticed cards: the card carries the finding's
+    # agent prompt and safety lines, which the drill's lever line points to.
     also_lines, also_count, also_on_path = _also_noticed_block(
-        [f for f in all_findings if f.get("id") not in upstream_finding_ids],
-        catalog_url, shallow_note, pole_jobs, doc=doc,
+        all_findings, catalog_url, shallow_note, pole_jobs, doc=doc,
         spine_rare_names=_spine_rare_names)
     fileless = sorted((p for p in poles if not _is_file_pole(p)),
                       key=lambda p: -_gatef(p))
@@ -18331,6 +18333,8 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                     runner_effect = f"runner-minute saving: unsized ({reason})"
                 out += [f"  **Runner minutes:** {runner_effect}.",
                         f"  **Where:** {_occ_loc(finding)}"]
+                if _also_card_holds(also_lines, pattern, _occ_loc(finding)):
+                    out.append(f"  Agent prompt: see the {pattern} card in Also noticed.")
             if predecessor_levers.get(id(p)):
                 out.append("")
         out += _shard_floor_report_lines(p)
