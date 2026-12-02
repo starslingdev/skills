@@ -2337,9 +2337,23 @@ def check_pr_sample_stop_reason(report: str, findings_path: Path | None = None) 
             or not isinstance(partial_count, int) or partial_count < 0
             or partial_count > sampled):
         return Check(name, False, "candidate-page stop facts are malformed")
+    expected_job_cap = _PR_SAMPLE_CONTRACT.PR_SAMPLE_JOB_LIST_READ_CAP
+    budget = _as_dict(_as_dict(data.get("data_sources")).get("request_budget"))
+    if budget.get("reduced") is True:
+        reduced_cap = budget.get("pr_job_list_read_cap")
+        rest_budget = budget.get("rest_request_budget")
+        expected_requests = budget.get("estimated_rest_requests")
+        if (type(reduced_cap) is not int or not 1 <= reduced_cap <= expected_job_cap
+                or type(rest_budget) is not int or rest_budget < 1
+                or (expected_requests is not None
+                    and (type(expected_requests) is not int
+                         or not 0 < expected_requests <= rest_budget))
+                or "**REST quota reduced the sample:**" not in report):
+            return Check(name, False, "reduced sample lacks a valid, disclosed REST budget")
+        expected_job_cap = reduced_cap
     if (target != _PR_SAMPLE_CONTRACT.PR_SAMPLE_TARGET
             or cap != _PR_SAMPLE_CONTRACT.PR_SAMPLE_CANDIDATE_PAGE_CAP
-            or job_cap != _PR_SAMPLE_CONTRACT.PR_SAMPLE_JOB_LIST_READ_CAP):
+            or job_cap != expected_job_cap):
         return Check(name, False, "sample contract target, page cap, or job-read cap drifted")
     if pages > cap:
         return Check(name, False, "candidate pages exceed the page cap")
@@ -13487,13 +13501,37 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
         return Check(name, False,
                      "an unmeasured path-filter finding vanished instead of appearing "
                      "in 'Also noticed'")
-    if not pole_jobs:
+    if not pole_jobs and not any(
+            _as_dict(f).get("pattern") == "OPT115" for f in findings):
         return Check(name, True, "no drilled poles", skipped=True)
     offenders = []
     for f in findings:
         if not isinstance(f, dict) or f.get("advisory"):
             continue
         pat = str(f.get("pattern", ""))
+        if pat == "OPT115":
+            fact = _as_dict(f.get("parallel_test_file"))
+            workers = fact.get("workers")
+            step = _num(fact.get("step_s"))
+            file_s = _num(fact.get("file_s"))
+            total = _num(fact.get("total_file_s"))
+            ceiling = _num(f.get("modeled_step_saving_ceiling_s"))
+            if (type(workers) is not int or workers <= 1
+                    or not step or not file_s or not total or not ceiling
+                    or not 0 < file_s <= min(step, total)
+                    or ceiling != round(file_s - total / workers, 1)
+                    or f.get("sizing_basis") != "modeled"
+                    or f.get("runner_min_saving") is not None
+                    or f.get("wall_clock_p50_s") is not None):
+                return Check(name, False, "OPT115 credits or misstates its modeled step ceiling")
+            block = next((part for part in appendix.split("<details>")
+                          if "<summary><strong>OPT115 " in part), "")
+            expected = (f"**Modeled step:** Modeled runner-second saving: at most "
+                        f"{ceiling:.1f}s per matching run, zero added with "
+                        f"{workers} unchanged workers.")
+            if expected not in block:
+                return Check(name, False, "OPT115 omits its modeled step ceiling or worker count")
+            continue
         if pat not in block_keys:
             continue   # this pattern isn't rendered in the appendix
         if f.get("non_pr_lane") is True:

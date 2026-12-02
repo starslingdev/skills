@@ -25,19 +25,20 @@ on their own lines.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable
 
 import collect_runs as cr
+from github_bulk_reads import BULK_BATCH_SIZE, MAX_BATCHES_PER_SURFACE
 from pr_sample_contract import (
     PR_SAMPLE_CANDIDATE_PAGE_CAP,
     PR_SAMPLE_JOB_LIST_READ_CAP,
     PR_SAMPLE_TARGET,
 )
 
-# `collect_runs.py --max-runs` default. run.py never overrides it, so this is the
-# per-workflow success sample the collector deepens to.
+# The collector's ordinary per-workflow sample depth. A constrained plan
+# can lower this for one invocation.
 COLLECT_MAX_RUNS = 20
 # `pr_lifecycle.collect` walks `range(1, 5)`: at most four GraphQL queries.
 LIFECYCLE_GRAPHQL_PAGES = 4
@@ -62,8 +63,10 @@ class Facts:
     self_hosted: bool         # the newest run used a self-hosted runner (OPT97 reads)
     scanner_schedules: int    # checkout workflows with a schedule and paths-ignore (OPT36)
     with_logs: bool
+    max_runs: int = COLLECT_MAX_RUNS
+    pr_job_list_read_cap: int = PR_SAMPLE_JOB_LIST_READ_CAP
     # `--min-sample-days` may walk the PR sample past its 100-commit prefix, up to
-    # the shared job-list read cap.
+    # the job-list read cap (`pr_job_list_read_cap`, scaled by a REST budget plan).
     elapsed_window: bool = False
 
 
@@ -76,8 +79,8 @@ def _pr_reads(f: Facts) -> int:
     """Job-list reads the 100-commit PR sample may spend (its own hard cap)."""
     if f.elapsed_window:
         # The cap counts runs; each run read costs one request per job page.
-        return PR_SAMPLE_JOB_LIST_READ_CAP * f.job_pages
-    return min(PR_SAMPLE_JOB_LIST_READ_CAP, PR_SAMPLE_TARGET * f.workflows * f.job_pages)
+        return f.pr_job_list_read_cap * f.job_pages
+    return min(f.pr_job_list_read_cap, PR_SAMPLE_TARGET * f.workflows * f.job_pages)
 
 
 def _opt97_populations(f: Facts, every: bool) -> int:
@@ -87,7 +90,7 @@ def _opt97_populations(f: Facts, every: bool) -> int:
 
 
 def _plain_job_reads_high(f: Facts, every: bool) -> int:
-    r = COLLECT_MAX_RUNS
+    r = f.max_runs
     per_wf = (
         r                                   # success sample, shallow then deepened
         + cr._DEFAULT_BRANCH_PUSH_SAMPLE_MAX  # default-branch push lane
@@ -106,7 +109,7 @@ def _plain_job_reads_high(f: Facts, every: bool) -> int:
 
 def _attempt_reads(f: Facts, every: bool) -> int:
     """`filter=all` plus `filter=latest` views of retried runs."""
-    n = COLLECT_MAX_RUNS * (f.workflows if every else 1)
+    n = f.max_runs * (f.workflows if every else 1)
     return 2 * _runs(f, n) * f.job_pages
 
 
@@ -129,6 +132,20 @@ def _run_list_reads(f: Facts, every: bool) -> int:
     return f.workflows * (fixed + 1) + conditional + deeper
 
 
+def _graphql_reads(f: Facts) -> int:
+    def batches(records: int) -> int:
+        return min(MAX_BATCHES_PER_SURFACE, math.ceil(records / BULK_BATCH_SIZE))
+
+    commits = batches(_runs(f, PR_SAMPLE_TARGET))
+    # OPT32 and the cache guard share the PR file cache but batch their
+    # disjoint groups separately, each up to its own cap: splitting adds at
+    # most one partial batch, and the two caps bound the sum.
+    prs = _runs(f, f.workflows * COLLECT_MAX_RUNS)
+    files = min(2 * MAX_BATCHES_PER_SURFACE, math.ceil(prs / BULK_BATCH_SIZE) + 1)
+    timelines = batches(_runs(f, cr._OPT98_CHURN_SAMPLE))
+    return LIFECYCLE_GRAPHQL_PAGES + 1 + commits + files + timelines
+
+
 def _log_reads(f: Facts, every: bool) -> int:
     w = f.workflows if every else 1
     total = (
@@ -138,7 +155,7 @@ def _log_reads(f: Facts, every: bool) -> int:
         + w * _OPT112_LOGS_PER_KEY                       # OPT112 Go cache trim
         + 2 * cr._CACHE_PUSH_PROBE_MAX                   # cache distribution / path sample
         + 1                                              # default-branch push representative
-        + w * COLLECT_MAX_RUNS                           # OPT100 failed gating jobs
+        + w * f.max_runs                           # OPT100 failed gating jobs
     )
     if f.with_logs:
         poles = cr._DRILL_DISTINCT_MATRICES
@@ -190,10 +207,10 @@ FAMILIES: tuple[Family, ...] = (
     # contents-API fallback for a workflow the checkout cannot serve, and OPT79's
     # package.json read.
     Family("repos/*/contents/*", "core", "json", _const(0),
-           lambda f: 2 + COLLECT_MAX_RUNS + 1,
-           lambda f: f.workflows * (2 + COLLECT_MAX_RUNS + 1) + 1),
+           lambda f: 2 + f.max_runs + 1,
+           lambda f: f.workflows * (2 + f.max_runs + 1) + 1),
     Family("repos/*/actions/runs/*/jobs", "core", "json",
-           lambda f: _runs(f, f.workflows * cr._SHALLOW_RUNS) * f.job_pages,
+           lambda f: _runs(f, f.workflows * min(cr._SHALLOW_RUNS, f.max_runs)) * f.job_pages,
            lambda f: (_plain_job_reads_high(f, False) + _attempt_reads(f, False)
                       + _dense_job_reads(f, False)),
            lambda f: (_plain_job_reads_high(f, True) + _attempt_reads(f, True)
@@ -208,24 +225,26 @@ FAMILIES: tuple[Family, ...] = (
     # OPT32 / cache-guard changed files: one page per sampled PR (a PR touching
     # over 100 files costs up to `_OPT32_CHANGED_FILES_MAX_PAGES`).
     Family("repos/*/pulls/*/files", "core", "json", _const(0),
-           _const(COLLECT_MAX_RUNS),
-           lambda f: min(PR_SAMPLE_TARGET, f.workflows * COLLECT_MAX_RUNS)),
+           lambda f: f.max_runs,
+           lambda f: min(PR_SAMPLE_TARGET, f.workflows * f.max_runs)),
     # OPT39 exact changed files per sampled PR run; OPT36 consecutive schedule pairs.
     Family("repos/*/compare/*", "core", "json", _const(0),
-           lambda f: COLLECT_MAX_RUNS + min(1, f.scanner_schedules) * (cr._COST_RUNLIST_MAX - 1),
-           lambda f: (f.workflows * COLLECT_MAX_RUNS
+           lambda f: f.max_runs + min(1, f.scanner_schedules) * (cr._COST_RUNLIST_MAX - 1),
+           lambda f: (f.workflows * f.max_runs
                       + f.scanner_schedules * (cr._COST_RUNLIST_MAX - 1))),
     # OPT100 annotations for a failed gating job with no failed step to read.
     Family("repos/*/check-runs/*/annotations", "core", "json", _const(0),
-           _const(COLLECT_MAX_RUNS), _wf(COLLECT_MAX_RUNS)),
+           lambda f: f.max_runs, lambda f: f.max_runs * f.workflows),
     # OPT98: merged-PR timelines, only above 30 merges a day.
     Family("repos/*/issues/*/timeline", "core", "json", _const(0),
            _const(cr._OPT98_CHURN_SAMPLE), _const(cr._OPT98_CHURN_SAMPLE)),
     Family("repos/*/actions/jobs/*/logs", "core", "log", _const(0),
            lambda f: _log_reads(f, False), lambda f: _log_reads(f, True)),
     Family("search/issues", "search", "json", _const(0), _const(1), _const(1)),
+    # One applied-branch rule check plus bounded batches for commit checks,
+    # PR files (two consumers) and merged PR timelines.
     Family("graphql", "graphql", "json", _const(1),
-           _const(LIFECYCLE_GRAPHQL_PAGES), _const(LIFECYCLE_GRAPHQL_PAGES)),
+           _graphql_reads, _const(LIFECYCLE_GRAPHQL_PAGES + 1 + 4 * MAX_BATCHES_PER_SURFACE)),
 )
 
 
@@ -259,6 +278,46 @@ def estimate(facts: Facts) -> Totals:
         graphql_low=get("graphql", "json", "low"), graphql_high=get("graphql", "json", "high"),
         search_low=get("search", "json", "low"), search_high=get("search", "json", "high"),
     )
+
+
+# The REST share one data pass may plan to spend (report default
+# `rest-quota-budget`): half of the remaining core quota by default, and
+# everything but a reserve once the user explicitly accepts the estimate.
+REST_BUDGET_DEFAULT_DIVISOR = 2
+REST_BUDGET_ACCEPTED_RESERVE = 1
+
+
+def rest_allocation(remaining: int, *, accepted: bool) -> int:
+    """Core requests the data pass may plan to spend out of `remaining`."""
+    remaining = max(0, remaining)
+    if accepted:
+        return max(0, remaining - REST_BUDGET_ACCEPTED_RESERVE)
+    return remaining // REST_BUDGET_DEFAULT_DIVISOR
+
+
+@dataclass(frozen=True)
+class BudgetPlan:
+    max_runs: int
+    pr_job_list_read_cap: int
+    request_budget: int
+    expected_requests: int
+
+    @property
+    def reduced(self) -> bool:
+        return (self.max_runs < COLLECT_MAX_RUNS
+                or self.pr_job_list_read_cap < PR_SAMPLE_JOB_LIST_READ_CAP)
+
+
+def fit_sample(facts: Facts, budget: int) -> tuple[BudgetPlan, Totals] | None:
+    """Largest plan on the existing per-workflow / PR-read sampling scale."""
+    for max_runs in range(facts.max_runs, 0, -1):
+        pr_cap = max(1, facts.pr_job_list_read_cap * max_runs // facts.max_runs)
+        candidate = replace(facts, max_runs=max_runs, pr_job_list_read_cap=pr_cap)
+        totals = estimate(candidate)
+        expected = totals.json_high + totals.log_high
+        if expected <= budget:
+            return BudgetPlan(max_runs, pr_cap, budget, expected), totals
+    return None
 
 
 def checkout_workflows(root: Path | None) -> dict[str, str] | None:

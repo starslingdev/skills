@@ -84,8 +84,7 @@ def test_estimate_uses_the_collectors_own_run_sample_default():
     src = (_SCRIPTS / "collect_runs.py").read_text(encoding="utf-8")
     m = re.search(r'add_argument\("--max-runs", type=int, default=(\d+)\)', src)
     assert m and int(m.group(1)) == est.COLLECT_MAX_RUNS
-    # run.py never forwards a --max-runs of its own to the collector.
-    assert not re.search(r"'--max-runs'|\"--max-runs\",", (_SCRIPTS / "run.py").read_text(encoding="utf-8"))
+
 
 
 def test_lifecycle_graphql_pages_match_the_collector():
@@ -194,3 +193,13 @@ def test_elapsed_window_prices_every_job_page_of_the_capped_runs():
     plain, walked = est.estimate(base), est.estimate(window)
     extra_runs = est.PR_SAMPLE_JOB_LIST_READ_CAP - est.PR_SAMPLE_TARGET * 2
     assert walked.json_high - plain.json_high >= extra_runs * 2
+
+
+def test_elapsed_window_prices_the_budget_scaled_job_read_cap():
+    """A REST budget plan shrinks the PR job-list cap; the elapsed window must
+    price that scaled cap, not the normal 1,200."""
+    base = est.Facts(workflows=2, job_pages=1, repo_runs=None, self_hosted=False,
+                     scanner_schedules=0, with_logs=False, elapsed_window=True)
+    full = est.estimate(base)
+    scaled = est.estimate(est.Facts(**{**base.__dict__, "pr_job_list_read_cap": 300}))
+    assert full.json_high - scaled.json_high == est.PR_SAMPLE_JOB_LIST_READ_CAP - 300

@@ -1,0 +1,1 @@
+- **2026-12-02** — The data pass batches commit checks, PR files and timelines, and readable effective branch rules through GitHub GraphQL, with REST fallback for incomplete records (#546).
