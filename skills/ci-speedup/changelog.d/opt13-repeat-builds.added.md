@@ -1,0 +1,1 @@
+- **2026-12-02** — OPT13 now measures repeated builds behind a dependency and cold builds with a read-only cache in sibling workflows. The advice keeps built-output tests on the built path (#543).
