@@ -23146,6 +23146,17 @@ def _pole_start_delay(
     }
 
 
+def _start_delay_graph_current(wf: str, current_graph_wfs: set[str],
+                               config_era_facts: list[dict[str, Any]]) -> bool:
+    """True when the workflow's FINAL kept runs used its current file, so the scanned
+    `needs:` graph explains their starts (#542). The partition-time set covers runs that
+    were post-change from the start; a `post_only_thin` flip re-drilled the spine from
+    post-change runs only, after that set was filled."""
+    return wf in current_graph_wfs or any(
+        fact.get("workflow_file") == wf and fact.get("rule") == "post_only_thin"
+        for fact in config_era_facts)
+
+
 def _drop_start_delay_replays(*pole_lists: list[dict[str, Any]]) -> None:
     """The replay model is collection-time state; it never reaches findings.json."""
     for poles in pole_lists:
@@ -39131,7 +39142,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             # Runs from an older workflow file ran under a different `needs:` graph;
             # withhold rather than explain their waits with today's edges (#542).
             if (graph and not findings_doc.get("workflows_tree_dirty")
-                    and wf_path in current_graph_wfs):
+                    and _start_delay_graph_current(
+                        wf_path, current_graph_wfs, config_era_facts)):
                 delay = _pole_start_delay(
                     job_name, jobs_per_run_by_wf.get(wf_path, []), graph,
                     _wf_docs.get(wf_path, {}), _OUTPUT_MATRIX_CURRENT_HEADS.get(wf_path))
