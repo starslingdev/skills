@@ -28,6 +28,7 @@
     "scripts/collect_runs.py",
     "scripts/detectors/",
     "scripts/gate_frequency_contract.py",
+    "scripts/github_bulk_reads.py",
     "scripts/installed_skill.py",
     "scripts/joint_scenario.py",
     "scripts/log_level.py",

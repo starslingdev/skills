@@ -1,0 +1,1 @@
+- **2026-12-02** — Detect a Vitest or Jest test file that dominates a parallel test step, named or multi-line steps included, and model its potential saving; withhold when a file row cannot be read (#548).
