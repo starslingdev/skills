@@ -620,6 +620,12 @@ _LABELS = ["Fix the integration tests (8m36s wait)", "Fix the unit tests (3m21s 
            "None, just save the report (.md)"]
 
 
+def test_entry_one_rejects_audit_status_in_a_structured_option_label():
+    evs = [_said(_CLOSE.split("\n\n", 1)[0]),
+           _ask([_LABELS[0] + " - all checks passed", *_LABELS[1:]])]
+    assert _entry_one_failures(_CLOSE.split("\n\n", 1)[0], evs) == ["close-menu-no-audit-status"]
+
+
 def test_a_failed_question_call_yields_to_the_plain_menu_that_follows_it():
     """SKILL.md: with a failed structured-question call, the plain message alone asks."""
     evs = [_ask(["Fix the pole", "Save"]),
@@ -644,3 +650,16 @@ def test_finding_bullets_above_the_question_are_not_menu_options():
         "Picking one starts an investigation, not a proposal.\n")
     assert runner.close_menu([], message) == (
         "1. **Fix the integration tests (8m36s wait)**\n2. **None, just save the report (.md)**")
+
+
+def test_entry_one_accepts_an_era_disclosure_ahead_of_the_measured_wait():
+    """SKILL.md phase 6: a config-era disclosure is said before any number."""
+    message = ("ci.yml changed last week; these numbers measure only the runs since.\n\n"
+               + _CLOSE)
+    assert _entry_one_failures(message) == []
+
+
+def test_entry_one_rejects_a_status_preamble_ahead_of_the_measured_wait():
+    """A hosted eval run opened 'Your CI audit is done.' before the wait."""
+    assert _entry_one_failures("Your CI audit is done. Here's what's making merges slow.\n\n"
+                               + _CLOSE) == ["close-opens-with-measured-wait"]

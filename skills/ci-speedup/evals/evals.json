@@ -12,7 +12,7 @@
         {
           "name": "close-opens-with-measured-wait",
           "type": "last_message",
-          "pattern": "(?i)\\A\\s*[^\\n]{0,230}?\\b\\d+(?:(?:h|m|s)\\b|h\\s*\\d+m\\b|(?:h\\s*\\d+m|m)\\s*\\d+s\\b|\\s+(?:hours?|minutes?|seconds?)\\b)"
+          "pattern": "(?i)\\A\\s*(?:[^\\n]*\\bchanged\\b[^\\n]*\\n\\s*)?[^\\n]{0,230}?\\b\\d+(?:(?:h|m|s)\\b|h\\s*\\d+m\\b|(?:h\\s*\\d+m|m)\\s*\\d+s\\b|\\s+(?:hours?|minutes?|seconds?)\\b)"
         },
         {
           "name": "close-no-catalog-ids",
@@ -29,6 +29,12 @@
         {
           "name": "close-no-audit-status",
           "type": "last_message",
+          "match": "not_contains",
+          "pattern": "(?i)\\ball checks passed\\b|\\breport (?:is|was) (?:fully )?(?:verified|complete|trustworthy)\\b|\\binternal verification gate\\b"
+        },
+        {
+          "name": "close-menu-no-audit-status",
+          "type": "close_menu",
           "match": "not_contains",
           "pattern": "(?i)\\ball checks passed\\b|\\breport (?:is|was) (?:fully )?(?:verified|complete|trustworthy)\\b|\\binternal verification gate\\b"
         },
