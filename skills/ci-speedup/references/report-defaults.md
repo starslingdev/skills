@@ -313,6 +313,32 @@ on checks most likely to shape the report.
 **Proposed decision:** **Keep 10 shallow runs and 12 deepened checks.** Both
 values remain awaiting owner approval.
 
+### `rest-quota-budget`
+
+**Current value:** before collecting, the data pass reads the remaining REST
+core quota and plans its sample within half of it
+(`request_estimate.REST_BUDGET_DEFAULT_DIVISOR`). With
+`--accept-request-estimate` it may plan for all but 1 request
+(`request_estimate.REST_BUDGET_ACCEPTED_RESERVE`). When the planned sample does
+not fit, the per-workflow run sample and the PR job-list read cap shrink
+together, and the collector stops at the planned request count. When the quota
+cannot be read, the normal sample runs without a request budget.
+
+**Report statements:** the provenance line "REST quota reduced the sample",
+the PR-sample job-list read cap, every per-workflow P50/P90 drawn from the
+shortened run sample, and the coverage disclosure when the budget stops
+collection.
+
+**Reason:** The REST quota is shared with every other tool the user runs. Half
+of it leaves the user room to keep working; the explicit acceptance spends more
+only on the user's yes.
+
+**Proposed decision:** **Keep half of the remaining quota by default and a
+1-request reserve after acceptance.** #545 introduced both values; they remain
+awaiting owner approval.
+
+**Approval status:** awaiting owner approval.
+
 ### `required-suite-eligibility`
 
 **Current value:** when the required suite is observable, a representative PR
@@ -1127,6 +1153,13 @@ implementation lands.
       "collect_runs.py:_RARE_PRESENCE_MIN_PR": 6,
       "verify_report.py:_VR_RARE_PRESENCE_FRAC": 0.5,
       "verify_report.py:_VR_RARE_PRESENCE_MIN_PR": 6
+    }
+  },
+  "rest-quota-budget": {
+    "decision": "rest-quota-budget",
+    "sources": {
+      "request_estimate.py:REST_BUDGET_ACCEPTED_RESERVE": 1,
+      "request_estimate.py:REST_BUDGET_DEFAULT_DIVISOR": 2
     }
   },
   "runner-minute-budget": {
