@@ -35,6 +35,9 @@ class CollectedRuns:
     volumes: Mapping[str, int]
     poles: tuple[dict[str, Any], ...]
     pole_logs: tuple[dict[str, Any], ...]
+    all_status_runs: Mapping[str, Any] = field(default_factory=dict)
+    cached_jobs: Callable[[int], list[dict[str, Any]] | None] | None = None
+    sample_jobs: Callable[[list[dict[str, Any]]], list[list[dict[str, Any]]]] | None = None
 
 
 def _discover() -> dict[str, Pattern]:

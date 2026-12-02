@@ -12235,6 +12235,8 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
                       f"(~{_clock(wc)}) is below the long-pole threshold, so it is NOT "
                       "credited as a merge-gating long pole - treat it as a minor cleanup, "
                       "not a merge-wait win.")
+        elif unsized := members[0].get("wall_clock_unsized_reason"):
+            saving = f"Saving: {bill}; merge-wait effect unsized ({unsized})."
         elif pat in {"OPT24", "OPT25"} and not rmin:
             # Sharding never cuts the bill: extra legs add runner minutes (the
             # runner-minute effect line above), so do not call this a bill cut.
