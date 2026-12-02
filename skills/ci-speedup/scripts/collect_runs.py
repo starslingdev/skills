@@ -45,7 +45,7 @@ from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 _DIR = Path(__file__).resolve().parent
 if str(_DIR) not in sys.path:
@@ -1622,10 +1622,26 @@ class GhClient:
             return None
         return None                                             # pragma: no cover
 
-    def graphql(self, query: str) -> Any:
-        """One read-only GraphQL request. No retries: lifecycle has a hard call cap."""
+    @property
+    def use_bulk_graphql(self) -> bool:
+        return not self._fixtures_dir and not self._record_dir
+
+    def graphql(self, query: str, variables: dict[str, str | int] | None = None) -> Any:
+        """One read-only GraphQL request. No retries: lifecycle has a hard call cap.
+
+        `variables` carry every value a query depends on: strings go raw (`-f`,
+        never read as `@file`), integers typed (`-F`)."""
         import hashlib
-        key = "graphql/lifecycle/" + hashlib.sha256(query.encode()).hexdigest()
+        variable_args: list[str] = []
+        for name, value in (variables or {}).items():
+            if type(value) is int:
+                variable_args += ["-F", f"{name}={value}"]
+            elif isinstance(value, str):
+                variable_args += ["-f", f"{name}={value}"]
+            else:
+                raise TypeError(f"GraphQL variable {name} must be a string or an integer")
+        keyed = query if not variables else query + "\n" + json.dumps(variables, sort_keys=True)
+        key = "graphql/lifecycle/" + hashlib.sha256(keyed.encode()).hexdigest()
         self._bump(query=True)
         if self._fixtures_dir:
             return self._replay_json(key, True)
@@ -1634,8 +1650,9 @@ class GhClient:
         self._sleep_until_unblocked()
         self._governor.acquire("graphql")
         try:
-            result = subprocess.run(_gh_argv("graphql") + ["-f", "query=" + query],
-                                    capture_output=True, text=True, timeout=60)
+            result = subprocess.run(
+                _gh_argv("graphql") + ["-f", "query=" + query] + variable_args,
+                capture_output=True, text=True, timeout=60)
             if result.returncode:
                 return None
             _, _, body = _split_headers_body(result.stdout or "")
@@ -6766,6 +6783,10 @@ def _measure_opt32_path_filters(
         for number in numbers_by_workflow.get(
             str(finding.get("workflow_file") or ""), [])))
     changed = changed_files if changed_files is not None else {}
+    from github_bulk_reads import changed_files as bulk_changed_files
+
+    changed.update(bulk_changed_files(
+        client, repo, [number for number in all_numbers if number not in changed]))
     for number in all_numbers:
         if number not in changed:
             changed[number] = _opt32_changed_files(client, repo, number)
@@ -7272,12 +7293,16 @@ def _cache_guard_changed_files(
     sampled_runs_by_wf: dict[str, list[dict[str, Any]]],
     changed: dict[int, list[str] | None],
 ) -> None:
+    from github_bulk_reads import changed_files as bulk_changed_files
+
     workflows = {str(f.get("workflow_file") or "") for f in candidates}
-    for workflow in workflows:
-        for run in sampled_runs_by_wf.get(workflow, []):
-            number = _run_pr_number(run)
-            if isinstance(number, int) and number not in changed:
-                changed[number] = _opt32_changed_files(client, repo, number)
+    numbers = dict.fromkeys(number for workflow in sorted(workflows)
+                            for run in sampled_runs_by_wf.get(workflow, [])
+                            if isinstance(number := _run_pr_number(run), int))
+    changed.update(bulk_changed_files(client, repo, [n for n in numbers if n not in changed]))
+    for number in numbers:
+        if number not in changed:
+            changed[number] = _opt32_changed_files(client, repo, number)
 
 
 def _cache_guard_check(status: str, detail: str, **data: Any) -> dict[str, Any]:
@@ -10380,6 +10405,15 @@ def _fetch_required_checks(
     masquerade as an authoritative not-required answer.
 
     Repo-agnostic: driven entirely off the GitHub API, no hardcoded names."""
+    from github_bulk_reads import protected_ref
+
+    protected = protected_ref(client, repo, branch) if branch else None
+    if protected is not None:
+        if branch_rules is not None:
+            branch_rules.update(strict=protected["strict"], merge_queue=protected["merge_queue"],
+                                complete=True)
+        return RequiredChecks(protected["names"], True, True, True)
+
     names: set[str] = set()
     strict_values: list[bool] = []
     merge_queue = False
@@ -10652,11 +10686,17 @@ def _opt98_rebase_churn(client: 'GhClient', repo: str, numbers: list[Any]) -> di
     is the base NOW, not at run time. A timeline over one page is read to its
     first page, so the count is a lower bound.
     """
+    from github_bulk_reads import timelines as bulk_timelines
+
     sample = [n for n in numbers if isinstance(n, int)][:_OPT98_CHURN_SAMPLE]
+    measured = bulk_timelines(client, repo, sample)
     out = {'sampled': 0, 'unreadable': 0, 'merged_base': 0, 'force_pushed': 0,
            'updated': 0, 'truncated': 0}
     for number in sample:
-        events = client.json(f'repos/{repo}/issues/{number}/timeline?per_page=100', allow_missing=True)
+        events = measured.get(number)
+        if events is None:
+            events = client.json(
+                f'repos/{repo}/issues/{number}/timeline?per_page=100', allow_missing=True)
         if not isinstance(events, list):
             out['unreadable'] += 1
             continue
@@ -36385,6 +36425,17 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     _member_check_runs: dict[str, list[dict[str, Any]]] = {}
     _member_check_runs_complete: dict[str, bool] = {}
 
+    def _prime_commit_checks(representatives: Iterable[str]) -> None:
+        if not getattr(client, "use_bulk_graphql", False):
+            return
+        from github_bulk_reads import check_runs as bulk_check_runs
+
+        members = [member for sha in representatives
+                   for member in _rep_members.get(sha, [sha]) if member not in _member_check_runs]
+        measured = bulk_check_runs(client, repo, members)
+        _member_check_runs.update(measured)
+        _member_check_runs_complete.update(dict.fromkeys(measured, True))
+
     def _checks_for_member(member_sha: str) -> list[dict[str, Any]] | None:
         if member_sha in _member_check_runs:
             return _member_check_runs[member_sha]
@@ -36788,6 +36839,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         }
         _rep_ts = _eligible_ts
     else:
+        _prime_commit_checks(sorted(_eligible_ts, key=_eligible_ts.__getitem__, reverse=True))
         repr_shas, per_sha_checks, check_durs, sample_diag = _select_repr_shas(
             _eligible_ts, _checks_for, req_names, _selection_target,
             repo_published=_repo_published_required(

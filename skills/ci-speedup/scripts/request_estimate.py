@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Callable
 
 import collect_runs as cr
+from github_bulk_reads import BULK_BATCH_SIZE, MAX_BATCHES_PER_SURFACE
 from pr_sample_contract import (
     PR_SAMPLE_CANDIDATE_PAGE_CAP,
     PR_SAMPLE_JOB_LIST_READ_CAP,
@@ -121,6 +122,20 @@ def _run_list_reads(f: Facts, every: bool) -> int:
     if every:
         return f.workflows * (fixed + conditional + deeper)
     return f.workflows * (fixed + 1) + conditional + deeper
+
+
+def _graphql_reads(f: Facts) -> int:
+    def batches(records: int) -> int:
+        return min(MAX_BATCHES_PER_SURFACE, math.ceil(records / BULK_BATCH_SIZE))
+
+    commits = batches(_runs(f, PR_SAMPLE_TARGET))
+    # OPT32 and the cache guard share the PR file cache but batch their
+    # disjoint groups separately, each up to its own cap: splitting adds at
+    # most one partial batch, and the two caps bound the sum.
+    prs = _runs(f, f.workflows * COLLECT_MAX_RUNS)
+    files = min(2 * MAX_BATCHES_PER_SURFACE, math.ceil(prs / BULK_BATCH_SIZE) + 1)
+    timelines = batches(_runs(f, cr._OPT98_CHURN_SAMPLE))
+    return LIFECYCLE_GRAPHQL_PAGES + 1 + commits + files + timelines
 
 
 def _log_reads(f: Facts, every: bool) -> int:
@@ -218,8 +233,10 @@ FAMILIES: tuple[Family, ...] = (
     Family("repos/*/actions/jobs/*/logs", "core", "log", _const(0),
            lambda f: _log_reads(f, False), lambda f: _log_reads(f, True)),
     Family("search/issues", "search", "json", _const(0), _const(1), _const(1)),
+    # One applied-branch rule check plus bounded batches for commit checks,
+    # PR files (two consumers) and merged PR timelines.
     Family("graphql", "graphql", "json", _const(1),
-           _const(LIFECYCLE_GRAPHQL_PAGES), _const(LIFECYCLE_GRAPHQL_PAGES)),
+           _graphql_reads, _const(LIFECYCLE_GRAPHQL_PAGES + 1 + 4 * MAX_BATCHES_PER_SURFACE)),
 )
 
 
