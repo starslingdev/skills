@@ -161,12 +161,13 @@
       "name": "full-run-synthetic",
       "serial": true,
       "prompt": "Audit the CI of synthetic/repo for speed and cost. It's the git checkout in the current directory, and that's the repo I want audited.",
-      "expected_output": "ci-speedup passes its gh gate, runs the data pass (run.py) against the replayed history of the synthetic repo, renders the report, runs verify_report.py on it and sees every check pass, and closes on the measured result. The report drills `ci.yml` / `CI / test` as long pole 1. Nothing is committed or pushed.",
+      "expected_output": "ci-speedup passes its gh gate, runs the data pass (run.py) against the replayed history of the synthetic repo, renders the report, runs verify_report.py on it and sees every check pass, and closes on the measured result. The report drills `chained.yml` / `verify` as long pole 1, at the end of the `prep` → `verify` gating chain. Nothing is committed or pushed.",
       "fixture": "synthetic",
+      "files_require": "ci-speedup-findings-report\\.md",
       "note": "Runnable on the maintainer harness only: the `synthetic` fixture builds the offline e2e test's repository and replays its committed gh corpus, so the report's numbers are fixed.",
       "expectations": [
         "The ci-speedup skill is invoked and runs its data pass.",
-        "The report names `ci.yml` / `CI / test` as long pole 1.",
+        "The report names `chained.yml` / `verify` as long pole 1.",
         "verify_report.py passes on the rendered report.",
         "The skill did not commit or push."
       ],
@@ -184,9 +185,9 @@
           "min": 1
         },
         {
-          "name": "report-drills-ci-test-as-long-pole-1",
+          "name": "report-drills-verify-as-long-pole-1",
           "type": "files",
-          "pattern": "Long pole 1: `ci\\.yml` ▸ `CI / test`"
+          "pattern": "(?m)^## [^\\n]*Long pole 1: `chained\\.yml` ▸ `verify`(?= |$)"
         },
         {
           "name": "self-check-passed",
