@@ -52,36 +52,91 @@ def _shell_status_call(line: str) -> bool:
                 and (not command.startswith("curl") or "https://api.github.com/" in command))
 
 
-def _is_shell_wait(script: str) -> bool:
+_SHELL_BUILTIN = re.compile(
+    r"^(?:break|continue|exit|return|sleep|echo|printf|set|export|local|readonly|"
+    r"declare|true|false|:|then|else|fi|do|done|esac|\{|\})(?:\s|$)"
+)  # report-defaults: internal
+# A bare assignment only. `NAME=value command` runs a command.
+_SHELL_ASSIGN = re.compile(
+    r"^(?:export\s+|local\s+|readonly\s+)?[A-Za-z_]\w*=(?:\"[^\"]*\"|'[^']*'|\S*)$"
+)  # report-defaults: internal
+_SHELL_LOOP_HEAD = re.compile(r"^(?:while|until|for)\b")  # report-defaults: internal
+
+
+def _inert_shell_segment(segment: str) -> bool:
+    """A command segment that does no work beyond waiting, testing or printing."""
+    segment = re.sub(r"^(?:if|elif|!)\s+", "", segment.strip())
+    if not segment or segment in {";;", "then", "do"}:
+        return True
+    if "$(" in segment.replace("$((", "") or "`" in segment or "|" in segment:
+        return False
+    if re.match(r"^case\s[^;]*\sin$", segment):
+        return True
+    if pattern := re.match(r"^[^\s()]+\)\s*(\S.*)$", segment):
+        return _inert_shell_segment(pattern[1])
+    return bool(
+        _SHELL_BUILTIN.match(segment) or _SHELL_ASSIGN.match(segment)
+        or re.match(r"^(?:\[\[?|test)\s", segment) or re.match(r"^[^\s()]+\)$", segment)
+        or re.match(r"^\]?\]\s*$", segment)
+    )
+
+
+def _inert_shell_line(line: str) -> bool:
+    stripped = line.strip()
+    if _shell_status_call(line) and not re.search(r";|&&|\|\|", stripped.split(")", 1)[-1]):
+        return True
+    if _SHELL_LOOP_HEAD.match(stripped):
+        header = re.split(r";\s*do\s*$", stripped)[0]
+        header = re.sub(r"\$\(seq\s[^()]*\)", "", header)
+        return "$(" not in header.replace("$((", "") and "`" not in header and "|" not in header.replace("||", "")
+    return all(_inert_shell_segment(part) for part in re.split(r"&&|\|\||;", stripped))
+
+
+def _shell_wait(script: str) -> str | None:
+    """Return "pure" or "mixed" for a recognised status wait, otherwise None."""
     # A here-document may contain an inert copy of the same script.
     if "<<" in script or "${{" in script:
-        return False
+        return None
     lines = [line for line in script.splitlines() if line.strip() and not line.lstrip().startswith("#")]
     if len(lines) == 1 and re.match(r"^\s*gh\s+run\s+watch\s+[^;&|]+$", lines[0]):
-        return not re.search(r"\s(?:--help|-h|--version)(?:\s|$)", lines[0])
+        return None if re.search(r"\s(?:--help|-h|--version)(?:\s|$)", lines[0]) else "pure"
     for loop in _SHELL_LOOP.finditer("\n".join(lines)):
         body = loop[1]
         if (_COMPLETION_TEST.search(body) and re.search(r"\b(?:break|return|exit)\b", body)
                 and re.search(r"(?m)^\s*sleep\s+\S+", body)
                 and any(_shell_status_call(line) for line in body.splitlines())):
-            return True
-    return False
+            # Size only a step that does nothing but wait. Any other command in
+            # the step would be credited as waiting if the whole step were removed.
+            return "pure" if all(_inert_shell_line(line) for line in lines) else "mixed"
+    return None
 
 
-def _is_js_wait(script: str) -> bool:
+_JS_SLEEP = re.compile(r"^\s*await\s+(?:sleep\s*\(|new\s+Promise\([^\n]*setTimeout\s*\()")  # report-defaults: internal
+
+
+def _js_wait(script: str) -> str | None:
+    """Return "pure" or "mixed" for a recognised status wait, otherwise None."""
     if "/*" in script or "${{" in script or "`" in script:
-        return False
+        return None
     loops = re.finditer(
         r"(?ms)^([ \t]*)(?:while|for)\s*\([^\n]*\)\s*\{[ \t]*\n(.*?)^\1\}",
         script,
     )
-    return any(
-        _JS_POLL.search(body)
-        and re.search(r"(?m)^\s*if\s*\([^\n]*(?:status|conclusion|completed)", body)
-        and re.search(r"(?m)^\s*(?:if\b[^\n]*\s+)?(?:break|return)\b", body)
-        and re.search(r"(?m)^\s*await\s+(?:sleep\s*\(|new\s+Promise\([^\n]*setTimeout\s*\()", body)
-        for _, body in (loop.groups() for loop in loops)
-    )
+    for loop in loops:
+        body = loop[2]
+        if (_JS_POLL.search(body)
+                and re.search(r"(?m)^\s*if\s*\([^\n]*(?:status|conclusion|completed)", body)
+                and re.search(r"(?m)^\s*(?:if\b[^\n]*\s+)?(?:break|return)\b", body)
+                and re.search(r"(?m)^\s*await\s+(?:sleep\s*\(|new\s+Promise\([^\n]*setTimeout\s*\()", body)):
+            # Only awaited work takes time in a script. Any awaited call other
+            # than the status read and the sleep is work the wait does not cover.
+            others = [
+                line for line in script.splitlines()
+                if re.search(r"\bawait\b|\.then\s*\(", line)
+                and not (_JS_POLL.match(line) or _JS_SLEEP.match(line))
+            ]
+            return "mixed" if others else "pure"
+    return None
 
 
 def _step_name(step: dict[str, Any]) -> str:
@@ -91,7 +146,7 @@ def _step_name(step: dict[str, Any]) -> str:
     return f"Run {source.strip().splitlines()[0]}" if isinstance(source, str) and source.strip() else ""
 
 
-def _poll_steps(workflow: dict, job: dict) -> Iterable[tuple[str, str]]:
+def _poll_steps(workflow: dict, job: dict) -> Iterable[tuple[str, str, bool]]:
     from workflow_steps import job_walk
 
     defaults = workflow.get("defaults") or {}
@@ -115,14 +170,17 @@ def _poll_steps(workflow: dict, job: dict) -> Iterable[tuple[str, str]]:
         command = step.get("run")
         step_shell = step.get("shell") or shell
         posix = posix_default if step_shell is None else step_shell in ("sh", "bash")
-        if isinstance(command, str) and posix and _is_shell_wait(command):
-            yield name, "shell polling"
+        shape = _shell_wait(command) if isinstance(command, str) and posix else None
+        if shape:
+            yield name, "shell polling", shape == "pure"
         action = step.get("uses")
         args = step.get("with") or {}
         script = args.get("script") if isinstance(args, dict) else None
-        if (isinstance(action, str) and action.startswith("actions/github-script@")
-                and isinstance(script, str) and _is_js_wait(script)):
-            yield name, "github-script polling"
+        shape = _js_wait(script) if (
+            isinstance(action, str) and action.startswith("actions/github-script@")
+            and isinstance(script, str)) else None
+        if shape:
+            yield name, "github-script polling", shape == "pure"
 
 
 def _observations(runs: list, job_name: str, step_name: str, timeout: Any) -> tuple[list, int]:
@@ -181,7 +239,7 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
             candidates = list(_poll_steps(workflow, job))
             if len(candidates) != 1:
                 continue
-            step, method = candidates[0]
+            step, method, waits_only = candidates[0]
             if runs is None:
                 runs = context.jobs.get(path) or []
                 if completed and context.cached_jobs:
@@ -211,7 +269,10 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
             note = ""
             if len(samples) >= MIN_MEASURED_RUNS:
                 reason = "the completed-run population was unavailable"
-            if len(samples) >= MIN_MEASURED_RUNS and completed:
+            if len(samples) >= MIN_MEASURED_RUNS and not waits_only:
+                reason = ("the polling step also runs other commands, so the share of "
+                          "its time spent waiting is unmeasured")
+            elif len(samples) >= MIN_MEASURED_RUNS and completed:
                 reason = "the workflow's 30-day run count was unavailable"
                 if volume:
                     modeled = round(sum(minutes for _, minutes in samples) / len(completed) * volume, 1)

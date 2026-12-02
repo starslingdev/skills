@@ -27,6 +27,9 @@ runs. Extrapolate over the sampled completed workflow runs. Jobs without cached
 timings and unsuccessful jobs contribute no credited reduction. The model assumes the same follow-up work runs once after
 an event, with no new runner job. The saving stays below measured completed-job
 compute. Failed, cancelled and timed-out jobs contribute no modeled saving.
+Only a polling step that does nothing but wait is sized. A step that also runs
+other commands, before, after or inside the loop, keeps its finding with the
+runner-minute saving unsized.
 
 **Fix recipe (safest first)**:
 
@@ -35,7 +38,10 @@ compute. Failed, cancelled and timed-out jobs contribute no modeled saving.
 2. Start the same follow-up work from a trusted `workflow_run` or `check_run`
    completion. Pin it to the intended repository, workflow, event and head SHA.
    Keep the same verification, failure semantics, and trust boundary. Avoid
-   adding a second runner job or changing which commit can merge.
+   adding a second runner job or changing which commit can merge. A run started
+   by `workflow_run` or `check_run` reports its checks on the default branch, not
+   on the pull request head. If the waiting job is a required check, have the
+   handoff report a commit status for the same head SHA before removing it.
 3. If an event handoff is impractical, skip launching the waiting job unless
    follow-up work is needed. Stop waiting at a failed or cancelled upstream run
    rather than riding the timeout. If a poll is unavoidable, use the smallest

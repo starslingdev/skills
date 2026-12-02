@@ -146,3 +146,19 @@ def test_a_timeout_does_not_contribute_saving(tmp_path, monkeypatch):
     assert findings[0]["runner_min_saving"] == 44
     assert "1 sampled job timed out" in report
     assert "12 sampled completed workflow runs" in report
+
+
+_MIXED_SHELL = _POLL.replace("          done\n", "          done\n          ./publish.sh\n")
+_MIXED_LOOP = _POLL.replace("            sleep 15\n", "            ./build.sh\n            sleep 15\n")
+_MIXED_JS = _JS + "            await exec.exec('./publish.sh');\n"
+
+
+@pytest.mark.parametrize("source", [_MIXED_SHELL, _MIXED_LOOP, _MIXED_JS])
+def test_a_polling_step_that_also_does_other_work_is_not_sized(tmp_path, monkeypatch, source):
+    # The step's whole duration is not the wait when it also runs other
+    # commands, so removing the step would overstate the saving.
+    findings, report = _replay(tmp_path, monkeypatch, source)
+    assert len(findings) == 1
+    assert findings[0]["runner_min_saving"] is None
+    assert "also runs other commands" in findings[0]["runner_min_unsized_reason"]
+    assert "runner-min/month saved" not in report
