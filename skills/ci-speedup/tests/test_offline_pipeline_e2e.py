@@ -2326,39 +2326,81 @@ jobs:
     assert verified.returncode == 0, verified.stdout + verified.stderr
 
 
-def _start_delay_runs(selector_needs_detect):
+def _replay_jobs(spans, graph, pole="unit"):
+    """Three identical runs of `spans` ({node: [(start, end), ...]}), each matrix leg
+    named `node (i)`, replayed through `_pole_start_delay`."""
     def at(seconds):
         return f"2026-11-01T00:{seconds // 60:02d}:{seconds % 60:02d}Z"
 
-    def job(name, start, end, job_id):
-        return {"id": job_id, "name": name, "conclusion": "success",
-                "started_at": at(start), "completed_at": at(end), "steps": []}
+    def run():
+        rows, job_id = [], 0
+        for node, legs in spans.items():
+            for leg, (start, end) in enumerate(legs, 1):
+                job_id += 1
+                name = node if len(legs) == 1 else f"{node} ({leg})"
+                rows.append({"id": job_id, "name": name, "conclusion": "success",
+                             "started_at": at(start), "completed_at": at(end), "steps": []})
+        return rows
 
-    selector = (120, 170) if selector_needs_detect else (0, 170)
-    runs = [[job("detect", 0, 120, 1), job("build", 120, 180, 2),
-             job("select", *selector, 3), job("unit", 182, 300, 4)] for _ in range(3)]
-    graph = {"detect": {"needs": []}, "build": {"needs": ["detect"]},
-             "select": {"needs": ["detect"] if selector_needs_detect else []},
+    delay = cr._pole_start_delay(pole, [run() for _ in range(3)], graph, {}, None)
+    assert delay, "the fixture must yield a start delay"
+    return delay
+
+
+def _opt13_ceiling(delay, node, seconds):
+    pole = {"workflow_file": "ci.yml", "start_delay": delay}
+    finding = {"id": "f1", "pattern": "OPT13", "workflow_file": "ci.yml",
+               "affected_jobs": [node], "opt13_wall_clock_ceiling_s": seconds}
+    cr._stamp_predecessor_levers([pole], [finding], {"ci.yml": {"jobs": {}}})
+    stage = next(stage for stage in delay["predecessors"] if stage["node"] == node)
+    assert "replay" not in delay, "the replay model must not reach findings.json"
+    return [lever["ceiling_s"] for lever in stage.get("levers", [])]
+
+
+_SHARED = {"detect": {"needs": []}, "independent": {"needs": []},
+           "build": {"needs": ["detect"]}, "select": {"needs": ["detect"]},
+           "unit": {"needs": ["build", "select"]}}
+
+
+@pytest.mark.parametrize("select_needs, expected", [
+    # select also needs detect: it moves with detect, so the full 100s reaches the pole.
+    (["detect"], [100]),
+    # #542 review example: select also waits on `independent` (done at 115s), so it can
+    # start no earlier than 115s and the pole gains only 15s.
+    (["detect", "independent"], [15]),
+])
+def test_upstream_ceiling_replays_the_runs_job_graph(select_needs, expected):
+    graph = {**_SHARED, "select": {"needs": select_needs}}
+    delay = _replay_jobs({"detect": [(0, 120)], "independent": [(0, 115)],
+                          "build": [(120, 180)], "select": [(120, 170)],
+                          "unit": [(182, 300)]}, graph)
+    assert _opt13_ceiling(delay, "detect", 100) == expected
+
+
+def test_upstream_ceiling_on_a_diamond_moves_both_branches():
+    graph = {"detect": {"needs": []}, "a": {"needs": ["detect"]},
+             "b": {"needs": ["detect"]}, "unit": {"needs": ["a", "b"]}}
+    delay = _replay_jobs({"detect": [(0, 120)], "a": [(120, 180)], "b": [(120, 150)],
+                          "unit": [(181, 240)]}, graph)
+    assert _opt13_ceiling(delay, "detect", 100) == [100]
+
+
+def test_upstream_ceiling_on_a_matrix_stops_at_the_competing_prerequisite():
+    # Shortening every `build` leg by 50s moves its slowest leg from 180s to 130s, but
+    # the independent `select` still finishes at 150s: the pole gains 30s, not 50s.
+    graph = {"build": {"needs": [], "matrix": True}, "select": {"needs": []},
              "unit": {"needs": ["build", "select"]}}
-    return runs, graph
+    delay = _replay_jobs({"build": [(0, 180), (0, 170), (0, 160)], "select": [(0, 150)],
+                          "unit": [(181, 240)]}, graph)
+    assert _opt13_ceiling(delay, "build", 50) == [30]
 
 
-@pytest.mark.parametrize("selector_needs_detect, detect_margin", [(True, None), (False, 10)])
-def test_start_delay_margin_ignores_a_competitor_that_shares_the_shortened_job(
-        selector_needs_detect, detect_margin):
-    # #542 review: shortening `detect` moves every job that needs it, so a selector that
-    # also needs `detect` does not cap the gain. An independent selector still does.
-    runs, graph = _start_delay_runs(selector_needs_detect)
-    delay = cr._pole_start_delay("unit", runs, graph, {}, None)
-    margins = {stage["node"]: stage["median_path_margin_s"] for stage in delay["predecessors"]}
-    assert margins == {"detect": detect_margin, "build": 10}
-
-
-def test_opt21_edge_ceiling_uses_the_released_jobs_margin():
-    # Removing `detect` -> `build` moves `build`, not `detect`'s other dependents: the
-    # ceiling is bounded by the margin `build` holds over the shared selector.
-    runs, graph = _start_delay_runs(True)
-    delay = cr._pole_start_delay("unit", runs, graph, {}, None)
+def test_opt21_edge_ceiling_replays_the_dropped_edge():
+    # Dropping `detect` -> `build` starts build at 0s, but select (which still needs
+    # detect) ends at 170s, so the pole gains 10s of the chain's 120s.
+    delay = _replay_jobs({"detect": [(0, 120)], "independent": [(0, 115)],
+                          "build": [(120, 180)], "select": [(120, 170)],
+                          "unit": [(182, 300)]}, _SHARED)
     pole = {"workflow_file": "ci.yml", "start_delay": delay}
     finding = {"id": "f1", "pattern": "OPT21", "workflow_file": "ci.yml",
                "affected_jobs": ["build"],

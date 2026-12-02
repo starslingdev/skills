@@ -22845,19 +22845,132 @@ class _PredecessorStage:
     duration_s: float
     margin_s: float
     wait_s: float
-    # The other prerequisites at this join: (graph node, completed_at).
-    rivals: tuple[tuple[str, Any], ...] = ()
-    end: Any = None
+
+
+@dataclass(frozen=True)
+class _ReplayRun:
+    """One sampled run's job graph, enough to replay it with a job made shorter.
+
+    `legs` holds every ancestor of the pole as (wait after its last `needs:` finished,
+    duration) per recorded job (matrix legs included). Times are seconds from the run's
+    first job start, so a root job's wait is its observed start offset."""
+    needs: dict[str, tuple[str, ...]]
+    legs: dict[str, tuple[tuple[float, float], ...]]
+    pole: str
+    pole_wait: float
+    checkouts: dict[str, float]
 
 
 @dataclass(frozen=True)
 class _StartDelayObservation:
     offset_s: float
     stages: list[_PredecessorStage]
+    replay: _ReplayRun | None = None
 
     @property
     def path(self) -> tuple[str, ...]:
         return tuple(stage.node for stage in self.stages)
+
+
+def _replay_pole_start(run: _ReplayRun, shorten: dict[str, float] | None = None,
+                       drop_edge: tuple[str, str] | None = None) -> float:
+    """Forward replay (#542): each job starts its observed wait after the last of its
+    `needs:` finishes and keeps its observed duration; a shortened job's legs run
+    `shorten[node]` seconds less (never below zero)."""
+    shorten = shorten or {}
+    finish: dict[str, float] = {}
+
+    def release(node: str) -> float:
+        return max((end(parent) for parent in run.needs[node]
+                    if (parent, node) != drop_edge), default=0.0)
+
+    def end(node: str) -> float:
+        if node not in finish:
+            start = release(node)
+            cut = shorten.get(node, 0.0)
+            finish[node] = max(start + wait + max(dur - cut, 0.0)
+                               for wait, dur in run.legs[node])
+        return finish[node]
+
+    return release(run.pole) + run.pole_wait
+
+
+def _replay_gain(runs: list[_ReplayRun | None], *,
+                 shorten: dict[str, float] | list[dict[str, float]] | None = None,
+                 drop_edge: tuple[str, str] | None = None) -> float | None:
+    """Median seconds the pole would start earlier across the sampled runs, or None
+    when any run's graph or timestamps were incomplete (never guessed). `shorten` may
+    be one mapping for every run or one per run."""
+    if not runs or any(run is None for run in runs):
+        return None
+    per_run = shorten if isinstance(shorten, list) else [shorten or {}] * len(runs)
+    gains = []
+    for run, cut in zip(runs, per_run):
+        if cut is None:
+            return None
+        gain = _replay_pole_start(run) - _replay_pole_start(run, cut, drop_edge)
+        if cut:
+            gain = min(gain, max(cut.values()))
+        gains.append(max(gain, 0.0))
+    return round(statistics.median(gains), 1)
+
+
+def _replay_run(target_node: str, target: dict[str, Any], origin: Any,
+                by_node: dict[str, list[dict[str, Any]]],
+                graph: dict[str, dict[str, Any]]) -> _ReplayRun | None:
+    """The pole's ancestor graph for one run, or None when any ancestor is missing,
+    unsuccessful, untimed, reusable or started before its `needs:` finished."""
+    needs: dict[str, tuple[str, ...]] = {}
+    pending = list(graph[target_node].get("needs") or [])
+    while pending:
+        node = pending.pop()
+        if node in needs:
+            continue
+        if node not in graph or graph[node].get("reusable"):
+            return None
+        needs[node] = tuple(graph[node].get("needs") or [])
+        pending += needs[node]
+    times: dict[str, list[tuple[Any, Any]]] = {}
+    for node in needs:
+        rows = by_node.get(node) or []
+        if not rows:
+            return None
+        spans = []
+        for job in rows:
+            begin = _parse_dt(job.get("started_at"))
+            end = _parse_dt(job.get("completed_at"))
+            if job.get("conclusion") != "success" or begin is None or end is None \
+                    or not origin <= begin <= end:
+                return None
+            spans.append((begin, end))
+        times[node] = spans
+
+    def released(parents: tuple[str, ...]) -> Any:
+        return max((end for parent in parents for _, end in times[parent]), default=origin)
+
+    legs = {}
+    for node, spans in times.items():
+        ready = released(needs[node])
+        if any(begin < ready for begin, _ in spans):
+            return None
+        legs[node] = tuple(((begin - ready).total_seconds(), (end - begin).total_seconds())
+                           for begin, end in spans)
+    started = _parse_dt(target.get("started_at"))
+    ready = released(tuple(graph[target_node].get("needs") or []))
+    if started is None or started < ready:
+        return None
+    checkouts = {}
+    for node in needs:
+        if len(by_node[node]) == 1:
+            row = by_node[node][0]
+            name = str(row.get("name") or node)
+            steps = _step_timeline(row, name, legs[node][0][1])["steps"]
+            found = [step["dur_s"] for step in steps if _re.fullmatch(
+                r"Run actions/checkout@v[0-9]+(?:\.[0-9]+)*", step["name"])]
+            if len(found) == 1:
+                checkouts[node] = float(found[0])
+    needs[target_node] = tuple(graph[target_node].get("needs") or [])
+    return _ReplayRun(needs, legs, target_node, (started - ready).total_seconds(), checkouts)
 
 
 def _pole_start_delay(
@@ -22867,31 +22980,12 @@ def _pole_start_delay(
     workflow: dict[str, Any],
     proved_heads: set[str] | frozenset[str] | None,
 ) -> dict[str, Any] | None:
-    """Follow the last measured completion at each join, within the same run."""
+    """Follow the last measured completion at each join, within the same run.
+
+    The result carries a private `replay` list (one `_ReplayRun` per sampled run on the
+    reported path) that `_stamp_predecessor_levers` consumes and removes."""
     if not any(node.get("needs") for node in graph.values()):
         return None
-
-    ancestors: dict[str, set[str]] = {}
-
-    def _ancestors(key: str) -> set[str]:
-        # Transitive `needs:` of a node, so a rival that waits on the shortened job is
-        # known to move with it. The seen-set bounds a malformed (cyclic) graph.
-        if key not in ancestors:
-            ancestors[key] = set()
-            for parent in graph.get(key, {}).get("needs") or []:
-                ancestors[key] |= {parent, *_ancestors(parent)}
-        return ancestors[key]
-
-    def _path_margin(row: "_StartDelayObservation", index: int) -> float:
-        # Making stage `index` finish earlier moves every job that waits on it. A join
-        # caps the gain only through rivals that do not wait on it; none means no cap.
-        moved = row.stages[index].node
-        caps = [(stage.end - end).total_seconds()
-                for stage in row.stages[:index + 1]
-                for rival, end in stage.rivals
-                if rival != moved and moved not in _ancestors(rival)]
-        return min(caps, default=math.inf)
-
     observations: list[_StartDelayObservation] = []
     possible = 0
     for jobs in runs:
@@ -22924,6 +23018,7 @@ def _pole_start_delay(
                      if any(job is target for job in rows)), None)
         if node is None or graph[node].get("reusable") or not graph[node].get("needs"):
             continue
+        target_node = node
         starts = [_parse_dt(job.get("started_at")) for job in jobs
                   if job.get("conclusion") != "skipped"]
         if any(value is None for value in starts):
@@ -22959,16 +23054,15 @@ def _pole_start_delay(
                 if margin == 0:
                     break  # simultaneous completions cannot identify one last releaser
                 stages.append(_PredecessorStage(
-                    parent, job, (end - begin).total_seconds(), margin, stage_wait,
-                    tuple((row[1], row[0]) for row in candidates[1:]
-                          if row[1] != parent), end))
+                    parent, job, (end - begin).total_seconds(), margin, stage_wait))
                 node, cursor = parent, begin
                 pending = graph[node].get("needs")
                 continue
             break
         if not pending and stages:
             observations.append(_StartDelayObservation(
-                (started - origin).total_seconds(), stages))
+                (started - origin).total_seconds(), stages,
+                _replay_run(target_node, target, origin, by_node, graph)))
     if not observations:
         return None
     path, count = Counter(row.path for row in observations).most_common(1)[0]
@@ -22997,9 +23091,6 @@ def _pole_start_delay(
                 row.stages[index].duration_s for row in same_path), 1),
             "median_wait_after_s": round(statistics.median(
                 row.stages[index].wait_s for row in same_path), 1),
-            # None: no rival that ignores this job caps how far it can move the pole.
-            "median_path_margin_s": _finite_round(statistics.median(
-                _path_margin(row, index) for row in same_path)),
             "median_checkout_s": (round(statistics.median(checkout_times), 1)
                                   if len(checkout_times) == count else None),
             "timeline": _step_timeline(stage.job, name, stage.duration_s),
@@ -23011,18 +23102,28 @@ def _pole_start_delay(
         "sample_count": count,
         "candidate_count": possible,
         "predecessors": predecessors,
+        "replay": [row.replay for row in same_path],
     }
 
 
-def _finite_round(value: float) -> float | None:
-    return round(value, 1) if math.isfinite(value) else None
+def _drop_start_delay_replays(*pole_lists: list[dict[str, Any]]) -> None:
+    """The replay model is collection-time state; it never reaches findings.json."""
+    for poles in pole_lists:
+        for pole in poles or []:
+            delay = pole.get("start_delay") if isinstance(pole, dict) else None
+            if isinstance(delay, dict):
+                delay.pop("replay", None)
 
 
 def _stamp_predecessor_levers(
     poles: list[dict[str, Any]], findings: list[dict[str, Any]],
     workflows: dict[str, Any],
 ) -> None:
-    """Attach observed ceilings to pole stages without crediting unmeasured savings."""
+    """Attach replayed ceilings to pole stages without crediting unmeasured savings.
+
+    Each ceiling is the median, over the sampled runs, of how much earlier the pole
+    would start if the job were that much shorter (or the `needs:` edge were gone),
+    replaying the run's own job graph (#542). An incomplete run withholds it."""
     by_workflow: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for finding in findings:
         if finding.get("pattern") in {"OPT13", "OPT21", "OPT28"}:
@@ -23031,45 +23132,48 @@ def _stamp_predecessor_levers(
         delay = pole.get("start_delay")
         if not delay:
             continue
+        replays = delay.pop("replay", None) or []
         workflow = pole.get("workflow_file") or ""
         specs = (workflows.get(workflow) or {}).get("jobs") or {}
         stages = delay["predecessors"]
         for earlier, stage in enumerate(stages):
+            node = stage["node"]
             for finding in by_workflow.get(workflow, []):
                 pattern = finding["pattern"]
                 names = finding.get("affected_jobs") or []
-                matched = stage["node"] in names or stage["job"] in names
-                leverage = None
+                matched = node in names or stage["job"] in names
+                seconds = None
                 if matched and pattern == "OPT28":
-                    spec = specs.get(stage["node"]) or {}
+                    spec = specs.get(node) or {}
                     # A unique YAML checkout and a unique recorded checkout are
                     # needed to attribute the observed duration to this hit.
                     checkouts = [step for step in spec.get("steps") or []
                                  if isinstance(step, dict)
                                  and str(step.get("uses") or "").startswith("actions/checkout@")]
                     if (len(checkouts) == 1 and not checkouts[0].get("name")
-                            and (checkouts[0].get("with") or {}).get("fetch-depth") in (0, "0")):
-                        leverage = stage["median_checkout_s"]
+                            and (checkouts[0].get("with") or {}).get("fetch-depth") in (0, "0")
+                            and all(run is not None for run in replays)):
+                        seconds = _replay_gain(replays, shorten=[
+                            {node: run.checkouts[node]} if node in run.checkouts else None
+                            for run in replays])
                 elif matched and pattern == "OPT13":
-                    leverage = finding.get("opt13_wall_clock_ceiling_s")
-                margin = stage["median_path_margin_s"]
-                if pattern == "OPT21" and earlier + 1 < len(stages):
+                    ceiling = finding.get("opt13_wall_clock_ceiling_s")
+                    if isinstance(ceiling, (int, float)) and ceiling > 0:
+                        seconds = _replay_gain(replays, shorten={node: float(ceiling)})
+                elif pattern == "OPT21" and earlier + 1 < len(stages):
                     edge = finding.get("opt21_edge_sizing") or {}
-                    if (edge.get("dependency") == stage["node"]
-                            and edge.get("dependent") == stages[earlier + 1]["node"]):
-                        leverage = edge["chain_before_s"] - edge["chain_after_s"]
-                        # Dropping the edge moves the dependent, not this job's other
-                        # dependents, so the dependent's margin bounds it.
-                        margin = stages[earlier + 1]["median_path_margin_s"]
-                if isinstance(leverage, (int, float)) and leverage > 0:
-                    seconds = leverage if margin is None else min(leverage, margin)
-                    if seconds > 0:
-                        lever = {"finding_id": finding["id"], "pattern": pattern,
-                                 "ceiling_s": round(seconds, 1)}
-                        if pattern == "OPT21":
-                            # The lever is the edge, not the job it leaves.
-                            lever["edge_to"] = stages[earlier + 1]["job"]
-                        stage.setdefault("levers", []).append(lever)
+                    dependent = stages[earlier + 1]["node"]
+                    if edge.get("dependency") == node and edge.get("dependent") == dependent:
+                        gain = _replay_gain(replays, drop_edge=(node, dependent))
+                        bound = edge["chain_before_s"] - edge["chain_after_s"]
+                        seconds = None if gain is None else min(gain, bound)
+                if isinstance(seconds, (int, float)) and seconds > 0:
+                    lever = {"finding_id": finding["id"], "pattern": pattern,
+                             "ceiling_s": round(seconds, 1)}
+                    if pattern == "OPT21":
+                        # The lever is the edge, not the job it leaves.
+                        lever["edge_to"] = stages[earlier + 1]["job"]
+                    stage.setdefault("levers", []).append(lever)
 
 
 def _pole_mapping(check_name: str, crit_by_wf: dict[str, dict[str, Any]],
@@ -40022,6 +40126,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # above so the report can show "N runs in 30d · most recent YYYY-MM-DD"
     # per finding-group.
     _stamp_predecessor_levers(drill_poles, findings, _wf_docs)
+    _drop_start_delay_replays(drill_poles, poles, candidates)
     for f in findings:
         wf_path = f.get("workflow_file", "")
         crit = crit_by_wf.get(wf_path, {})
