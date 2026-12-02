@@ -1843,6 +1843,9 @@ class GhClient:
         except (OSError, subprocess.TimeoutExpired) as e:
             self.probe_failure = f"`gh auth status` could not run: {e}"
             return False
+        # `gh auth status` verifies the token with one live API request.
+        with self._lock:
+            self._rest_core_attempts += 1
         if r.returncode == 0:
             return True
         # Keep the probe's own words: a sandboxed / offline shell and a logged-out gh
@@ -40640,6 +40643,15 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # a `data_sources` key that a later line re-stamps has this failure mode; keep
     # the derivation in ONE helper so the two writes cannot drift.
     findings_doc["data_sources"].update(usage_fields())
+    if rest_request_budget is not None:
+        # The disclosure facts for a budgeted sample. run.py adds its estimate.
+        findings_doc["data_sources"]["request_budget"] = {
+            "rest_request_budget": rest_request_budget,
+            "max_runs": max_runs,
+            "pr_job_list_read_cap": pr_job_list_read_cap,
+            # A fitted plan always lowers the PR read cap with the run sample.
+            "reduced": pr_job_list_read_cap < _PR_SAMPLE_JOB_LIST_READ_CAP,
+        }
     findings_doc["data_sources"]["gh_query_count"] = client.queries
     findings_doc["data_sources"]["gh_error_count"] = client.errors
     findings_doc["data_sources"]["run_list_fetch_failures"] = run_list_fetch_failures
@@ -40767,6 +40779,9 @@ def main(argv: list[str] | None = None) -> int:
         p.error("--rest-request-budget must be positive")
     if not 1 <= args.pr_job_list_read_cap <= _PR_SAMPLE_JOB_LIST_READ_CAP:
         p.error("--pr-job-list-read-cap must be between one and the normal sample cap")
+    if (args.pr_job_list_read_cap < _PR_SAMPLE_JOB_LIST_READ_CAP
+            and args.rest_request_budget is None):
+        p.error("--pr-job-list-read-cap below the normal cap needs --rest-request-budget")
 
     try:
         findings_doc = json.loads(args.input_path.read_text(encoding="utf-8"))

@@ -540,3 +540,71 @@ def test_recorded_corpus_rest_calls_per_sampled_commit_stay_bounded(tmp_path, mo
     assert len(commits) >= 30, len(commits)
     assert rest_calls / len(commits) <= _REST_CALLS_PER_SAMPLED_COMMIT_MAX, (
         f"{rest_calls} REST calls for {len(commits)} sampled commits")
+
+
+def test_a_metadata_probe_failure_keeps_the_known_quota_allowance(
+        monkeypatch, tmp_path, capsys):
+    """rate_limit answered, then a metadata probe failed: the allowance read
+    from the quota still caps the collection instead of disappearing."""
+    calls = []
+
+    def gh(endpoint):
+        calls.append(endpoint)
+        if endpoint == "rate_limit":
+            return {"resources": {"core": {"remaining": 950, "reset": 2_000_000_000}}}
+        raise RuntimeError("HTTP 502: Bad Gateway")
+
+    monkeypatch.setattr(run_mod, "_gh_json", gh)
+    seen = {}
+
+    def fake_step(cmd, *, capture_stdout):
+        if any(str(part).endswith("scan.py") for part in cmd):
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"findings": []}')
+        seen["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 0, stdout="")
+
+    monkeypatch.setattr(run_mod, "_step", fake_step)
+    assert run_mod.main([
+        "--root", str(tmp_path), "--out", str(tmp_path / "findings.json"),
+        "--repo", "o/r", "--skill-commit-sha", "deadbee", "--commit-sha", "cafef00",
+    ]) == 0
+    cmd = seen["cmd"]
+    # Half of 950, less the one failed metadata probe (rate_limit is free).
+    assert cmd[cmd.index("--rest-request-budget") + 1] == "474"
+    assert "--pr-job-list-read-cap" not in cmd
+    assert "REST quota unknown" not in capsys.readouterr().err
+
+
+def test_the_live_auth_probe_counts_as_a_rest_request(monkeypatch):
+    import collect_runs as cr
+
+    monkeypatch.delenv("CI_SPEEDUP_GH_FIXTURES", raising=False)
+    monkeypatch.setattr(cr.subprocess, "run",
+                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
+    client = cr.GhClient()
+    assert client.available() is True
+    assert client.api_usage()["rest_core_requests"] == 1
+
+
+def test_a_standalone_reduced_cap_collection_stamps_its_own_disclosure(
+        tmp_path, monkeypatch):
+    import pytest
+
+    import collect_runs as cr
+
+    with pytest.raises(SystemExit):
+        cr.main(["--in", str(tmp_path / "x.json"), "--out", str(tmp_path / "y.json"),
+                 "--repo", "o/r", "--pr-job-list-read-cap", "5"])
+    e2e = pytest.importorskip("test_offline_pipeline_e2e")
+    monkeypatch.setattr(e2e.cr, "collect", functools_partial(
+        e2e.cr.collect, rest_request_budget=900, pr_job_list_read_cap=5))
+    _, doc = _replay_collect(tmp_path, monkeypatch)
+    budget = doc["data_sources"].get("request_budget")
+    assert budget == {"rest_request_budget": 900, "max_runs": 20,
+                      "pr_job_list_read_cap": 5, "reduced": True}, budget
+
+
+def functools_partial(fn, **fixed):
+    def call(*args, **kwargs):
+        return fn(*args, **{**fixed, **kwargs})
+    return call

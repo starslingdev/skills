@@ -1,2 +1,3 @@
 - **2026-12-02** — The data pass fits its sample to the available REST budget, caps concurrent requests, and reports REST requests and GraphQL points separately (#545).
 - **2026-12-02** — A collection stopped by the REST request budget names the budget as its cause in the coverage disclosure, a run whose quota cannot be read still reports the requests it made, and the half-quota default and acceptance reserve are documented report defaults (#545).
+- **2026-12-02** — A metadata probe that fails after the quota was read keeps the quota's request cap, the `gh auth status` token check counts as a REST request, and `collect_runs.py` run alone records the disclosure facts for a reduced PR job-list cap (and refuses that cap without a request budget) (#545).

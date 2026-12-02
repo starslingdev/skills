@@ -5023,3 +5023,34 @@ def test_all_short_unscoped_sample_keeps_its_most_frequent_last_finisher(
     assert "`gate`" in report
     failures = [check for check in checks if not check.skipped and not check.ok]
     assert failures == [], [(check.name, check.detail) for check in failures]
+
+
+def test_a_budget_reduced_job_read_cap_verifies_without_a_run_py_estimate(
+        monkeypatch, tmp_path):
+    """collect_runs.py alone stamps the reduced cap's disclosure facts (no
+    run.py estimate). The verifier accepts them when the report discloses the
+    reduction, and still rejects the same facts without the disclosure."""
+    fixture = _busy_pr_sample_fixture(tmp_path)
+    run_root = tmp_path / "run-budget-reduced-cap"
+    run_root.mkdir()
+    _, report, _ = run_fixture(fixture, monkeypatch, run_root)
+    findings_path = run_root / fixture.name / "findings.json"
+    doc = json.loads(findings_path.read_text(encoding="utf-8"))
+    cp = doc["pr_critical_path"]
+    reduced_cap = cp["sample_job_list_reads"] + 1
+    assert reduced_cap < cr._PR_SAMPLE_JOB_LIST_READ_CAP
+    cp["sample_job_list_read_cap"] = reduced_cap
+    doc["data_sources"]["request_budget"] = {
+        "rest_request_budget": 900, "max_runs": 20,
+        "pr_job_list_read_cap": reduced_cap, "reduced": True}
+    findings_path.write_text(json.dumps(doc), encoding="utf-8")
+    reads = cp["sample_job_list_reads"]
+    old_cap = f"{reads} of at most {cr._PR_SAMPLE_JOB_LIST_READ_CAP}"
+    assert old_cap in report
+    report = report.replace(old_cap, f"{reads} of at most {reduced_cap}")
+    disclosed = report + "\n> - **REST quota reduced the sample:** disclosed.\n"
+    accepted = vr.check_pr_sample_stop_reason(disclosed, findings_path)
+    assert accepted.ok, accepted.detail
+    rejected = vr.check_pr_sample_stop_reason(report, findings_path)
+    assert not rejected.ok
+    assert "reduced sample lacks a valid, disclosed REST budget" in rejected.detail

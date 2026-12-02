@@ -193,6 +193,8 @@ class _RequestProbe:
 
     def __init__(self) -> None:
         self.requests = 0
+        # Core requests the pass may spend, once rate_limit has been read.
+        self.allocation: int | None = None
 
     def json(self, endpoint: str) -> dict:
         self.requests += 1
@@ -233,6 +235,7 @@ def _estimate_data_pass(
     allocation = (request_estimate.rest_allocation(remaining, accepted=accept_estimate)
                   if isinstance(known_remaining, int) else None)
     # The three metadata probes below are paid out of the allocation.
+    probe.allocation = allocation
     if allocation is not None and allocation < 3:
         return _RequestEstimate(
             0, 0, 0, 0, remaining, int(core.get("reset") or 0), probe.requests,
@@ -460,6 +463,7 @@ def main(argv: list[str] | None = None) -> int:
     # Price the bulk data pass only after every local input is valid, so a
     # malformed account export never costs the user preflight API reads.
     request_estimate: _RequestEstimate | None = None
+    fallback_budget: int | None = None
     request_probe = _RequestProbe()
     offline_replay = bool(os.environ.get("CI_SPEEDUP_GH_FIXTURES"))
     if args.repo and not args.verify_branch and not offline_replay:
@@ -471,8 +475,22 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
             # A failed cheap probe must not turn an otherwise usable collector into a
             # static-only run. Collection keeps its existing loud partial-state path.
-            print(f"Data-pass request estimate unavailable ({e}). REST quota unknown: "
-                  "collecting the normal sample without a request budget.", file=sys.stderr)
+            if request_probe.allocation is None:
+                print(f"Data-pass request estimate unavailable ({e}). REST quota unknown: "
+                      "collecting the normal sample without a request budget.",
+                      file=sys.stderr)
+            else:
+                # The quota was read before a metadata probe failed: keep its cap.
+                # /rate_limit itself does not spend the core quota.
+                fallback_budget = request_probe.allocation - (request_probe.requests - 1)
+                if fallback_budget < 1:
+                    print(f"Data-pass request estimate unavailable ({e}), and the "
+                          "remaining REST budget is spent. Wait for the quota reset "
+                          "before collecting.", file=sys.stderr)
+                    return 1
+                print(f"Data-pass request estimate unavailable ({e}). Collecting the "
+                      f"normal sample within {fallback_budget} reserved REST requests.",
+                      file=sys.stderr)
         else:
             print(_estimate_line(request_estimate), flush=True)
             if request_estimate.budget_unavailable:
@@ -614,6 +632,8 @@ def main(argv: list[str] | None = None) -> int:
                 "--pr-job-list-read-cap", str(plan.pr_job_list_read_cap),
                 "--rest-request-budget", str(plan.request_budget),
             ]
+        elif fallback_budget is not None:
+            collect_cmd += ["--rest-request-budget", str(fallback_budget)]
         if args.with_logs:
             collect_cmd.append("--with-logs")
             # Save the long-pole job logs alongside the FINAL findings JSON (not the
@@ -658,6 +678,8 @@ def main(argv: list[str] | None = None) -> int:
             }
         if plan is not None and isinstance(ds, dict):
             ds["request_budget"] = {
+                **(ds.get("request_budget") if isinstance(ds.get("request_budget"), dict)
+                   else {}),
                 "rest_request_budget": plan.request_budget,
                 "estimated_rest_requests": plan.expected_requests,
                 "max_runs": plan.max_runs,

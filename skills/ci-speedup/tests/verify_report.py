@@ -2344,8 +2344,10 @@ def check_pr_sample_stop_reason(report: str, findings_path: Path | None = None) 
         rest_budget = budget.get("rest_request_budget")
         expected_requests = budget.get("estimated_rest_requests")
         if (type(reduced_cap) is not int or not 1 <= reduced_cap <= expected_job_cap
-                or type(rest_budget) is not int or type(expected_requests) is not int
-                or not 0 < expected_requests <= rest_budget
+                or type(rest_budget) is not int or rest_budget < 1
+                or (expected_requests is not None
+                    and (type(expected_requests) is not int
+                         or not 0 < expected_requests <= rest_budget))
                 or "**REST quota reduced the sample:**" not in report):
             return Check(name, False, "reduced sample lacks a valid, disclosed REST budget")
         expected_job_cap = reduced_cap
