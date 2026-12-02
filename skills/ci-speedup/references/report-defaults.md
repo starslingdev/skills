@@ -632,7 +632,12 @@ install row (npm, pnpm or Yarn install to `bun install`); OPT106: OPT83's
 30 seconds and 20% of the job wall for a profiled loader; OPT108: a successful
 comment-triggered run under 30 seconds counts as a rejected comment (the drill's
 self-skip floor, `_NOOP_FLOOR_S`), and at least 3 such runs must be priced
-before its runner-minute saving is credited.
+before its runner-minute saving is credited; OPT117: the polling step must
+exceed 50% of the job (`DOMINANT_WAIT_SHARE`) in a majority of matching timed
+occurrences, at least 3 paired job and step timings (`MIN_MEASURED_RUNS`) are
+needed before its runner-minute saving is modeled, and at most 4 uncached failed
+attempts per workflow (`MAX_FAILURE_JOB_PROBES`) are fetched for timeout
+evidence.
 
 **Report statements:** whether each named pattern is promoted, withheld, or
 uncredited, plus its evidence and saving.
