@@ -23746,6 +23746,7 @@ _OPT84_HELD_BACK_GATES = frozenset({
     "eslint_config_unreadable",
     "typescript_version_unreadable",
     "typescript_project_unreadable",
+    "python_config_unreadable",
     "working_directory_unknown",
     # Pole-level, decided before any candidate work (as OPT82 does): the
     # findings doc has no `type_aware_lint` block, or the scan's reader crashed
@@ -23767,7 +23768,7 @@ _OPT84_STEP_GATES = frozenset({
     "delegated_script_unresolved", "package_json_unreadable",
     "candidate_is_an_action", "eslint_config_unreadable",
     "typescript_version_unreadable", "typescript_project_unreadable",
-    "working_directory_unknown",
+    "python_config_unreadable", "working_directory_unknown",
     "install_layout_unreadable",
 })
 
@@ -24417,6 +24418,10 @@ def _opt84_runs_only_non_js(cmd: str) -> bool:
             toks = toks[1:]
         if not toks or "@" in toks[0]:
             return False
+        from python_tool_swap import classify as classify_python
+
+        if classify_python(toks)[0] is not None:
+            return False
         for _ in range(_OPT84_MAX_UNWRAP):
             w = _opt84_wrapped(toks)
             if w is None:
@@ -24490,6 +24495,11 @@ def _opt84_classify(tokens: list[str]) -> "tuple[str | None, str | None]":
     """(row, kind) for one leaf: kind "row" (a table tool this row swaps),
     "target" (the row's target already runs), "project" (needs a tsconfig
     read), "emits" (outside the type-check-only forms), or (None, None)."""
+    from python_tool_swap import classify as classify_python
+
+    python = classify_python(tokens)
+    if python[0] is not None:
+        return python
     if _opt84_binary(tokens) == "bun" and tokens[1:2] == ["test"]:
         return "test", "target"
     k = _opt84_install_kind(tokens)
@@ -25091,6 +25101,8 @@ def _detect_opt84_tool_swap(
         logger.debug("OPT84 %s %s %s: withheld by %s%s", wf, job, step or "", gate,
                      (" " + " ".join(f"{k}={v!r}" for k, v in ctx.items())) if ctx else "")
 
+    from python_tool_swap import NO_PUBLISHED_RANGE, PYTHON_INSTALL_ROWS, PYTHON_ROWS, fit_for
+
     import shlex
 
     # The step being read: whether it is an `install` step, and whether its own
@@ -25287,6 +25299,9 @@ def _detect_opt84_tool_swap(
                     else "tool_not_in_table", wf, job, name)
                 continue
             run = str(st["run"])
+            if _opt82_tokens(run) == ["pre-commit", "run"]:
+                _no("tool_not_in_table", wf, job, name)
+                continue
             step_ctx["hint"] = bool(_OPT84_INSTALL_HINT_RE.search(run))
             raw_wd = st.get("working-directory",
                             _defaults_wd(spec) if _defaults_wd(spec) is not None
@@ -25374,6 +25389,8 @@ def _detect_opt84_tool_swap(
                                  for g in grp["group"]):
                         grp["group"].append(lf)
             silenced = [r for r, _lf in found if r in targets]
+            if not found:
+                silenced.extend(sorted(targets & PYTHON_ROWS.keys()))
             if ("install" in targets and p50 >= _OPT84_INSTALL_MIN_SHARE * job_p50
                     and not any(r == "install" for r, _lf in found)):
                 silenced.append("install")      # a heavy `bun install` already
@@ -25387,6 +25404,32 @@ def _detect_opt84_tool_swap(
                 held = "delegated_script_unresolved"
             install_held = False
             for row, lf in found:
+                if row in PYTHON_ROWS:
+                    if category == _OPT84_TEST_CATEGORY or (
+                            category == _OPT84_INSTALL_CATEGORY and row not in PYTHON_INSTALL_ROWS):
+                        continue
+                    if row in PYTHON_INSTALL_ROWS and p50 < _OPT84_INSTALL_MIN_SHARE * job_p50:
+                        continue
+                    group = lf.get("group") or [lf]
+                    fits = [fit_for(row, leaf["tokens"], root, str(leaf["wd"] or ""))
+                            for leaf in group]
+                    if any(fit == "held" for fit, _, _ in fits):
+                        held = held or "python_config_unreadable"
+                        continue
+                    fit = ("dual-run" if any(fit == "dual-run" for fit, _, _ in fits)
+                           else fits[0][0])
+                    notes = list(dict.fromkeys(note for _, reasons, _ in fits for note in reasons))
+                    source, target, docs = PYTHON_ROWS[row]
+                    tools.append({
+                        "row": row, "leaf_command": lf["command"], "source_tool": source,
+                        "target": target, "fit": fit, "source_version": None,
+                        "fit_reasons": notes if fit == "dual-run" else [],
+                        "python_notes": notes if fit != "dual-run" else [],
+                        "python_facts": [facts for _, _, facts in fits],
+                        "benchmark_commands": [], "published_range": NO_PUBLISHED_RANGE,
+                        "docs_url": docs, "migration_docs_url": None,
+                    })
+                    continue
                 spec_row = _OPT84_TABLE[row]
                 if category in (_OPT84_INSTALL_CATEGORY, _OPT84_TEST_CATEGORY) and row != category:
                     continue        # an install or test step is a candidate for that row only

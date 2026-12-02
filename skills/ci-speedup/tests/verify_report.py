@@ -1782,6 +1782,7 @@ _VR_OPT83_WITHHOLD_PHRASES = {
 }
 # OPT84's held-back gates (the renderer's `_OPT84_WITHHOLD_PHRASES`, copied).
 _VR_OPT84_WITHHOLD_PHRASES = {
+    "python_config_unreadable": "a Python config or requirements input could not be fully read",
     "pole_workflow_ambiguous":
         "the long pole's check is produced by more than one workflow file, so "
         "which file's step ran is unknown",
@@ -11481,6 +11482,15 @@ _VR_OPT84_TEST_CATEGORY = "test"
 _VR_OPT84_TEST_MIN_SHARE = 0.15
 _VR_OPT84_ROWS = frozenset({"prettier", "eslint", "tsc", "install", "test"})
 _VR_OPT84_FITS = frozenset({"drop-in", "dual-run", "deferred_to_opt82"})
+_VR_OPT84_PYTHON_ROWS = {
+    "pip": ("pip", "uv pip install", "https://docs.astral.sh/uv/pip/compatibility/"),
+    "uv-sync": ("Python lockfile tools", "uv sync", "https://docs.astral.sh/uv/concepts/projects/sync/"),
+    "ruff-lint": ("Python lint and import checks", "ruff check",
+                  "https://docs.astral.sh/ruff/faq/#how-does-ruffs-linter-compare-to-flake8"),
+    "ruff-format": ("Black", "ruff format --check", "https://docs.astral.sh/ruff/formatter/black/"),
+    "pylint": ("pylint", "ruff check", "https://docs.astral.sh/ruff/faq/#how-does-ruff-compare-to-pylint"),
+    "python-typecheck": ("Python type checkers", "ty check", "https://docs.astral.sh/ty/"),
+}
 # The ESLint fits that raise severity and risk to HIGH (collect_runs'
 # `_opt84_finding`: a live ESLint row, i.e. one not deferred to OPT82).
 _VR_OPT84_HIGH_FITS = frozenset({"drop-in", "dual-run"})
@@ -12045,8 +12055,10 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
         cat = ts.get("category")
         rows0 = [str(_as_dict(t).get("row") or "") for t in _as_list(ts.get("tools"))]
         has_install = "install" in rows0
+        has_python_install = bool({"pip", "uv-sync"} & set(rows0))
         has_test = "test" in rows0
-        if cat == _VR_OPT84_INSTALL_CATEGORY and rows0 and set(rows0) != {"install"}:
+        if (cat == _VR_OPT84_INSTALL_CATEGORY and rows0
+                and not set(rows0) <= {"install", "pip", "uv-sync"}):
             bad.append(f"{fid}: an `install` step carries rows {rows0}; the engine "
                        "reads an install step for the install row only")
         elif (cat == _VR_OPT84_TEST_CATEGORY) != has_test or (
@@ -12068,7 +12080,7 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                        f"{job_p50}")
         if not (job_p50 > 0 and d >= _VR_OPT84_MIN_STEP_S
                 and d >= _VR_OPT84_MIN_SHARE * job_p50
-                and (not (has_install or cat == _VR_OPT84_INSTALL_CATEGORY)
+                and (not (has_install or has_python_install or cat == _VR_OPT84_INSTALL_CATEGORY)
                      or d >= _VR_OPT84_INSTALL_MIN_SHARE * job_p50)
                 and (not has_test or d >= _VR_OPT84_TEST_MIN_SHARE * job_p50)):
             bad.append(f"{fid}: step `{step}` ({d}s of {job_p50}s) does not qualify "
@@ -12090,6 +12102,28 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                        "that as its eslint_reported_by_opt82 verdict, not a finding")
         for t in tools:
             row, fit = str(t.get("row") or ""), str(t.get("fit") or "")
+            if row in _VR_OPT84_PYTHON_ROWS:
+                source, target, docs = _VR_OPT84_PYTHON_ROWS[row]
+                facts = [_as_dict(fact) for fact in _as_list(t.get("python_facts"))]
+                if (not facts or t.get("source_tool") != source or t.get("target") != target
+                        or t.get("docs_url") != docs or t.get("migration_docs_url") is not None
+                        or t.get("published_range") != "benchmark this repository"
+                        or t.get("leaf_command") not in _as_list(ts.get("resolved_leaves"))):
+                    bad.append(f"{fid}: {row} loses its Python command, config or docs evidence")
+                expected = "drop-in"
+                if row == "uv-sync":
+                    expected = "recipe-only"
+                elif (row in {"pylint", "python-typecheck"}
+                      or (row == "pip" and any(fact.get("pinned") is not True for fact in facts))
+                      or (row == "ruff-format" and any(fact.get("unsupported_options") for fact in facts))
+                      or (row == "ruff-lint" and any(
+                          fact.get("binary") == "flake8"
+                          and (fact.get("plugins_known") is not True or fact.get("plugin_gaps"))
+                          for fact in facts))):
+                    expected = "dual-run"
+                if fit != expected or (fit == "dual-run") != bool(t.get("fit_reasons")):
+                    bad.append(f"{fid}: {row} must use the {expected} fit from its Python facts")
+                continue
             if row not in _VR_OPT84_ROWS:
                 bad.append(f"{fid}: tool row {row!r} is not one of "
                            f"{sorted(_VR_OPT84_ROWS)}")
@@ -12328,6 +12362,20 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
             row = str(t.get("row") or "")
             # The tool's own row: the target is named the native replacement,
             # never "a drop-in" (that is a fit, stated by the row's `fit:`).
+            if row in _VR_OPT84_PYTHON_ROWS:
+                src, target, docs = _VR_OPT84_PYTHON_ROWS[row]
+                lead = f"- **{src} → {target}:**"
+                line = next((line for line in card_lines if line.startswith(lead)), "")
+                if t.get("fit") == "recipe-only":
+                    detail = f"{target} is lockfile migration guidance. docs: {docs}"
+                else:
+                    fit = " ".join(_vr_opt84_fit_words(t).split())
+                    detail = f"{target} is a benchmark candidate. fit: {fit}. docs: {docs}"
+                if detail not in line or any(
+                        _flatten_cell(str(note)) not in flat
+                        for note in _as_list(t.get("python_notes"))):
+                    bad.append(f"{fid}: card changes {row}'s benchmark, fit or Python notes")
+                continue
             src = _VR_OPT84_SOURCE_NAME.get(row)
             tgt = _VR_OPT84_TARGET_NAME.get(row)
             if src and tgt:

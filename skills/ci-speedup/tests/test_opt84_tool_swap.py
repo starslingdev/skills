@@ -435,7 +435,7 @@ def test_opt84_lists_the_reason_for_each_dropped_step(monkeypatch, tmp_path):
     assert not any(f.get("pattern") == "OPT84" for f in doc["findings"])
     row = next((ln for ln in report.splitlines() if "| tool swap: held back |" in ln), "")
     assert "(Typecheck): tsc emits" in row
-    assert "(Lint): the step does not match a tool swap" in row
+    assert "(Lint): the replacement tool is already in use" in row
 
 
 def test_opt84_card_states_the_monthly_runner_minute_ceiling(monkeypatch, tmp_path):
@@ -1031,7 +1031,7 @@ def test_gate_sets_are_pinned():
         "typescript_version_unreadable", "typescript_project_unreadable",
         "working_directory_unknown",
         "type_aware_lint_scan_missing", "type_aware_config_reader_failed",
-        "install_layout_unreadable"})
+        "install_layout_unreadable", "python_config_unreadable"})
     assert not cr._OPT84_VERDICT_GATES & cr._OPT84_HELD_BACK_GATES
 
 
@@ -1580,3 +1580,49 @@ def test_a_package_manager_pointed_at_another_directory_is_not_a_binary():
     res = cr._resolve_run_leaves("pnpm -C apps/web prettier --check .", "",
                                  {"": {}, "apps/web": {}})
     assert res.leaves == [] and [u["kind"] for u in res.unresolved] == ["script"]
+
+
+@pytest.mark.parametrize(("command", "files", "row", "fit", "phrase"), [
+    ("python -m pip install -r requirements.txt", {"requirements.txt": "requests==2.32.4\n"},
+     "pip", "drop-in", "pip freeze"),
+    ("pip install -r requirements.txt", {"requirements.txt": "requests>=2\n"},
+     "pip", "dual-run", "pip freeze"),
+    ("poetry install", {}, "uv-sync", "recipe-only", "lockfile migration"),
+    ("pipenv install", {}, "uv-sync", "recipe-only", "lockfile migration"),
+    ("pdm install", {}, "uv-sync", "recipe-only", "lockfile migration"),
+    ("python -m flake8", {"requirements.txt": "flake8==7.3.0\nflake8-bugbear==24.12.12\n"},
+     "ruff-lint", "drop-in", "ruff check"),
+    ("flake8", {"requirements.txt": "flake8==7.3.0\nflake8-local-extension==1.0.0\n"},
+     "ruff-lint", "dual-run", "flake8-local-extension"),
+    ("poetry run isort --check-only .", {}, "ruff-lint", "drop-in", "ruff check"),
+    ("black --check .", {}, "ruff-format", "drop-in", "Black compatibility"),
+    ("black --check .", {"pyproject.toml": "[tool.black]\npreview = true\n"},
+     "ruff-format", "dual-run", "preview"),
+    ("pylint .", {"pyproject.toml": '[tool.pylint.messages_control]\nenable = ["E1101"]\n'},
+     "pylint", "dual-run", "Ruff lacks these enabled pylint checks: E1101"),
+    ("uv run mypy .", {}, "python-typecheck", "dual-run", "preview"),
+    ("python3 -m basedpyright", {}, "python-typecheck", "dual-run", "preview"),
+])
+def test_opt84_python_rows_through_collect_and_full_verifier(
+        monkeypatch, tmp_path, command, files, row, fit, phrase):
+    doc, report = _collect_configured_typecheck(monkeypatch, tmp_path, command, files)
+    findings = [f for f in doc["findings"] if f.get("pattern") == "OPT84"
+                and row in _rows(f)]
+    assert findings, f"expected Python tool row {row}"
+    assert _tool(findings[0], row)["fit"] == fit
+    assert findings[0]["runner_min_saving"] is None
+    assert phrase in report
+
+
+@pytest.mark.parametrize(("command", "files", "reason"), [
+    ("pre-commit run", {}, "tool_not_in_table"),
+    ("tox -e lint", {}, "tool_not_in_table"),
+    ("ruff check .", {}, "target_already_in_use"),
+    ("uv sync --frozen", {}, "target_already_in_use"),
+    ("python -m flake8", {".flake8": "[flake8\n"}, "python_config_unreadable"),
+])
+def test_opt84_python_opaque_or_existing_targets_stay_quiet(
+        monkeypatch, tmp_path, command, files, reason):
+    doc, _report = _collect_configured_typecheck(monkeypatch, tmp_path, command, files)
+    assert not any(f.get("pattern") == "OPT84" for f in doc["findings"])
+    assert doc["opt84_withheld_by_gate"].get(reason)

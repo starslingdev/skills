@@ -9456,6 +9456,7 @@ _OPT83_WITHHOLD_PHRASES: dict[str, str] = {
 # tool it runs, or whose fit could not be decided. Every gate in
 # `collect_runs._OPT84_HELD_BACK_GATES`, and only those; a test pins them.
 _OPT84_WITHHOLD_PHRASES: dict[str, str] = {
+    "python_config_unreadable": "a Python config or requirements input could not be fully read",
     "pole_workflow_ambiguous":
         "the long pole's check is produced by more than one workflow file, so "
         "which file's step ran is unknown",
@@ -13598,8 +13599,21 @@ def _opt84_card(f: dict[str, Any], catalog_url: str) -> list[str]:
            f" · {_OPT84_SUMMARY}", "",
            f"- **Where:** `{wf}` ▸ `{job}` ▸ step `{step}`: {p50:.0f}s at the median, "
            f"{share * 100:.0f}% of this {job_p50:.0f}s job. {runs}"]
+    from python_tool_swap import PYTHON_ROWS
+
     for t in tools:
         row = str(t.get("row") or "")
+        if row in PYTHON_ROWS:
+            source, target, docs = PYTHON_ROWS[row]
+            fit = str(t.get("fit") or "")
+            wording = ("is lockfile migration guidance" if fit == "recipe-only"
+                       else "is a benchmark candidate")
+            fit_text = "" if fit == "recipe-only" else f" fit: {_opt84_fit_words(t)}."
+            out.append(f"- **{source} → {target}:** runs `{_flatten_cell(str(t['leaf_command']))}`. "
+                       f"{target} {wording}.{fit_text} docs: {docs}")
+            for note in t.get("python_notes") or []:
+                out.append(f"  - {_flatten_cell(note)}.")
+            continue
         src = _OPT84_SOURCE_NAME.get(row) or _flatten_cell(str(t.get("source_tool") or row))
         tgt = _OPT84_TARGET_NAME.get(row) or _flatten_cell(str(t.get("target") or ""))
         rng = t.get("published_range")
