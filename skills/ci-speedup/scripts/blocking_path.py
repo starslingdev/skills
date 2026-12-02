@@ -4841,8 +4841,14 @@ def _parse_log(text: str,
         }
     if vendored_build_leaf is not None:
         return vendored_build_leaf
-    if dependency_hit_leaf is not None:
-        return dependency_hit_leaf
+    # A registered detector's withheld leaf ranks just below the dependency-hit leaf.
+    if dependency_hit_leaf is None and (guard := _registered_log_guard(lines)):
+        return guard
+    return dependency_hit_leaf
+
+
+def _registered_log_guard(lines: list[str]) -> dict[str, Any] | None:
+    """The first withheld leaf a registered detector's log guard reports, if any."""
     for pattern in _REGISTERED_PATTERNS.values():
         if pattern.log_guard is not None and (guard := pattern.log_guard(lines)):
             return guard
