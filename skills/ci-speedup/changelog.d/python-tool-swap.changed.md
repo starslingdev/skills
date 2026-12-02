@@ -1,0 +1,1 @@
+- **2026-12-02** — Extend OPT84 with conservative Python install, lint, format, and type-check recipes (#551).
