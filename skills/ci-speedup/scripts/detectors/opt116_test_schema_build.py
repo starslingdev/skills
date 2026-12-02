@@ -22,6 +22,9 @@ _APPLY = re.compile(
     r"^==\s+[\w]+.+: migrated \([\d.]+s\)\s+=+$)"
 )  # report-defaults: internal
 _WORKER = re.compile(r"_gw[0-9]+$")  # report-defaults: internal
+_SUITE_END = re.compile(
+    r"^(?:Ran \d+ tests? in [\d.]+s|Destroying test database for alias\b)")  # report-defaults: internal
+_PM_SCRIPT = re.compile(r"^(?:npm|pnpm|yarn|bun) run (\S+)$")  # report-defaults: internal
 _DB_HINT = re.compile(r"(?:\bmigrat(?:e|ion)|\b(?:test[-_ ]?db|schema|database)\b)", re.I)  # report-defaults: internal
 _DDL = re.compile(
     r"(?:\s*CREATE\s+TABLE\s+[a-z_][a-z0-9_]*\s*\(\s*[a-z_][a-z0-9_]*"
@@ -66,28 +69,48 @@ def _stamped(text: str):
 
 
 def _inline(rows: list) -> tuple[dict[str, Any] | None, str]:
-    starts = [(index, row, match.group("db") or "")
-              for index, row in enumerate(rows)
-              if (match := _CREATE.fullmatch(row[1]))]
-    if not starts:
+    """Each test database build in the step, measured on its own.
+
+    A build runs from a creation line to its last migration. A suite's end
+    (`Ran N tests`, `Destroying test database`) or a second creation of a
+    database already built opens a new build, so test time between two suites
+    is never counted as setup."""
+    builds: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    ended = False
+    for index, row in enumerate(rows):
+        if match := _CREATE.fullmatch(row[1]):
+            key = match.group("db") or row[1]
+            if current is None or ended or key in current["keys"]:
+                current = {"start": row, "keys": set(), "creates": [], "applies": []}
+                builds.append(current)
+                ended = False
+            current["keys"].add(key)
+            current["creates"].append(row)
+            current["last_create"] = index
+        elif current is not None and _SUITE_END.match(row[1]):
+            ended = True
+        elif current is not None and not ended and _APPLY.search(row[1]):
+            current["applies"].append(row)
+            current["last_apply"] = index
+    if not builds:
         return None, ""
-    first_index, first, _db = starts[0]
-    applies = [(index, row) for index, row in enumerate(rows[first_index + 1:], first_index + 1)
-               if _APPLY.search(row[1])]
-    if not applies or applies[-1][0] <= starts[-1][0]:
-        return None, "the log did not show the last migration completing"
-    if any(row[2] is None for row in [*[r for _, r, _ in starts],
-                                        *[r for _, r in applies]]):
+    for build in builds:
+        if not build["applies"] or build["last_apply"] <= build["last_create"]:
+            return None, "the log did not show the last migration completing"
+    if any(row[2] is None for build in builds
+           for row in [*build["creates"], *build["applies"]]):
         return None, "the database setup boundaries lack log timestamps"
-    last = applies[-1][1]
-    seconds = (last[2] - first[2]).total_seconds()
-    if seconds <= 0:
+    spans = [(build["applies"][-1][2] - build["start"][2]).total_seconds() for build in builds]
+    if any(span <= 0 for span in spans):
         return None, "the database setup timestamps do not give a forward interval"
-    workers = {db for _, _, db in starts if _WORKER.search(db)}
+    workers = {key for build in builds for key in build["keys"] if _WORKER.search(key)}
     return {
-        "seconds": seconds, "start_line": first[0], "end_line": last[0],
-        "migrations": len(applies), "worker_databases": len(workers) if len(workers) > 1 else 0,
-        "source": "inline",
+        "seconds": sum(spans), "start_line": builds[0]["start"][0],
+        "end_line": builds[-1]["applies"][-1][0],
+        "migrations": sum(len(build["applies"]) for build in builds),
+        "worker_databases": len(workers) if len(workers) > 1 else 0,
+        "builds": len(builds), "source": "inline",
     }, ""
 
 
@@ -253,6 +276,17 @@ def _dedicated(context: CollectedRuns, doc: dict[str, Any], spec: dict[str, Any]
     )
     if resolved.unresolved or len(resolved.leaves) != 1:
         return None
+    # npm runs `pre<script>` and `post<script>` hooks in the same step. Their
+    # work is not schema setup, so a script with hooks withholds the step time.
+    scripts = context.package_state.get("package_scripts") or {}
+    for entry in resolved.leaves[0].get("chain") or []:
+        if (script := _PM_SCRIPT.match(str(entry))) is None:
+            continue
+        name = script.group(1)
+        if any(isinstance(table, dict) and name in table
+               and (f"pre{name}" in table or f"post{name}" in table)
+               for table in scripts.values()):
+            return None
     tokens = resolved.leaves[0]["tokens"]
     matches, sql = _schema_command(tokens)
     if not matches:
@@ -283,6 +317,7 @@ def _size(finding: dict[str, Any], _critical_path: dict, _volume: int | None) ->
         f"{fact['migrations']} migration applications observed"
         + (f" across {fact['worker_databases']} worker databases"
            if fact["worker_databases"] else "")
+        + (f" in {fact['builds']} separate builds" if fact.get("builds", 1) > 1 else "")
         + ". This is an uncredited saving ceiling. Benchmark restore or cloning "
           "on this runner class; keep migrations and test isolation covered."
     )

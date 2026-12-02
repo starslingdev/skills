@@ -18,9 +18,12 @@ and at least 15% of the drilled job. A dedicated schema step is matched to its
 workflow command, including resolvable package scripts, and counts only when
 the job builds its own database (a database service container, or a command
 that creates or resets it) and runs a test suite afterwards. A step with a
-`name:` is joined to its timed step through the workflow. Inside a Django or
+`name:` is joined to its timed step through the workflow. A package script
+with `pre` or `post` hooks withholds the step time. Inside a Django or
 pytest-django test step, the interval starts with the first creation line and
-ends with the last completed migration. Count application lines and distinct
+ends with the last completed migration; a suite's end or a second creation of
+the same database starts a separate build, and only build intervals are
+summed. Count application lines and distinct
 worker databases. Report elapsed wall time for the interval so concurrent
 worker activity is counted once. Missing timestamps or an unreadable
 schema-build wrapper withhold the recommendation.

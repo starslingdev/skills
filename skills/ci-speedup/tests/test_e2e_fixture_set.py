@@ -5239,6 +5239,7 @@ def test_all_short_unscoped_sample_keeps_its_most_frequent_last_finisher(
     ("dedicated", 18, False), ("inline", 45, False),
     ("existing-db", 80, False), ("migration-job", 80, False),
     ("keepdb", 80, False), ("opaque-fast", 10, False), ("opaque-quiet", 80, False),
+    ("two-suites", 80, False), ("two-suites-long", 80, True), ("package-hooks", 80, False),
     ("untimed", 130, False), ("opaque", 80, False),
 ])
 def test_test_database_rebuild_is_timed_or_withheld(
@@ -5250,13 +5251,14 @@ def test_test_database_rebuild_is_timed_or_withheld(
     sql_input = mode in {"snapshot", "runtime-sql"}
     dedicated = sql_input or mode in {
         "dedicated", "package", "opaque", "opaque-fast", "named", "existing-db",
-        "migration-job", "other-job-template", "opaque-quiet"}
+        "migration-job", "other-job-template", "opaque-quiet", "package-hooks"}
     command = {"dedicated": "python manage.py migrate",
                "other-job-template": "python manage.py migrate",
                "named": "python manage.py migrate",
                "migration-job": "python manage.py migrate",
                "existing-db": "alembic upgrade head",
                "package": "npm run prepare-db",
+               "package-hooks": "npm run prepare-db",
                "opaque": "./scripts/prepare-test-db.sh",
                "opaque-fast": "./scripts/prepare-test-db.sh",
                "opaque-quiet": "./scripts/prepare-test-db.sh"}.get(mode, "pytest")
@@ -5269,10 +5271,13 @@ def test_test_database_rebuild_is_timed_or_withheld(
     display = {"named": "Prepare database", "named-inline": "Django tests"}.get(
         mode, f"Run {command}")
     after = "echo migrations-ok" if mode == "migration-job" else "pytest"
-    if mode == "package":
-        (fixture / "package.json").write_text(json.dumps({
-            "scripts": {"prepare-db": "alembic upgrade head"},
-        }), encoding="utf-8")
+    if mode in {"package", "package-hooks"}:
+        scripts = {"prepare-db": "alembic upgrade head"}
+        if mode == "package-hooks":
+            # npm runs the post hook inside the same step, outside the schema build.
+            scripts["postprepare-db"] = "node scripts/build-assets.js"
+        (fixture / "package.json").write_text(json.dumps({"scripts": scripts}),
+                                              encoding="utf-8")
     workflow_path = fixture / "workflows" / "ci.yml"
     named = f"      - name: {display}\n        run: {command}\n" if mode.startswith(
         "named") else f"      - run: {command}\n"
@@ -5332,7 +5337,20 @@ def test_test_database_rebuild_is_timed_or_withheld(
                 if mode == "workers":
                     lines.append(line(11 + duration // 2,
                                       "Creating test database for alias 'default' ('test_app_gw1')..."))
-                lines.append(line(10 + duration, "  Applying app.0002_account... OK"))
+                if mode.startswith("two-suites"):
+                    # Two Django suites in one step: the first suite's tests run
+                    # between the two builds and are not schema setup.
+                    build = duration // 2 if mode == "two-suites-long" else 5
+                    lines[-2:] = [
+                        line(10, "Creating test database for alias 'default'..."),
+                        line(10 + build, "  Applying app.0001_initial... OK"),
+                        line(100, "Ran 40 tests in 50.000s"),
+                        line(100, "Destroying test database for alias 'default'..."),
+                        line(101, "Creating test database for alias 'default'..."),
+                    ]
+                    lines.append(line(101 + build, "  Applying app.0002_account... OK"))
+                else:
+                    lines.append(line(10 + duration, "  Applying app.0002_account... OK"))
             recorded["logs"][str(job["id"])] = "\n".join(lines)
     responses_path.write_text(json.dumps(recorded), encoding="utf-8")
     run_root = tmp_path / "run"
