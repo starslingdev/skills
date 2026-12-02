@@ -1,0 +1,1 @@
+- **2026-12-02** — The audit's closing message now starts with the measured merge wait as its first line, for example `## Your CI: 8m36s until all checks finish`. Only a config-era disclosure may come before it (#554).

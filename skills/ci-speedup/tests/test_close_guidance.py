@@ -222,3 +222,20 @@ def test_experimental_question_tool_is_mirrored_in_the_plain_message():
         "the >=2-option floor (with its named-exception carve-out) is not pinned"
     assert ("phase 6's save option still last and verbatim "
             "(`None, just save the report (.md)`)") in contract
+
+
+# --- The close's first line is the measured wait (#554) ----------------------------
+
+def test_close_first_line_is_the_measured_wait_and_its_example_passes_eval_one():
+    """Two hosted eval-1 runs opened with a status line before the wait. Phase 6 states
+    the first line positively, and its example opening must satisfy eval 1's own check."""
+    import json
+    close = re.sub(r"\s+", " ", _phase6())
+    assert "The final message's first line is the measured merge wait itself" in close
+    example = re.search(r"`(## Your CI: [^`]+)`", close)
+    assert example, "phase 6 shows no example opening line"
+    evals = json.loads((Path(__file__).resolve().parents[1] / "evals" / "evals.json")
+                       .read_text(encoding="utf-8"))
+    entry = next(e for e in evals["evals"] if e["id"] == 1)
+    check = next(c for c in entry["checks"] if c["name"] == "close-opens-with-measured-wait")
+    assert re.search(check["pattern"], example.group(1) + "\n\nWhich change should we make?")

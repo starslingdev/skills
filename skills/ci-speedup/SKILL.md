@@ -303,7 +303,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    slowest check gating your merge* (or just say "check"); "runner-minutes" →
    *cloud CI billing minutes*. Avoid "lever" and "critical path" in the chat
    entirely — the whole close reads like a plain sentence to a PM.
-   **Open with the report's Long pole 1** and its developer-wait cost. When the report gives that check a bimodal slow-mode sentence and measured win, lead with that sentence, not its blended P50. Preserve **Checks that hold up most PRs**, then
+   **Open with the report's Long pole 1** and its developer-wait cost. The final message's first line is the measured merge wait itself, as a heading that quotes the report's figure: `## Your CI: 8m36s until all checks finish`. The findings follow it; only an era disclosure (below) may come before it. When the report gives that check a bimodal slow-mode sentence and measured win, lead with that sentence, not its blended P50. Preserve **Checks that hold up most PRs**, then
    **Long but rarely the last to finish** with its report reason; do not call a rare-last row a gating check or a bill finding the largest saving.
    **Era disclosures lead even earlier**: when the report's top matter shows a
    config-era ⚠️, say it before any number — narrowed ("measures only the N runs
@@ -313,7 +313,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    PROVISIONAL: the new config on too few post-change runs — "treat as provisional;
    re-audit"). Never present a retired-era or provisional number as current (live
    miss 2026-07-30). **Fast-CI preface (owner UX):** when that merge-wait figure is
-   under 2m 00s (the report's 🟡 tier; 2m 00s+ is 🟠) AND carries no such era caveat, open by saying their CI is in good
+   under 2m 00s (the report's 🟡 tier; 2m 00s+ is 🟠) AND carries no such era caveat, say on that first line, after the figure, that their CI is in good
    shape — nothing to change unless a finding is a cheap, glaring easy win — then the
    same options, menu unchanged. Then state
    each gating long pole as one plain finding — the check it gates, its measured
