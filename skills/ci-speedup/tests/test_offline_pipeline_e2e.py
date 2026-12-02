@@ -2091,19 +2091,30 @@ def test_offline_pipeline_scan_collect_render_verify(tmp_path):
 _CHAINED = ".github/workflows/chained.yml"
 
 
-def _collect_in_process(tmp_path, monkeypatch, edit_fixtures=None):
+def _collect_in_process(tmp_path, monkeypatch, edit_fixtures=None, edit_workflows=None,
+                        *, with_logs=False):
     repo_root = tmp_path / "repo"
     _init_repo(repo_root)
+    if edit_workflows is not None:
+        edit_workflows(repo_root)
+        subprocess.run(["git", "add", "--", _CHAINED], cwd=repo_root, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c",
+                        "user.email=test@example.com", "commit", "-qm", "change workflow"],
+                       cwd=repo_root, check=True)
     fixtures = _replay_dir(tmp_path)
     if edit_fixtures is not None:
         edit_fixtures(fixtures)
+    skill_sha = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=_SCRIPTS, text=True).strip()
     scan = subprocess.run(
         [sys.executable, str(_SCRIPTS / "scan.py"), "--root", str(repo_root),
-         "--repo", _REPO], capture_output=True, text=True, timeout=60)
+         "--repo", _REPO, "--skill-commit-sha", skill_sha],
+        capture_output=True, text=True, timeout=60)
     assert scan.returncode == 0, scan.stderr
     monkeypatch.setenv("CI_SPEEDUP_GH_FIXTURES", str(fixtures))
     monkeypatch.delenv("CI_SPEEDUP_GH_RECORD", raising=False)
-    return cr.collect(json.loads(scan.stdout), _REPO, 20, root=repo_root)
+    return cr.collect(json.loads(scan.stdout), _REPO, 20, root=repo_root,
+                      with_logs=with_logs, data_dir=tmp_path / "logs" if with_logs else None)
 
 
 def _opt79_poles(doc):
@@ -2124,6 +2135,175 @@ def test_collect_credits_the_chained_pole_cache_untouched(tmp_path, monkeypatch)
     assert [(f["workflow_file"], f["affected_jobs"]) for f in poles] == [
         (_CHAINED, ["prep"])], poles
     assert _opt79_rows(doc) == []
+
+
+def test_collect_decomposes_the_start_delay_of_a_chained_pole(tmp_path, monkeypatch):
+    doc = _collect_in_process(tmp_path, monkeypatch)
+    pole = next(pole for pole in doc["pr_critical_path"]["poles"]
+                if pole.get("workflow_file") == _CHAINED and pole.get("job") == "verify")
+    delay = pole.get("start_delay", {})
+    assert delay.get("median_start_offset_s") == 122
+    assert [(stage["job"], stage["median_duration_s"]) for stage in delay["predecessors"]] == [
+        ("prep", 120),
+    ]
+    assert delay["median_post_needs_wait_s"] == 2
+    findings_path = tmp_path / "findings.json"
+    findings_path.write_text(json.dumps(doc))
+    report_path = tmp_path / "report.md"
+    env = dict(os.environ)
+    report = _render(_SCRIPTS, findings_path, report_path, env)
+    assert "Started **2m 02s** after the first job began (median)" in report
+    assert "→ `prep` (2m 00s) → queue/dispatch (2s) → `verify`" in report
+    verified = _verify(report_path, findings_path, env)
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+
+
+@pytest.mark.parametrize("missing_predecessor", [False, True])
+def test_collect_drills_the_last_matrix_predecessor_and_its_checkout(
+        tmp_path, monkeypatch, missing_predecessor):
+    from datetime import datetime, timedelta
+
+    def workflow(root):
+        (root / _CHAINED).write_text("""name: Chained
+on: pull_request
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: echo detect
+  build:
+    name: Build packages
+    runs-on: ubuntu-latest
+    needs: detect
+    steps:
+      - run: npm run build
+  select-tests:
+    runs-on: ubuntu-latest
+    needs: detect
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+  unit:
+    runs-on: ubuntu-latest
+    needs: [detect, build, select-tests]
+    strategy:
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - run: npm test
+  test-gate:
+    runs-on: ubuntu-latest
+    needs: unit
+    steps:
+      - uses: re-actors/alls-green@release/v1
+        with:
+          jobs: ${{ toJSON(needs) }}
+""")
+
+    def fixtures(directory):
+        protection = directory / cr._fixture_name(
+            f"repos/{_REPO}/branches/main/protection/required_status_checks", "json")
+        protection.write_text(json.dumps({
+            "contexts": ["test-gate"],
+            "checks": [{"context": "test-gate", "app_id": 15368}],
+        }))
+
+        def offset(iso, seconds):
+            return (datetime.fromisoformat(iso) + timedelta(seconds=seconds)
+                    ).isoformat().replace("+00:00", "Z")
+
+        def stamp(job, name, job_id, origin, start, end, step, step_end):
+            return {
+                **job, "name": name, "id": job_id,
+                "html_url": job["html_url"].rsplit("/", 1)[0] + f"/{job_id}",
+                "started_at": offset(origin, start), "completed_at": offset(origin, end),
+                "steps": [{
+                    "name": step, "number": 1, "status": "completed", "conclusion": "success",
+                    "started_at": offset(origin, start),
+                    "completed_at": offset(origin, step_end),
+                }],
+            }
+
+        for path in directory.glob("repos_synthetic_repo_actions_runs_700*_jobs_per_page_100.json"):
+            data = json.loads(path.read_text())
+            prep, verify = data["jobs"]
+            origin = prep["started_at"]
+            records = [
+                stamp(prep, "detect", prep["id"] + 1000, origin, 0, 50,
+                      "Run actions/checkout@v4", 46),
+                stamp(prep, "Build packages", prep["id"], origin, 50, 210,
+                      "Run npm run build", 210),
+                stamp(prep, "select-tests", prep["id"] + 2000, origin, 50, 90,
+                      "Run actions/checkout@v4", 90),
+                *(stamp(verify, f"unit ({leg})", verify["id"] + (leg - 1) * 1000,
+                        origin, 212, end, "Run npm test", end)
+                  for leg, end in enumerate([362, 328, 314], 1)),
+                stamp(verify, "test-gate", verify["id"] + 3000, origin, 363, 367,
+                      "Run re-actors/alls-green@release/v1", 367),
+            ]
+            if missing_predecessor:
+                records = [row for row in records if row["name"] != "select-tests"]
+            data.update(jobs=records, total_count=len(records))
+            path.write_text(json.dumps(data))
+            for row in records:
+                log_name = cr._fixture_name(f"repos/{_REPO}/actions/jobs/{row['id']}/logs", "txt")
+                (directory / log_name).write_text("workflow job finished normally\n")
+        for path in directory.glob("repos_synthetic_repo_commits_*_check-runs_per_page_100.json"):
+            data = json.loads(path.read_text())
+            verify = next((row for row in data.get("check_runs", []) if row["name"] == "verify"),
+                          None)
+            if verify is None:
+                continue
+            origin = offset(verify["started_at"], -122)
+            data["check_runs"] = [row for row in data["check_runs"]
+                                  if row["name"] not in {"prep", "verify"}]
+            for name, start, end in [("detect", 0, 50), ("Build packages", 50, 210),
+                                     ("select-tests", 50, 90), ("unit (1)", 212, 362),
+                                     ("unit (2)", 212, 328), ("unit (3)", 212, 314),
+                                     ("test-gate", 363, 367)]:
+                data["check_runs"].append(
+                    {**verify, "name": name, "started_at": offset(origin, start),
+                     "completed_at": offset(origin, end)})
+            data["total_count"] = len(data["check_runs"])
+            path.write_text(json.dumps(data))
+
+    doc = _collect_in_process(tmp_path, monkeypatch, fixtures, workflow, with_logs=True)
+    pole = next(pole for pole in doc["pr_critical_path"]["poles"]
+                if pole.get("workflow_file") == _CHAINED and pole.get("job") == "unit (1)")
+    delay = pole.get("start_delay", {})
+    if missing_predecessor:
+        assert not delay
+        return
+    assert delay.get("median_start_offset_s") == 212
+    stages = delay["predecessors"]
+    assert [(stage["job"], stage["median_duration_s"]) for stage in stages] == [
+        ("detect", 50), ("Build packages", 160),
+    ]
+    assert {lever["pattern"]: lever["ceiling_s"]
+            for lever in stages[0]["levers"]} == {"OPT21": 50, "OPT28": 46}
+    assert not any(stage.get("median_checkout_s") == 40 for stage in stages)
+    bundle = next(entry for entry in doc["data_bundle"]["logs"] if entry["job"] == "unit (1)")
+    steps = json.loads((tmp_path / "logs" / bundle["steps_file"]).read_text())
+    assert [stage["job"] for stage in steps["predecessors"]] == ["detect", "Build packages"]
+    for stage in steps["predecessors"]:
+        assert (tmp_path / "logs" / stage["file"]).read_text() == "workflow job finished normally\n"
+    findings_path = tmp_path / "findings.json"
+    findings_path.write_text(json.dumps(doc))
+    report_path = tmp_path / "report.md"
+    env = dict(os.environ)
+    report = _render(_SCRIPTS, findings_path, report_path, env)
+    assert "starts after `Build packages` on the measured dependency path" in report
+    assert "on `detect`: up to **46s**" in report
+    assert "on `select-tests`: up to" not in report
+    assert any("opportunity" in line and "on `detect` has 50s" in line
+               for line in report.splitlines() if line.startswith("> **Largest"))
+    assert report.index("on `detect`: up to **46s**") < report.index("## 🧹 Also noticed")
+    verified = _verify(report_path, findings_path, env)
+    assert verified.returncode == 0, verified.stdout + verified.stderr
 
 
 def test_collect_does_not_charge_a_needs_job_its_upstream_run_time_as_queue(

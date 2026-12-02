@@ -16608,8 +16608,25 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
     pole_jobs = {(_wf_base(str(p.get("workflow_file") or "")),
                   _job_base(str(p.get("job") or p.get("check") or "")))
                  for p in pole_wfs}
+    admitted_by_id = {f.get("id"): f for f in all_findings
+                      if not f.get("_bmf_held_back") and not f.get("advisory")}
+    predecessor_levers = {}
+    for pole in pole_wfs:
+        stages = (pole.get("start_delay") or {}).get("predecessors") or []
+        levers = [(lever, stage, admitted_by_id[lever["finding_id"]])
+                  for stage in stages for lever in stage.get("levers") or []
+                  if lever["finding_id"] in admitted_by_id]
+        predecessor_levers[id(pole)] = sorted(levers, key=lambda item: -item[0]["ceiling_s"])
+    upstream_finding_ids = {
+        finding.get("id") for levers in predecessor_levers.values()
+        for _, _, finding in levers
+        # A separately credited finding may also be linked from its own pole.
+        if not _saves_wall_clock(finding)
+        and _as_dict(finding.get("runner_minute_effect")).get("direction") != "added_cost"
+    }
     also_lines, also_count, also_on_path = _also_noticed_block(
-        all_findings, catalog_url, shallow_note, pole_jobs, doc=doc,
+        [f for f in all_findings if f.get("id") not in upstream_finding_ids],
+        catalog_url, shallow_note, pole_jobs, doc=doc,
         spine_rare_names=_spine_rare_names)
     fileless = sorted((p for p in poles if not _is_file_pole(p)),
                       key=lambda p: -_gatef(p))
@@ -17355,9 +17372,22 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
             f"{len(_commit_facts)} sampled commits were complete. Because the "
             "complete subset is a minority, it is not representative enough to "
             "publish a typical per-commit wait.")
+    _upstream_block = []
+    upstream = predecessor_levers.get(id(pole_wfs[0]), []) if pole_wfs else []
+    if upstream:
+        lever, stage, _ = upstream[0]
+        seconds = lever["ceiling_s"]
+        label = ("Largest opportunity to benchmark"
+                 if seconds > max(win, _cluster_s) else "Largest upstream opportunity")
+        _upstream_block = [
+            f"> **{label}:** {lever['pattern']} on "
+            f"`{_clean_label(stage['job'])}` has {_clock(seconds)} of measured "
+            "headroom on the pole's dependency path. This is a ceiling before "
+            "competing checks and the replacement work are benchmarked."]
     _fold_bottom_line(
         out,
         _lead_block,
+        _upstream_block,
         _model_check,
         _commit_wall_block,
         # The headline median is success-only; qualify it when the same workflow's
@@ -18238,6 +18268,61 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         # advisory line it is plain prose rather than a `Claim` - and it feeds nothing
         # downstream (never the Bottom line, never a saving).
         out += _timing_spread_report_lines(p)
+        delay = p.get("start_delay")
+        if delay:
+            stages = delay["predecessors"]
+            offset = _clock(delay["median_start_offset_s"])
+            release = _clean_label(stages[-1]["job"])
+            out += [f"Started **{offset}** after the first job began (median). "
+                    f"This pole starts after `{release}` on the measured dependency path "
+                    f"({delay['sample_count']} of {delay['candidate_count']} sampled runs).", ""]
+            path = []
+            for stage in stages:
+                path.append(f"`{_clean_label(stage['job'])}` "
+                            f"({_clock(stage['median_duration_s'])})")
+                if stage["median_wait_after_s"]:
+                    path.append(f"queue/dispatch ({_clock(stage['median_wait_after_s'])})")
+            path.append(f"`{_clean_label(str(p.get('job') or ''))}`")
+            out += ["→ " + " → ".join(path), ""]
+            for stage in stages:
+                stage_steps = stage["timeline"].get("steps") or []
+                if stage_steps:
+                    out += [f"- `{_clean_label(stage['job'])}` steps:",
+                            *_evidence_fence([" → ".join(
+                                f"{step['name']} ({_clock(step['dur_s'])})"
+                                for step in stage_steps)]), ""]
+            out.append("")
+            for lever, stage, finding in predecessor_levers.get(id(p), []):
+                pattern = lever["pattern"]
+                label = f"[{pattern}]({_catalog_anchor(catalog_url, [finding])})"
+                out += [f"- {label} on `{_clean_label(stage['job'])}`: "
+                        f"up to **{_clock(lever['ceiling_s'])}** on the sampled dependency "
+                        "path. Benchmark against competing checks and replacement work "
+                        "before crediting a saving."]
+                saving = _num(finding.get("runner_min_saving")) or 0
+                extra = _num(_as_dict(finding.get("opt21_edge_sizing")).get(
+                    "extra_runner_min_per_run")) or 0
+                ceiling = _num(finding.get("opt13_runner_min_ceiling")) or 0
+                if saving > 0:
+                    runner_effect = f"runner-minute saving: {_fmt_runner_min(saving)}"
+                elif extra > 0:
+                    runner_effect = f"up to +{extra:g} runner-minutes per run (added cost)"
+                elif ceiling > 0:
+                    runner_effect = ("runner-minute saving: at most "
+                                     f"{_fmt_runner_min(ceiling)} (uncredited ceiling)")
+                elif finding.get("runner_min_no_effect_reason"):
+                    reason = _flatten_cell(finding["runner_min_no_effect_reason"])
+                    runner_effect = f"no runner-minute change ({reason})"
+                else:
+                    reason = _flatten_cell(finding.get("runner_min_unsized_reason")
+                                           or "replacement work was not benchmarked")
+                    runner_effect = f"runner-minute saving: unsized ({reason})"
+                out += [f"  **Runner minutes:** {runner_effect}.",
+                        f"  **Where:** {_occ_loc(finding)}"]
+                if finding.get("fix_strategy"):
+                    out.append(f"  **Recipe:** {_flatten_cell(finding['fix_strategy'])}")
+            if predecessor_levers.get(id(p)):
+                out.append("")
         out += _shard_floor_report_lines(p)
         if _agg:
             # AGGREGATION GATE (issue #1): the section ENDS at the honest pointer. No

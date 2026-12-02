@@ -219,8 +219,8 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
      renders the marker "no drill-down available" and would otherwise dead-end — a
      *product failure*. So **you (the agent running the skill) fill the gap**: for
      each such pole read its captured log (`data_bundle.logs[].file` under
-     `logs_dir`) + the step timeline, work out what eats the dominant step's time,
-     and write an analysis JSON `{cause, breakdown:[[label,detail],…],
+     `logs_dir`) and step timeline (including any predecessor timelines and logs).
+     Explain the wait or dominant work in an analysis JSON `{cause, breakdown:[[label,detail],…],
      evidence:[verbatim log lines], prompt}`; re-render passing it as
      `--analysis KEY=PATH` (KEY keyed like `--log`). It renders as a
      clearly-labelled **🤖 LLM root-cause analysis** + a tailored agent prompt.

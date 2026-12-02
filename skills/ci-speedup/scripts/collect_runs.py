@@ -22838,6 +22838,203 @@ def _deepen_candidates(crit_by_wf: dict[str, dict[str, Any]],
             and (c.get("long_pole_p50") or 0) > 0}
 
 
+@dataclass(frozen=True)
+class _PredecessorStage:
+    node: str
+    job: dict[str, Any]
+    duration_s: float
+    margin_s: float
+    wait_s: float
+
+
+@dataclass(frozen=True)
+class _StartDelayObservation:
+    offset_s: float
+    stages: list[_PredecessorStage]
+
+    @property
+    def path(self) -> tuple[str, ...]:
+        return tuple(stage.node for stage in self.stages)
+
+
+def _pole_start_delay(
+    job_name: str,
+    runs: list[list[dict[str, Any]]],
+    graph: dict[str, dict[str, Any]],
+    workflow: dict[str, Any],
+    proved_heads: set[str] | frozenset[str] | None,
+) -> dict[str, Any] | None:
+    """Follow the last measured completion at each join, within the same run."""
+    if not any(node.get("needs") for node in graph.values()):
+        return None
+    observations: list[_StartDelayObservation] = []
+    possible = 0
+    for jobs in runs:
+        targets = [job for job in jobs if job.get("name") == job_name
+                   and job.get("conclusion") == "success"]
+        if len(targets) != 1:
+            continue
+        target = targets[0]
+        started = _parse_dt(target.get("started_at"))
+        if started is None:
+            continue
+        possible += 1
+        proved = _output_matrix_matches(workflow, jobs, proved_heads)
+        by_node: dict[str, list[dict]] = defaultdict(list)
+        for job in jobs:
+            name = str(job.get("name") or "")
+            if id(job) in proved:
+                matches = [proved[id(job)][0]]
+            else:
+                matches = [key for key, node in graph.items()
+                           if not node.get("output_named_matrix")
+                           and ((node.get("name") or key) == name
+                                or (not _name_template_is_degenerate(node.get("name") or key)
+                                    and _name_template_regex(node.get("name") or key).match(name))
+                                or _static_matrix_leg_match(node.get("name") or key,
+                                                            node.get("matrix"), name))]
+            if len(matches) == 1:
+                by_node[matches[0]].append(job)
+        node = next((key for key, rows in by_node.items()
+                     if any(job is target for job in rows)), None)
+        if node is None or graph[node].get("reusable") or not graph[node].get("needs"):
+            continue
+        starts = [_parse_dt(job.get("started_at")) for job in jobs
+                  if job.get("conclusion") != "skipped"]
+        if any(value is None for value in starts):
+            continue
+        origin = min(starts)
+        cursor = started
+        stages = []
+        seen: set[str] = set()
+        pending = graph[node].get("needs")
+        while pending and node not in seen:
+            seen.add(node)
+            candidates = []
+            for parent in pending:
+                parent_jobs = by_node.get(parent) or []
+                if not parent_jobs or graph[parent].get("reusable"):
+                    break
+                for job in parent_jobs:
+                    begin = _parse_dt(job.get("started_at"))
+                    end = _parse_dt(job.get("completed_at"))
+                    if (job.get("conclusion") != "success" or begin is None
+                            or end is None or not origin <= begin <= end <= cursor):
+                        break
+                    candidates.append((end, parent, job, begin))
+                else:
+                    continue
+                break
+            else:
+                candidates.sort(key=lambda row: row[0], reverse=True)
+                end, parent, job, begin = candidates[0]
+                stage_wait = (cursor - end).total_seconds()
+                margin = ((end - candidates[1][0]).total_seconds()
+                          if len(candidates) > 1 else (end - begin).total_seconds())
+                if margin == 0:
+                    break  # simultaneous completions cannot identify one last releaser
+                stages.append(_PredecessorStage(
+                    parent, job, (end - begin).total_seconds(), margin, stage_wait))
+                node, cursor = parent, begin
+                pending = graph[node].get("needs")
+                continue
+            break
+        if not pending and stages:
+            observations.append(_StartDelayObservation(
+                (started - origin).total_seconds(), stages))
+    if not observations:
+        return None
+    path, count = Counter(row.path for row in observations).most_common(1)[0]
+    if 2 * count <= possible:
+        return None
+    same_path = [row for row in observations if row.path == path]
+    offset = statistics.median(row.offset_s for row in same_path)
+    typical = min(same_path, key=lambda row: abs(row.offset_s - offset))
+    predecessors = []
+    for index in reversed(range(len(path))):
+        stage = typical.stages[index]
+        name = str(stage.job.get("name") or stage.node)
+        checkout_times = []
+        for row in same_path:
+            observed = row.stages[index]
+            steps = _step_timeline(observed.job, name, observed.duration_s)["steps"]
+            checkouts = [step["dur_s"] for step in steps if _re.fullmatch(
+                r"Run actions/checkout@v[0-9]+(?:\.[0-9]+)*", step["name"])]
+            if len(checkouts) == 1:
+                checkout_times.append(checkouts[0])
+        predecessors.append({
+            "node": stage.node,
+            "job": name,
+            "job_id": stage.job.get("id"),
+            "median_duration_s": round(statistics.median(
+                row.stages[index].duration_s for row in same_path), 1),
+            "median_wait_after_s": round(statistics.median(
+                row.stages[index].wait_s for row in same_path), 1),
+            "median_path_margin_s": round(statistics.median(
+                min(member.margin_s for member in row.stages[:index + 1])
+                for row in same_path), 1),
+            "median_checkout_s": (round(statistics.median(checkout_times), 1)
+                                  if len(checkout_times) == count else None),
+            "timeline": _step_timeline(stage.job, name, stage.duration_s),
+        })
+    return {
+        "median_start_offset_s": round(offset, 1),
+        "median_post_needs_wait_s": round(statistics.median(
+            row.stages[0].wait_s for row in same_path), 1),
+        "sample_count": count,
+        "candidate_count": possible,
+        "predecessors": predecessors,
+    }
+
+
+def _stamp_predecessor_levers(
+    poles: list[dict[str, Any]], findings: list[dict[str, Any]],
+    workflows: dict[str, Any],
+) -> None:
+    """Attach observed ceilings to pole stages without crediting unmeasured savings."""
+    by_workflow: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for finding in findings:
+        if finding.get("pattern") in {"OPT13", "OPT21", "OPT28"}:
+            by_workflow[finding.get("workflow_file") or ""].append(finding)
+    for pole in poles:
+        delay = pole.get("start_delay")
+        if not delay:
+            continue
+        workflow = pole.get("workflow_file") or ""
+        specs = (workflows.get(workflow) or {}).get("jobs") or {}
+        stages = delay["predecessors"]
+        for earlier, stage in enumerate(stages):
+            for finding in by_workflow.get(workflow, []):
+                pattern = finding["pattern"]
+                names = finding.get("affected_jobs") or []
+                matched = stage["node"] in names or stage["job"] in names
+                leverage = None
+                if matched and pattern == "OPT28":
+                    spec = specs.get(stage["node"]) or {}
+                    # A unique YAML checkout and a unique recorded checkout are
+                    # needed to attribute the observed duration to this hit.
+                    checkouts = [step for step in spec.get("steps") or []
+                                 if isinstance(step, dict)
+                                 and str(step.get("uses") or "").startswith("actions/checkout@")]
+                    if (len(checkouts) == 1 and not checkouts[0].get("name")
+                            and (checkouts[0].get("with") or {}).get("fetch-depth") in (0, "0")):
+                        leverage = stage["median_checkout_s"]
+                elif matched and pattern == "OPT13":
+                    leverage = finding.get("opt13_wall_clock_ceiling_s")
+                elif pattern == "OPT21" and earlier + 1 < len(stages):
+                    edge = finding.get("opt21_edge_sizing") or {}
+                    if (edge.get("dependency") == stage["node"]
+                            and edge.get("dependent") == stages[earlier + 1]["node"]):
+                        leverage = edge["chain_before_s"] - edge["chain_after_s"]
+                if isinstance(leverage, (int, float)) and leverage > 0:
+                    seconds = min(leverage, stage["median_path_margin_s"])
+                    if seconds > 0:
+                        stage.setdefault("levers", []).append({
+                            "finding_id": finding["id"], "pattern": pattern,
+                            "ceiling_s": round(seconds, 1),
+                        })
+
+
 def _pole_mapping(check_name: str, crit_by_wf: dict[str, dict[str, Any]],
                   mapping: tuple[str, str] | None,
                   job_graph: dict[str, dict[str, dict[str, Any]]] | None = None,
@@ -32789,6 +32986,7 @@ def _persist_pole_logs(
     _prefetch_text(client, [_job_log_endpoint(repo, jid)
                             for *_r, repr_job, jid in drills if _job_has_log(repr_job)])
 
+    captured_stage_logs: dict[Any, str | None] = {}
     for p, wf, job, qual, repr_dur, repr_job, jid in drills:
         log = _fetch_job_log(client, repo, repr_job)
         _opt96_named = any(_opt96_pole_matches(f, p, wf_docs) for f in (opt96_findings or [])
@@ -32831,7 +33029,27 @@ def _persist_pole_logs(
         # the level-3 log drill on the SAME run.
         steps_fn: str | None = None
         timeline = _step_timeline(repr_job, job, round(repr_dur, 1))
-        if timeline["steps"]:
+        predecessors = (p.get("start_delay") or {}).get("predecessors") or []
+        if predecessors and not bp._catalog_leaf(leaf0):
+            jobs_by_id = {row.get("id"): row for run in jobs_per_run_by_wf.get(wf, [])
+                          for row in run}
+            upstream = []
+            for stage in predecessors:
+                stage_id = stage["job_id"]
+                if stage_id and stage_id not in captured_stage_logs:
+                    captured_stage_logs[stage_id] = None
+                    raw = _fetch_job_log(client, repo, jobs_by_id.get(stage_id))
+                    if raw:
+                        stage_name = f"predecessor-{stage_id}.log"
+                        try:
+                            (data_dir / stage_name).write_text(raw, encoding="utf-8")
+                            captured_stage_logs[stage_id] = stage_name
+                        except OSError as exc:
+                            logger.warning("could not save predecessor log %s: %s",
+                                           stage_name, exc)
+                upstream.append({**stage, "file": captured_stage_logs.get(stage_id)})
+            timeline["predecessors"] = upstream
+        if timeline["steps"] or timeline.get("predecessors"):
             steps_fn = f"{safe}-{jid}.steps.json"
             try:
                 (data_dir / steps_fn).write_text(
@@ -38709,6 +38927,13 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             decomp = _decompose_job_steps(
                 job_inst, bimodal=job_bimodal_all.get(check_name))
             _stamp_pole_decomposition(entry, decomp)
+            graph = (findings_doc.get("workflow_job_graph") or {}).get(wf_path) or {}
+            if graph and not findings_doc.get("workflows_tree_dirty"):
+                delay = _pole_start_delay(
+                    job_name, jobs_per_run_by_wf.get(wf_path, []), graph,
+                    _wf_docs.get(wf_path, {}), _OUTPUT_MATRIX_CURRENT_HEADS.get(wf_path))
+                if delay is not None:
+                    entry["start_delay"] = delay
             if _measured_decomposition(decomp) is not None:
                 # Record the runner label the headline was measured on, so the drill's
                 # cross-run sample can be scoped to the same population.
@@ -39759,6 +39984,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # workflow_activity (runs_30d / last_run / dormant) from the sampling
     # above so the report can show "N runs in 30d · most recent YYYY-MM-DD"
     # per finding-group.
+    _stamp_predecessor_levers(drill_poles, findings, _wf_docs)
     for f in findings:
         wf_path = f.get("workflow_file", "")
         crit = crit_by_wf.get(wf_path, {})
