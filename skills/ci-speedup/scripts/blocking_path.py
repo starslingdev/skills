@@ -7670,6 +7670,48 @@ def _configured_empty_protection_line(doc: dict[str, Any]) -> str:
         "(observed), not a merge requirement.")
 
 
+def _gate_sample_window_note(cp: dict[str, Any]) -> str:
+    coverage = _as_dict(cp.get("gate_sample_coverage"))
+    elapsed = _num(coverage.get("elapsed_s"))
+    short_days = _num(coverage.get("short_window_days"))
+    if elapsed is None or elapsed < 0 or not short_days:
+        return ""
+    days = timedelta(seconds=elapsed) / timedelta(days=1)
+    if days < short_days:
+        span = (f"{days * 24:.1f} hours" if days < 1
+                else f"{math.floor(days * 10) / 10:.1f} days")
+        return (f" — ⚠️ **Short sample window:** the sampled PR commits span only {span}. "
+                f"Under {_count_noun(int(short_days), 'day')}, use the gate frequencies as "
+                "observations of this window")
+    return ""
+
+
+def _gate_check_sample_table(cp: dict[str, Any]) -> list[str]:
+    if not cp.get("gate_sample_coverage"):
+        return []
+    total = cp.get("check_present_n_pr")
+    minimum = cp.get("gate_min_count_for_ranking")
+    if type(total) is not int or total <= 0 or type(minimum) is not int or minimum <= 0:
+        return []
+    rows = []
+    for check in cp.get("checks") or []:
+        if check.get("required_reachable") is False:
+            continue
+        present = check.get("present_on")
+        last = check.get("pole_n")
+        if (type(present) is not int or type(last) is not int
+                or not 0 <= last <= present <= total):
+            continue
+        label = _flatten_cell(_clean_label(str(check.get("name") or "")))
+        confidence = f"low confidence (fewer than {minimum})" if present < minimum else ""
+        rows.append(f"> | `{label}` | {last / total:.0%} ({last}/{total}) "
+                    f"| {present}/{total} | {confidence} |")
+    if not rows:
+        return []
+    return [">", "> | Check | Finishes last | Sampled PR commits that ran it | Coverage |",
+            "> | --- | ---: | ---: | --- |", *rows, ">"]
+
+
 def _provenance_block(doc: dict[str, Any], repo: str, captured_at: str) -> list[str]:
     """Spell out WHERE the numbers come from: levels 1–2 are P50 from the committed
     ci-speedup audit (its own sample size + window + gate-sample completeness);
@@ -7854,6 +7896,7 @@ def _provenance_block(doc: dict[str, Any], repo: str, captured_at: str) -> list[
                  "full required suite, so it spans more PRs than the kept count alone "
                  "suggests")
     out.append(gate + ".")
+    out.extend(_gate_check_sample_table(cp))
     if len(_pv_modal) >= 2:
         _pv_label = " → ".join(f"`{m}`" for m in _pv_modal)
         out.append(f"> - **Gate chain:** the headline gate is the {_pv_label} "
@@ -10096,7 +10139,8 @@ def _metadata_table(doc: dict[str, Any], repo: str) -> list[str]:
         cap = cp.get("sample_job_list_read_cap")
         if isinstance(reads, int) and isinstance(cap, int):
             budget = f"; {reads}/{cap} job-list reads"
-        rows.append(("PR gate sample", f"{sample_size}: {reason}{span}{budget}"))
+        warning = _gate_sample_window_note(cp)
+        rows.append(("PR gate sample", f"{sample_size}: {reason}{span}{budget}{warning}"))
     if skill.startswith("installed:"):
         # Content-hash provenance for an installed skill copy (issue #2): not a
         # commit, so a plain identity string with NO commit permalink to fabricate.

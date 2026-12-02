@@ -73,6 +73,13 @@ the first and last sampled dates. #315, relanded by #333, centralizes the value
 in `pr_sample_contract.py`; it remains awaiting owner approval.
 
 **Approval status:** awaiting owner approval.
+
+A retained PR gate sample spanning less than three elapsed days gets a
+short-window warning (`gate_frequency_contract.GATE_SHORT_SAMPLE_DAYS`).
+Each gate row names the number of PR commits on which the check ran. It uses
+`GATE_MIN_COUNT_FOR_RANKING` to label presence below five commits as low
+confidence. The `% last` denominator stays the whole sampled PR cohort.
+
 ### `pr-candidate-pages`
 
 **Current value:** 12 pages per workflow
@@ -1089,6 +1096,7 @@ implementation lands.
   "pr-sample-span": {
     "decision": "pr-gate-span",
     "sources": {
+      "gate_frequency_contract.py:GATE_SHORT_SAMPLE_DAYS": 3,
       "pr_sample_contract.py:PR_SAMPLE_MIN_DISTINCT_DAYS": 5
     }
   },

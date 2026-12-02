@@ -13792,6 +13792,58 @@ def check_workflow_gate_frequency_matches(report: str, findings_path: Path | Non
     return Check(name, True, f"all {checked} gate-frequency claim(s) match populations{tail}")
 
 
+def check_gate_sample_coverage(report: str, findings_path: Path | None) -> Check:
+    """The PR data-basis warning and each row describe the recorded population."""
+    name = "PR gate rows disclose their window and per-check sample coverage"
+    if not findings_path or _is_static_only(report):
+        return Check(name, True, "no findings / static-only", skipped=True)
+    try:
+        data = json.loads(findings_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return Check(name, True, "findings unreadable", skipped=True)
+    cp = _as_dict(_as_dict(data).get("pr_critical_path"))
+    coverage = _as_dict(cp.get("gate_sample_coverage"))
+    if not coverage:
+        return Check(name, True, "no elapsed gate window recorded", skipped=True)
+
+    first_record = _vr_capture_time(cp.get("sample_span_first"))
+    last_record = _vr_capture_time(cp.get("sample_span_last"))
+    first = first_record[0] if first_record else None
+    last = last_record[0] if last_record else None
+    elapsed = _num(coverage.get("elapsed_s"))
+    cutoff = _num(coverage.get("short_window_days"))
+    if (first is None or last is None or elapsed is None or elapsed < 0
+            or elapsed != (last - first).total_seconds() or not cutoff):
+        return Check(name, False, "recorded elapsed window disagrees with its timestamps")
+    gate_row = next((line for line in report.splitlines()
+                     if line.startswith("| **PR gate sample** |")), "")
+    days = (last - first).total_seconds() / (24 * 60 * 60)
+    span = (f"{days * 24:.1f} hours" if days < 1
+            else f"{math.floor(days * 10) / 10:.1f} days")
+    warning = "**Short sample window:**"
+    if ((days < cutoff and f"{warning} the sampled PR commits span only {span}." not in gate_row)
+            or (days >= cutoff and warning in gate_row)):
+        return Check(name, False, "PR data-basis line has a missing or incorrect window warning")
+
+    total = cp.get("check_present_n_pr")
+    minimum = cp.get("gate_min_count_for_ranking")
+    if type(total) is not int or total <= 0 or type(minimum) is not int or minimum <= 0:
+        return Check(name, True, "window verified; no eligible per-check samples")
+    for row in _as_list(cp.get("checks")):
+        if row.get("required_reachable") is False:
+            continue
+        present, count = row.get("present_on"), row.get("pole_n")
+        if type(present) is not int or type(count) is not int:
+            continue
+        label = _flatten_cell(_strip_scope(str(row.get("name") or "")))
+        confidence = f"low confidence (fewer than {minimum})" if present < minimum else ""
+        rendered = (f"> | `{label}` | {count / total:.0%} ({count}/{total}) "
+                    f"| {present}/{total} | {confidence} |")
+        if rendered not in report:
+            return Check(name, False, f"missing or incorrect per-check coverage for {label!r}")
+    return Check(name, True, "window and per-check coverage agree with the retained sample")
+
+
 def check_gate_frequency_confidence(report: str, findings_path: Path | None) -> Check:
     """Ranked workflow frequencies need bound intervals, enough events, and a real span."""
     name = "gate-frequency ordering has enough events, span, and non-overlapping intervals"
@@ -19134,6 +19186,7 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_spine_heavy_check_disclosed(report, findings_path),
         check_workflow_gate_frequency_matches(report, findings_path),
         check_gate_frequency_confidence(report, findings_path),
+        check_gate_sample_coverage(report, findings_path),
         check_pole_groups_and_bottom_agree(report, findings_path),
         check_bimodal_pole_one_states_modes_and_slow_win(report, findings_path),
         check_pole_not_reframed_as_hygiene(report, findings_path),
