@@ -1712,6 +1712,141 @@ def test_one_file_controls_a_parallel_test_step(
     assert [check for check in checks if not check.skipped and not check.ok] == []
 
 
+def _run_opt115_step(monkeypatch, tmp_path, *, run, output, name=None, step_s=510,
+                     extra_steps=()):
+    """Run one captured `t32` step through collect: GitHub's real log layout (header,
+    echoed script, `shell:` line, endgroup, then the runner's own output), the
+    workflow step with or without a `name:`, and the timeline's display name."""
+    fixture = tmp_path / "parallel-test-files"
+    shutil.copytree(FIXTURE_ROOT / "serial-chain", fixture)
+    script = run.splitlines()
+    header = f"Run {script[0].strip()}"
+    yaml_step = (f"      - name: {name}\n        run: |\n" if name
+                 else "      - run: |\n") + "".join(f"          {line}\n" for line in script)
+    workflow = fixture / "workflows" / "ci.yml"
+    workflow.write_text(workflow.read_text(encoding="utf-8").replace(
+        "      - run: make test-32\n", yaml_step), encoding="utf-8")
+    responses_path = fixture / "responses.json"
+    recorded = json.loads(responses_path.read_text(encoding="utf-8"))
+    for jobs in recorded["jobs"].values():
+        for job in jobs:
+            if job["name"] != "t32":
+                continue
+            start = datetime.fromisoformat(job["started_at"].replace("Z", "+00:00"))
+            end = (start + timedelta(seconds=step_s)).isoformat().replace("+00:00", "Z")
+            job["completed_at"] = end
+            job["steps"][0].update(name=name or header, completed_at=end)
+            job["steps"] += [dict(job["steps"][0], name=extra) for extra in extra_steps]
+            recorded["logs"][str(job["id"])] = "\n".join([
+                f"{job['started_at']} ##[group]{header}",
+                *(f"{job['started_at']} {line}" for line in script),
+                f"{job['started_at']} shell: /usr/bin/bash -e {{0}}",
+                f"{job['started_at']} ##[endgroup]",
+                *(f"{end} {line}" for line in output),
+            ])
+    responses_path.write_text(json.dumps(recorded), encoding="utf-8")
+    run_root = tmp_path / "run"
+    run_root.mkdir()
+    doc, report, checks = run_fixture(fixture, monkeypatch, run_root)
+    return [row for row in doc["findings"] if row.get("pattern") == "OPT115"], doc, checks
+
+
+_JEST_TAIL = [
+    "Test Suites: 23 passed, 23 total",
+    "Tests:       402 passed, 402 total",
+    "Snapshots:   0 total",
+    "Time:        509.874 s",
+    "Ran all test suites.",
+]
+
+
+def test_named_jest_step_with_a_dominant_file_fires(monkeypatch, tmp_path):
+    """Greptile P1 (#548): a `run:` step with a `name:` is timed under that name, not
+    under `Run <command>`. Real Jest output prints a time only for files over the slow
+    threshold, so the fast files are untimed rows."""
+    hits, _doc, checks = _run_opt115_step(
+        monkeypatch, tmp_path, name="Run tests", run="pnpm jest --maxWorkers=3",
+        output=["PASS src/db/migrations.test.ts (480.12 s)",
+                "PASS src/api/users.test.ts (180.4 s)",
+                *(f"PASS src/unit/u{index}.test.ts" for index in range(20)),
+                "PASS src/__tests__/format.js", *_JEST_TAIL])
+    assert len(hits) == 1, "a named step's file timings were never joined to its step"
+    assert hits[0]["parallel_test_file"]["file_s"] == 480.12
+    assert [check for check in checks if not check.skipped and not check.ok] == []
+
+
+def test_named_step_with_an_ambiguous_join_is_withheld(monkeypatch, tmp_path):
+    """Two timeline steps carry the joined name: the step is not identified."""
+    fixture_hits, _doc, _checks = _run_opt115_step(
+        monkeypatch, tmp_path, name="Run tests", run="pnpm jest --maxWorkers=3",
+        extra_steps=["Run tests"],
+        output=["PASS src/a.test.ts (480 s)", "PASS src/b.test.ts (180 s)", *_JEST_TAIL])
+    assert fixture_hits == []
+
+
+@pytest.mark.parametrize("rows", [
+    # A path with a space is a real file the comparison must count (480 vs 400).
+    ["PASS src/a.test.ts (480 s)", "PASS src/slow suite/b.test.ts (400 s)",
+     "PASS src/c.test.ts (180 s)"],
+    # A failing file still ran for its printed time.
+    ["PASS src/a.test.ts (480 s)", "FAIL src/b.test.ts (400 s)",
+     "PASS src/c.test.ts (180 s)"],
+    # A row whose timing cannot be read leaves the file set incomplete.
+    ["PASS src/a.test.ts (480 s)", "PASS src/b.test.ts (6 m 40 s)",
+     "PASS src/c.test.ts (180 s)"],
+])
+def test_partial_jest_file_set_does_not_fake_dominance(monkeypatch, tmp_path, rows):
+    """Greptile P1 (#548): dropping a row it cannot parse turned a 1.2x ratio into
+    2.7x. Every file row counts, or the step is withheld."""
+    hits, _doc, _checks = _run_opt115_step(
+        monkeypatch, tmp_path, run="pnpm jest --maxWorkers=3", output=[*rows, *_JEST_TAIL])
+    assert hits == []
+
+
+def test_partial_vitest_file_set_does_not_fake_dominance(monkeypatch, tmp_path):
+    hits, _doc, _checks = _run_opt115_step(
+        monkeypatch, tmp_path, run="pnpm vitest run --max-workers=3",
+        output=[" RUN  v3.2.4 /work/app", "",
+                " ✓ src/a.test.ts (12 tests) 480.01s",
+                " ❯ src/slow suite/b.test.ts (5 tests | 1 failed) 400.20s",
+                " ✓ src/c.test.ts (9 tests) 180.00s", "",
+                " Test Files  1 failed | 2 passed (3)",
+                "      Tests  1 failed | 25 passed (26)",
+                "   Duration  509.90s (transform 1.20s, setup 0ms, collect 3.10s, "
+                "tests 1060.21s, environment 0ms, prepare 0.90s)"])
+    assert hits == []
+
+
+def test_multiline_vitest_step_from_the_issue_fires(monkeypatch, tmp_path):
+    """The issue's own shape: a `run: |` block continued with backslashes, and
+    Vitest's default reporter (v3 prints seconds, v1 milliseconds)."""
+    hits, _doc, checks = _run_opt115_step(
+        monkeypatch, tmp_path,
+        run="pnpm vitest run --file-parallelism --max-workers=3 \\\n"
+            "  src/a.test.ts src/b.test.ts src/c.test.ts",
+        output=[" RUN  v1.6.0 /work/app", "",
+                " ✓ src/a.test.ts  (12 tests) 480012ms",
+                " ✓ src/b.test.ts  (5 tests) 180004ms",
+                " ✓ src/c.test.ts  (9 tests) 60001ms", "",
+                " Test Files  3 passed (3)", "      Tests  26 passed (26)",
+                "   Duration  509.90s"])
+    assert len(hits) == 1, "the issue's multi-line vitest step was not read"
+    assert hits[0]["parallel_test_file"]["workers"] == 3
+    assert [check for check in checks if not check.skipped and not check.ok] == []
+
+
+def test_pytest_xdist_step_stays_quiet(monkeypatch, tmp_path):
+    """pytest-xdist prints per-test results and one session total, never per-file
+    timings: there is no file-level evidence to read, so nothing fires."""
+    hits, _doc, _checks = _run_opt115_step(
+        monkeypatch, tmp_path, run="python -m pytest -n 3 tests/",
+        output=["============================= test session starts ==============================",
+                "created: 3/3 workers", "3 workers [26 items]", "",
+                "........................                                                 [100%]",
+                "============================= 26 passed in 509.87s (0:08:29) ============================="])
+    assert hits == []
+
+
 def test_plain_go_test_output_routes_through_collect_with_passing_checks(
         monkeypatch, tmp_path):
     """Ordinary `go test ./...` output (no -v) reaches OPT88 end to end."""

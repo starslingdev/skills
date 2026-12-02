@@ -17,9 +17,14 @@ others, the step makes the other workers wait even though the runner is still
 allocated.
 
 **Detection**: Read Vitest or Jest file timings from the same captured step as
-a literal multi-worker invocation. The longest file must account for at least
-70% of the measured step wall and take at least twice the next file's time.
-Withhold for unknown worker counts and incomparable or duplicate timings.
+a literal multi-worker invocation, including one continued over several script
+lines. The step's timing comes from the timeline entry named by the workflow
+step's `name:`, or `Run <command>` when it has none. The longest file must
+account for at least 70% of the measured step wall and take at least twice the
+next timed file's time. Jest leaves files under its slow-test threshold
+untimed; those count as shorter than every timed file. Withhold for unknown
+worker counts, a file row that cannot be read, duplicate rows, and a step that
+cannot be matched to one timeline entry.
 
 **Modeled sizing**: Keep time outside the longest file's active window in the
 estimate. Redistributed tests take at least the larger of total file time
