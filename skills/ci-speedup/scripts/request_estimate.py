@@ -75,7 +75,8 @@ def _runs(f: Facts, n: int) -> int:
 def _pr_reads(f: Facts) -> int:
     """Job-list reads the 100-commit PR sample may spend (its own hard cap)."""
     if f.elapsed_window:
-        return PR_SAMPLE_JOB_LIST_READ_CAP
+        # The cap counts runs; each run read costs one request per job page.
+        return PR_SAMPLE_JOB_LIST_READ_CAP * f.job_pages
     return min(PR_SAMPLE_JOB_LIST_READ_CAP, PR_SAMPLE_TARGET * f.workflows * f.job_pages)
 
 
