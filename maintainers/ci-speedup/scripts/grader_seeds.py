@@ -76,6 +76,7 @@ TRIAGE_ALLOWLIST = {
     "default report holds back runner-minute-adding wall-clock levers": AUTO_SEED,
     "data basis disclosed; coverage gaps named, not silent": AUTO_SEED,                             # check_coverage_disclosed
     "PR gate sample stop reason matches its bounded collection facts": AUTO_SEED,                  # check_pr_sample_stop_reason
+    "PR gate rows disclose their window and per-check sample coverage": AUTO_SEED,                 # check_gate_sample_coverage
     "workflows missing from the sample are NAMED in the report": AUTO_SEED,                         # check_run_list_gaps_named
     "required-check advice is backed by both protection reads": AUTO_SEED,                         # check_required_check_advice_proof
     "report uses ASCII hyphens only (no em/en/figure/bar/minus dash)": AUTO_SEED,                   # check_no_typographic_dashes
@@ -215,6 +216,7 @@ CHECK_CLASS = {
     "default report holds back runner-minute-adding wall-clock levers": "fabricated-or-unsupported-finding",
     "data basis disclosed; coverage gaps named, not silent": "coverage-gap-dead-end",     # exact match (the spec's own no-silent-drop framing)
     "PR gate sample stop reason matches its bounded collection facts": "coverage-gap-dead-end",  # the stated sampling boundary disagrees with its collection facts
+    "PR gate rows disclose their window and per-check sample coverage": "coverage-gap-dead-end",  # a short gate window or a check's sample count is missing or misstated
     "workflows missing from the sample are NAMED in the report": "coverage-gap-dead-end",  # a workflow that vanished from the sample rendering as measured
     "required-check advice is backed by both protection reads": "fabricated-or-unsupported-finding",  # off-PR advice without both source reads is an unsupported authorization claim
     "report uses ASCII hyphens only (no em/en/figure/bar/minus dash)": "other",           # pure formatting, no semantic root-cause fits

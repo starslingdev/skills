@@ -72,7 +72,19 @@ temporary path mix. Five days covers most of a working week.
 the first and last sampled dates. #315, relanded by #333, centralizes the value
 in `pr_sample_contract.py`; it remains awaiting owner approval.
 
+**Short-window warning (#533, #544):** when the newest PR runs on the retained
+sampled commits were triggered less than 3 elapsed days apart
+(`gate_frequency_contract.GATE_SHORT_SAMPLE_DAYS`), the "PR gate sample"
+data-basis row says so and names the span. The provenance block then lists,
+for each gating check, how often it finished last and on how many sampled PR
+commits it ran, against the same PR cohort denominator. A check that ran on
+fewer than 5 commits (`GATE_MIN_COUNT_FOR_RANKING`, the
+`ranking-minimum-count` value) is labelled low confidence. The rows are
+capped under `rendered-row-caps`. Proposed: **keep 3 days and 5 commits**.
+The check makes no extra API calls; sampling by time is a separate change.
+
 **Approval status:** awaiting owner approval.
+
 ### `pr-candidate-pages`
 
 **Current value:** 12 pages per workflow
@@ -753,15 +765,16 @@ findings by wall-clock seconds saved per added runner-minute.**
 **Current value:** 12 rows each for Also noticed, promoted runner-minute findings,
 and the cost spine (`_ALSO_NOTICED_CAP`, `_TIER2_CAP`,
 `_RUNNER_MINUTE_SPINE_CAP`), the top 5 cost rows considered for unexplained
-spend (`_UNEXPLAINED_SPEND_TOP_N`), and 5 displayed withheld job names
-(`_WITHHELD_JOBS_SHOWN`).
+spend (`_UNEXPLAINED_SPEND_TOP_N`), 5 displayed withheld job names
+(`_WITHHELD_JOBS_SHOWN`), and 12 per-check PR gate coverage rows, most often
+last first (`_GATE_COVERAGE_ROWS_CAP`, #544).
 
 **Report statements:** visible row counts and every "+N more" disclosure.
 
 **Reason:** Twelve keeps each secondary section scannable while the hidden-row
 count preserves coverage honesty.
 
-**Proposed decision:** **Keep 12 / 12 / 12 / 5 / 5.** A cap may hide rows, never erase
+**Proposed decision:** **Keep 12 / 12 / 12 / 5 / 5 / 12.** A cap may hide rows, never erase
 them from findings or omit the hidden count.
 
 **Approval status:** awaiting owner approval.
@@ -1089,7 +1102,9 @@ implementation lands.
   "pr-sample-span": {
     "decision": "pr-gate-span",
     "sources": {
-      "pr_sample_contract.py:PR_SAMPLE_MIN_DISTINCT_DAYS": 5
+      "gate_frequency_contract.py:GATE_SHORT_SAMPLE_DAYS": 3,
+      "pr_sample_contract.py:PR_SAMPLE_MIN_DISTINCT_DAYS": 5,
+      "verify_report.py:_VR_GATE_SHORT_SAMPLE_DAYS": 3
     }
   },
   "pr-sample-target": {
@@ -1113,6 +1128,7 @@ implementation lands.
     },
     "sources": {
       "collect_runs.py:_POLE_RECUR_FLOOR": 2,
+      "verify_report.py:_VR_GATE_MIN_COUNT_FOR_RANKING": 5,
       "verify_report.py:_VR_POLE_RECUR_FLOOR": 2
     }
   },
@@ -1150,10 +1166,12 @@ implementation lands.
     "decision": "rendered-row-caps",
     "sources": {
       "blocking_path.py:_ALSO_NOTICED_CAP": 12,
+      "blocking_path.py:_GATE_COVERAGE_ROWS_CAP": 12,
       "blocking_path.py:_RUNNER_MINUTE_SPINE_CAP": 12,
       "blocking_path.py:_TIER2_CAP": 12,
       "blocking_path.py:_UNEXPLAINED_SPEND_TOP_N": 5,
       "blocking_path.py:_WITHHELD_JOBS_SHOWN": 5,
+      "verify_report.py:_VR_GATE_COVERAGE_ROWS_CAP": 12,
       "verify_report.py:_VR_RUNNER_MINUTE_SPINE_CAP": 12,
       "verify_report.py:_VR_TIER2_CAP": 12,
       "verify_report.py:_VR_UNEXPLAINED_SPEND_TOP_N": 5,

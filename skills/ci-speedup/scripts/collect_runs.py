@@ -55,6 +55,7 @@ from gate_frequency_contract import (
     GATE_BOOKKEEPING_CUTOFF_S as _GATE_BOOKKEEPING_CUTOFF_S,
     GATE_INTERVAL_Z as _GATE_INTERVAL_Z,
     GATE_MIN_COUNT_FOR_RANKING as _GATE_MIN_COUNT_FOR_RANKING,
+    GATE_SHORT_SAMPLE_DAYS,
 )
 from pr_sample_contract import (
     PR_SAMPLE_CANDIDATE_PAGE_CAP as _PR_CANDIDATE_PAGE_CAP,
@@ -5331,7 +5332,16 @@ def _sampling_provenance_fields(sample_diag: dict[str, Any]) -> dict[str, Any]:
     key-mapping (diag key -> doc key) is unit-testable: a typo here would silently
     zero out a coverage caveat in the report, which no end-to-end test would catch
     (collect() makes live gh calls, so it isn't exercised in the suite)."""
+    first = _parse_dt(sample_diag.get("span_first"))
+    last = _parse_dt(sample_diag.get("span_last"))
+    window = {}
+    if first is not None and last is not None and _utc(first) <= _utc(last):
+        window["gate_sample_coverage"] = {
+            "elapsed_s": (_utc(last) - _utc(first)).total_seconds(),
+            "short_window_days": GATE_SHORT_SAMPLE_DAYS,
+        }
     return {
+        **window,
         "sample_target": sample_diag["target"],
         "sample_complete": sample_diag["complete"],
         "sample_stop_reason": sample_diag.get(

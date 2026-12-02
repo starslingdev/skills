@@ -887,6 +887,12 @@ def test_offline_pipeline_scan_collect_render_verify(tmp_path):
     )
     assert run.returncode == 0, f"run.py failed:\nstdout={run.stdout}\nstderr={run.stderr}"
 
+    # This replay's recent runs are concentrated on one UTC day. Exercise the
+    # real collector and renderer before the common API-count and verify gates.
+    findings = json.loads(findings_path.read_text())
+    coverage = findings["pr_critical_path"].get("gate_sample_coverage", {})
+    assert 0 <= coverage.get("elapsed_s", -1) < 86400
+
     # M2: every COMMITTED corpus fixture the plain run REACHES must be CONSUMED.
     # Without this, an `allow_missing` fixture (contents / rulesets — whose absence
     # degrades gracefully rather than bumping gh_error_count) silently drops out of
@@ -1456,6 +1462,21 @@ def test_offline_pipeline_scan_collect_render_verify(tmp_path):
     assert render.returncode == 0, f"blocking_path.py failed:\n{render.stderr}"
     report = report_path.read_text(encoding="utf-8")
     assert report.strip()
+    gate_basis = next(line for line in report.splitlines() if line.startswith("| **PR gate sample** |"))
+    assert ("**Short sample window:** the newest PR runs on the sampled commits were "
+            "triggered within 2.0 hours of one another, under 3 days.") in gate_basis
+    low = "low confidence: ran on fewer than 5 commits"
+    assert f"| `verify` | 100% (3/3) | 3/3 | {low} |" in report
+    assert f"| `CI / test` | 0% (0/3) | 3/3 | {low} |" in report
+    for source, replacement, diagnosis in (
+        ("**Short sample window:**", "**Sample window:**", "incorrect window warning"),
+        ("| `verify` | 100% (3/3) | 3/3 |", "| `verify` | 100% (3/3) | 1/3 |",
+         "incorrect per-check coverage for 'verify'"),
+    ):
+        mutated_report = tmp_path / "mutated-coverage.md"
+        mutated_report.write_text(report.replace(source, replacement, 1))
+        rejected = _verify(mutated_report, findings_path, env)
+        assert rejected.returncode != 0 and diagnosis in rejected.stdout, rejected.stdout
     # The staged eval uses this same repository and replay. Its report check
     # must recognize the rendered first pole and fail when that drill is gone.
     evals = json.loads((_SKILL_DIR / "evals" / "evals.json").read_text(encoding="utf-8"))

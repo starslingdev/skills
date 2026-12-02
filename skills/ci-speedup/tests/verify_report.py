@@ -1886,6 +1886,14 @@ _VR_WITHHELD_PHRASES_BY_KEY = {
     _VR_OPT84_WITHHELD_DOC_KEY: _VR_OPT84_WITHHOLD_PHRASES,
 }
 _VR_WITHHELD_JOBS_SHOWN = 5
+# Mirrors `gate_frequency_contract.GATE_SHORT_SAMPLE_DAYS` and
+# `blocking_path._GATE_COVERAGE_ROWS_CAP`: the short-window cutoff and the per-check
+# coverage row cap are checked against these, never against the findings' own stamp.
+_VR_GATE_SHORT_SAMPLE_DAYS = 3
+_VR_GATE_COVERAGE_ROWS_CAP = 12
+# Mirrors `gate_frequency_contract.GATE_MIN_COUNT_FOR_RANKING`: the low-confidence label
+# is checked against this, never against the findings' `gate_min_count_for_ranking` stamp.
+_VR_GATE_MIN_COUNT_FOR_RANKING = 5
 # Prefixed to the reason when more than one gate held candidates back, and the
 # tie's own lead for when the top two held back the same number.
 _VR_WITHHELD_MODAL_LEAD = "most commonly, "
@@ -13792,6 +13800,106 @@ def check_workflow_gate_frequency_matches(report: str, findings_path: Path | Non
     return Check(name, True, f"all {checked} gate-frequency claim(s) match populations{tail}")
 
 
+def check_gate_sample_coverage(report: str, findings_path: Path | None) -> Check:
+    """The PR data-basis warning and each row describe the recorded population."""
+    name = "PR gate rows disclose their window and per-check sample coverage"
+    if not findings_path or _is_static_only(report):
+        return Check(name, True, "no findings / static-only", skipped=True)
+    try:
+        data = json.loads(findings_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return Check(name, True, "findings unreadable", skipped=True)
+    cp = _as_dict(_as_dict(data).get("pr_critical_path"))
+    coverage = _as_dict(cp.get("gate_sample_coverage"))
+    if not coverage:
+        return Check(name, True, "no elapsed gate window recorded", skipped=True)
+
+    first_record = _vr_capture_time(cp.get("sample_span_first"))
+    last_record = _vr_capture_time(cp.get("sample_span_last"))
+    first = first_record[0] if first_record else None
+    last = last_record[0] if last_record else None
+    elapsed = _num(coverage.get("elapsed_s"))
+    cutoff = _num(coverage.get("short_window_days"))
+    if (first is None or last is None or elapsed is None or elapsed < 0
+            or elapsed != (last - first).total_seconds()):
+        return Check(name, False, "recorded elapsed window disagrees with its timestamps")
+    if cutoff != _VR_GATE_SHORT_SAMPLE_DAYS:
+        return Check(name, False, f"recorded short-window cutoff {cutoff!r} is not the "
+                     f"{_VR_GATE_SHORT_SAMPLE_DAYS}-day report default")
+    gate_row = next((line for line in report.splitlines()
+                     if line.startswith("| **PR gate sample** |")), "")
+    seconds = (last - first).total_seconds()
+    days = seconds / (24 * 60 * 60)
+    span = (f"{days * 24:.1f} hours" if days < 1
+            else f"{math.floor(days * 10) / 10:.1f} days")
+    warning = "**Short sample window:**"
+    unit = "day" if _VR_GATE_SHORT_SAMPLE_DAYS == 1 else "days"
+    sentence = (f"{warning} the newest PR runs on the sampled commits were triggered "
+                f"within {span} of one another, under {_VR_GATE_SHORT_SAMPLE_DAYS} {unit}. "
+                "The gate frequencies describe that window only.")
+    if ((days < _VR_GATE_SHORT_SAMPLE_DAYS and sentence not in gate_row)
+            or (days >= _VR_GATE_SHORT_SAMPLE_DAYS and warning in gate_row)):
+        return Check(name, False, "PR data-basis line has a missing or incorrect window warning")
+
+    total = cp.get("check_present_n_pr")
+    minimum = cp.get("gate_min_count_for_ranking")
+    if type(total) is not int or total <= 0 or type(minimum) is not int or minimum <= 0:
+        return Check(name, True, "window verified; no eligible per-check samples")
+    if minimum != _VR_GATE_MIN_COUNT_FOR_RANKING:
+        return Check(name, False, f"recorded low-confidence minimum {minimum!r} is not the "
+                     f"{_VR_GATE_MIN_COUNT_FOR_RANKING}-commit report default")
+    eligible = []
+    for row in _as_list(cp.get("checks")):
+        if _as_dict(row).get("required_reachable") is False:
+            continue
+        present, count = row.get("present_on"), row.get("pole_n")
+        if type(present) is not int or type(count) is not int:
+            continue
+        if not 0 <= count <= present <= total:
+            return Check(name, False, f"check {row.get('name')!r} has impossible sample "
+                         f"counts ({count} last, {present} present, {total} total)")
+        eligible.append((row, present, count))
+    eligible.sort(key=lambda item: -item[2])
+    shown = eligible[:_VR_GATE_COVERAGE_ROWS_CAP]
+    expected = []
+    for row, present, count in shown:
+        label = _flatten_cell(_strip_scope(str(row.get("name") or "")))
+        confidence = (f"low confidence: ran on fewer than {minimum} commits"
+                      if present < minimum else "")
+        expected.append(f"> | `{label}` | {count / total:.0%} ({count}/{total}) "
+                        f"| {present}/{total} | {confidence} |")
+    # The table must hold exactly the expected rows, in order: no extra, duplicated
+    # or uncapped row may ride along with the required ones.
+    lines = report.splitlines()
+    header = "> | Check | Finishes last | Sampled PR commits that ran it | Coverage |"
+    starts = [i for i, line in enumerate(lines) if line == header]
+    if len(starts) > 1 or (starts and not expected):
+        return Check(name, False, "per-check coverage table appears where no rows are due "
+                     "or more than once")
+    actual = []
+    if starts:
+        for line in lines[starts[0] + 2:]:
+            if not line.startswith("> | "):
+                break
+            actual.append(line)
+    if actual != expected:
+        missing = [row for row in expected if row not in actual]
+        if missing:
+            label = missing[0].split("`")[1] if "`" in missing[0] else missing[0]
+            return Check(name, False, f"missing or incorrect per-check coverage for {label!r}")
+        return Check(name, False, f"per-check coverage table has {len(actual)} rows; "
+                     f"the retained sample gives {len(expected)}")
+    hidden = len(eligible) - len(shown)
+    if hidden:
+        noun = "more check" if hidden == 1 else "more checks"
+        if f"> _+{hidden} {noun} not shown;" not in report:
+            return Check(name, False, f"per-check coverage hides {hidden} row(s) without "
+                         "disclosing the count")
+    elif re.search(r"^> _\+\d+ more checks? not shown;", report, re.MULTILINE):
+        return Check(name, False, "per-check coverage claims hidden rows it does not have")
+    return Check(name, True, "window and per-check coverage agree with the retained sample")
+
+
 def check_gate_frequency_confidence(report: str, findings_path: Path | None) -> Check:
     """Ranked workflow frequencies need bound intervals, enough events, and a real span."""
     name = "gate-frequency ordering has enough events, span, and non-overlapping intervals"
@@ -19134,6 +19242,7 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_spine_heavy_check_disclosed(report, findings_path),
         check_workflow_gate_frequency_matches(report, findings_path),
         check_gate_frequency_confidence(report, findings_path),
+        check_gate_sample_coverage(report, findings_path),
         check_pole_groups_and_bottom_agree(report, findings_path),
         check_bimodal_pole_one_states_modes_and_slow_win(report, findings_path),
         check_pole_not_reframed_as_hygiene(report, findings_path),
