@@ -184,6 +184,8 @@ class _RequestEstimate(NamedTuple):
     graphql_high: int = 0
     graphql_remaining: int | None = None
     search_high: int = 0
+    budget_plan: "request_estimate.BudgetPlan | None" = None
+    budget_unavailable: bool = False
 
 
 class _RequestProbe:
@@ -191,6 +193,8 @@ class _RequestProbe:
 
     def __init__(self) -> None:
         self.requests = 0
+        # Core requests the pass may spend, once rate_limit has been read.
+        self.allocation: int | None = None
 
     def json(self, endpoint: str) -> dict:
         self.requests += 1
@@ -212,7 +216,7 @@ def _gh_json(endpoint: str) -> dict:
 def _estimate_data_pass(
         repo: str, *, with_logs: bool, target: int = 10,
         probe: _RequestProbe | None = None,
-        root: Path | None = None) -> _RequestEstimate:
+        root: Path | None = None, accept_estimate: bool = False) -> _RequestEstimate:
     """Estimate the bulk pass from four cheap, bounded probes.
 
     Every request family the collector issues is priced in `request_estimate.py`;
@@ -220,27 +224,46 @@ def _estimate_data_pass(
     bounded number of logs on every run."""
     import request_estimate  # local: imports the collector's constants
     probe = probe or _RequestProbe()
+    rate = probe.json("rate_limit")
+    resources = rate.get("resources") or {}
+    core = resources.get("core") or {}
+    graphql = resources.get("graphql") or {}
+    known_remaining = core.get("remaining")
+    remaining = max(0, int(known_remaining or 0))
+    # The existing confirmation threshold preserves half the quota by default.
+    # Explicit acceptance can use more, with a request reserve still left.
+    allocation = (request_estimate.rest_allocation(remaining, accepted=accept_estimate)
+                  if isinstance(known_remaining, int) else None)
+    # The three metadata probes below are paid out of the allocation.
+    probe.allocation = allocation
+    if allocation is not None and allocation < 3:
+        return _RequestEstimate(
+            0, 0, 0, 0, remaining, int(core.get("reset") or 0), probe.requests,
+            budget_unavailable=True)
     workflows = probe.json(f"repos/{repo}/actions/workflows?per_page=100")
     runs = probe.json(f"repos/{repo}/actions/runs?per_page=10")
     recent = runs.get("workflow_runs") if isinstance(runs.get("workflow_runs"), list) else []
     run_id = next((r.get("id") for r in recent if isinstance(r, dict) and r.get("id")), None)
     jobs = (probe.json(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")
             if run_id is not None else {"total_count": 0, "jobs": []})
-    rate = probe.json("rate_limit")
-
     facts = request_estimate.facts_from_probe(
         workflows, runs, jobs, root=root, with_logs=with_logs)
     totals = request_estimate.estimate(facts)
     probe_requests = probe.requests
-    resources = rate.get("resources") or {}
-    core = resources.get("core") or {}
-    graphql = resources.get("graphql") or {}
+    # /rate_limit does not use the primary REST quota. Subtract only the
+    # metadata probes made after reading the budget.
+    budget = allocation - (probe_requests - 1) if allocation is not None else None
+    plan = None
+    if budget is not None:
+        fitted = request_estimate.fit_sample(facts, budget)
+        if fitted is not None:
+            plan, totals = fitted
     graphql_remaining = graphql.get("remaining")
     return _RequestEstimate(
         request_low=probe_requests + totals.json_low,
         request_high=probe_requests + totals.json_high,
         log_low=totals.log_low, log_high=totals.log_high,
-        remaining=max(0, int(core.get("remaining") or 0)),
+        remaining=remaining,
         reset_epoch=max(0, int(core.get("reset") or 0)),
         probe_requests=probe_requests,
         request_ceiling=probe_requests + totals.json_ceiling,
@@ -249,7 +272,8 @@ def _estimate_data_pass(
         graphql_high=totals.graphql_high,
         graphql_remaining=(int(graphql_remaining)
                            if isinstance(graphql_remaining, int) else None),
-        search_high=totals.search_high,
+        search_high=totals.search_high, budget_plan=plan,
+        budget_unavailable=(budget is not None and plan is None),
     )
 
 
@@ -261,6 +285,8 @@ def _confirm_request_budget(
     firing on every workflow) is printed and recorded, never gated on: it is not
     a realistic figure, and stopping on it would stop most mid-size scans."""
     quota_high = estimate.request_high + estimate.log_high
+    if estimate.budget_plan is not None:
+        return True
     if quota_high <= estimate.remaining / 2 or explicitly_accepted:
         return True
     # An agent or redirected run must never hang on input(). Its rerun command
@@ -437,19 +463,49 @@ def main(argv: list[str] | None = None) -> int:
     # Price the bulk data pass only after every local input is valid, so a
     # malformed account export never costs the user preflight API reads.
     request_estimate: _RequestEstimate | None = None
+    fallback_budget: int | None = None
     request_probe = _RequestProbe()
     offline_replay = bool(os.environ.get("CI_SPEEDUP_GH_FIXTURES"))
     if args.repo and not args.verify_branch and not offline_replay:
         try:
             request_estimate = _estimate_data_pass(
                 args.repo, with_logs=args.with_logs, target=args.target,
-                probe=request_probe, root=Path(args.root))
+                probe=request_probe, root=Path(args.root),
+                accept_estimate=args.accept_request_estimate)
         except (OSError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
             # A failed cheap probe must not turn an otherwise usable collector into a
             # static-only run. Collection keeps its existing loud partial-state path.
-            print(f"Data-pass request estimate unavailable ({e}).", file=sys.stderr)
+            if request_probe.allocation is None:
+                print(f"Data-pass request estimate unavailable ({e}). REST quota unknown: "
+                      "collecting the normal sample without a request budget.",
+                      file=sys.stderr)
+            else:
+                # The quota was read before a metadata probe failed: keep its cap.
+                # /rate_limit itself does not spend the core quota.
+                fallback_budget = request_probe.allocation - (request_probe.requests - 1)
+                if fallback_budget < 1:
+                    print(f"Data-pass request estimate unavailable ({e}), and the "
+                          "remaining REST budget is spent. Wait for the quota reset "
+                          "before collecting.", file=sys.stderr)
+                    return 1
+                print(f"Data-pass request estimate unavailable ({e}). Collecting the "
+                      f"normal sample within {fallback_budget} reserved REST requests.",
+                      file=sys.stderr)
         else:
             print(_estimate_line(request_estimate), flush=True)
+            if request_estimate.budget_unavailable:
+                print("The remaining REST budget cannot fit even the smallest sample. "
+                      "Wait for the quota reset before collecting.", file=sys.stderr)
+                return 1
+            plan = request_estimate.budget_plan
+            if plan is not None and plan.reduced:
+                print(
+                    f"REST quota shortened the sample to {plan.max_runs} runs per workflow "
+                    f"and at most {plan.pr_job_list_read_cap} PR job-list reads."
+                    + ("" if args.accept_request_estimate else
+                       " With the user's yes, rerun with --accept-request-estimate to "
+                       "spend all but a reserve of the remaining quota."),
+                    flush=True)
             if not _confirm_request_budget(
                     request_estimate,
                     explicitly_accepted=args.accept_request_estimate):
@@ -569,6 +625,15 @@ def main(argv: list[str] | None = None) -> int:
         ]
         if args.repo:
             collect_cmd += ["--repo", args.repo]
+        plan = request_estimate.budget_plan if request_estimate is not None else None
+        if plan is not None:
+            collect_cmd += [
+                "--max-runs", str(plan.max_runs),
+                "--pr-job-list-read-cap", str(plan.pr_job_list_read_cap),
+                "--rest-request-budget", str(plan.request_budget),
+            ]
+        elif fallback_budget is not None:
+            collect_cmd += ["--rest-request-budget", str(fallback_budget)]
         if args.with_logs:
             collect_cmd.append("--with-logs")
             # Save the long-pole job logs alongside the FINAL findings JSON (not the
@@ -611,6 +676,22 @@ def main(argv: list[str] | None = None) -> int:
                 "graphql_high": request_estimate.graphql_high,
                 "search_high": request_estimate.search_high,
             }
+        if plan is not None and isinstance(ds, dict):
+            ds["request_budget"] = {
+                **(ds.get("request_budget") if isinstance(ds.get("request_budget"), dict)
+                   else {}),
+                "rest_request_budget": plan.request_budget,
+                "estimated_rest_requests": plan.expected_requests,
+                "max_runs": plan.max_runs,
+                "pr_job_list_read_cap": plan.pr_job_list_read_cap,
+                "reduced": plan.reduced,
+            }
+        if isinstance(ds, dict) and isinstance(ds.get("api_usage"), dict):
+            usage = ds["api_usage"]
+            usage["preflight_rest_requests"] = request_probe.requests
+            if (request_estimate is not None and usage.get("graphql_remaining") is None
+                    and usage.get("graphql_requests") == 0):
+                usage["graphql_remaining"] = request_estimate.graphql_remaining
         if account_weekly is not None:
             data["account_weekly"] = account_weekly
         if skill_release is not None:
