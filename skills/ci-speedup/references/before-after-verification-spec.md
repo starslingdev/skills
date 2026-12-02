@@ -1,5 +1,22 @@
 # Before/After speedup verification — methodology (v1)
 
+## Contents
+
+- [Problem](#problem)
+- [Goal](#goal)
+- [Where it fits — a new phase 7 (post-fix verification)](#where-it-fits--a-new-phase-7-post-fix-verification)
+- [Measurement design](#measurement-design)
+- [Comparability and disclosure contract](#comparability-and-disclosure-contract)
+- [Disclaimers — mandatory, auto-included](#disclaimers--mandatory-auto-included)
+- [Triggering the runs (Decision 3)](#triggering-the-runs-decision-3)
+- [Trigger and resume contract (2026-09-08 amendment)](#trigger-and-resume-contract-2026-09-08-amendment)
+- [Fetching + computing "after"](#fetching--computing-after)
+- [Output (rendered in the close, plain-English)](#output-rendered-in-the-close-plain-english)
+- [Cost, automation, and configuration (Decisions 4 & 5)](#cost-automation-and-configuration-decisions-4--5)
+- [Edge cases](#edge-cases)
+- [Decisions (locked)](#decisions-locked)
+- [Implementation map](#implementation-map)
+
 **Status:** implemented. The six design decisions are **locked** (see
 "Decisions" below); this is the methodology contract for ci-speedup's built-in
 post-fix verification phase.

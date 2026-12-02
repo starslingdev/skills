@@ -12,6 +12,14 @@ rate. The dimensions below are adapted from Anthropic's own review tooling
 and evals guidance (rubric specificity, false-positive mitigation, inter-judge
 agreement).
 
+**When it runs.** Not one of the six run phases: a user's run, interactive or headless,
+never spawns it (the phase-5 gate is the per-run check). Before a report ships as a
+worked example, hostile, **independent** subagents re-derive every finding against the
+real repo clone (assume each finding is WRONG until proven):
+**actionability** (a real, addressable CI-config cause, not "fix your code"),
+**evidence-verifies-the-headline-claim** (aggregate, not cherry-picked), causal sizing,
+severity calibration, ≥2-pass agreement; a one-pass-only finding is cut or escalated.
+
 Give these to each review subagent verbatim. For EVERY finding (ranked,
 advisory, and manual-review), answer each as an adversarial question; a single
 "no" is a defect.
