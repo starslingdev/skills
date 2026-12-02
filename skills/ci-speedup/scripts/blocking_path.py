@@ -4841,14 +4841,13 @@ def _parse_log(text: str,
         }
     if vendored_build_leaf is not None:
         return vendored_build_leaf
-    if dependency_hit_leaf is not None:
-        return dependency_hit_leaf
-    for pattern in _REGISTERED_PATTERNS.values():
+    # A registered detector's guarded leaf ranks below every built-in leaf.
+    for pattern in (() if dependency_hit_leaf is not None else _REGISTERED_PATTERNS.values()):
         if pattern.log_guard is not None and (guard := pattern.log_guard(lines)):
             return guard
         if pattern.raw_log_guard is not None and (guard := pattern.raw_log_guard(text)):
             return guard
-    return None
+    return dependency_hit_leaf
 
 
 # --------------------------------------------------------------------------- #
