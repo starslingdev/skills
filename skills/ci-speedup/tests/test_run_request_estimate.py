@@ -47,6 +47,100 @@ def test_probe_estimates_requests_and_logs_within_its_stated_range(monkeypatch):
     assert estimate.probe_requests == 4
 
 
+def test_low_quota_plans_a_smaller_sample_and_reads_quota_first(monkeypatch, tmp_path, capsys):
+    endpoints = []
+    responses = {
+        "rate_limit": {"resources": {
+            "core": {"remaining": 950, "reset": 2_000_000_000},
+            "graphql": {"remaining": 4800},
+        }},
+        "repos/o/r/actions/workflows?per_page=100": {
+            "total_count": 5, "workflows": [{"id": i} for i in range(1, 6)]},
+        "repos/o/r/actions/runs?per_page=10": {
+            "total_count": 600, "workflow_runs": [{"id": 101}]},
+        "repos/o/r/actions/runs/101/jobs?per_page=100": {
+            "total_count": 6, "jobs": [{}] * 6},
+    }
+
+    def fake(endpoint):
+        endpoints.append(endpoint)
+        return responses[endpoint]
+
+    monkeypatch.setattr(run_mod, "_gh_json", fake)
+    estimate = run_mod._estimate_data_pass("o/r", with_logs=False)
+    assert endpoints[0] == "rate_limit"
+    plan = getattr(estimate, "budget_plan", None)
+    assert plan and plan.max_runs < 20 and plan.pr_job_list_read_cap < 1200
+    assert plan.request_budget <= 950 / 2
+    assert plan.expected_requests <= plan.request_budget
+
+    monkeypatch.setattr(run_mod.sys, "stdin", _NotTTY())
+
+    def fake_step(cmd, *, capture_stdout):
+        if any(str(part).endswith("scan.py") for part in cmd):
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"findings": []}')
+        if any(str(part).endswith("collect_runs.py") for part in cmd):
+            assert cmd[cmd.index("--max-runs") + 1] == str(plan.max_runs)
+            assert cmd[cmd.index("--pr-job-list-read-cap") + 1] == str(plan.pr_job_list_read_cap)
+            assert cmd[cmd.index("--rest-request-budget") + 1] == str(plan.request_budget)
+            out = Path(cmd[cmd.index("--out") + 1])
+            doc = json.loads(out.read_text())
+            doc["data_sources"] = {"gh_query_count": 10, "api_usage": {
+                "rest_core_requests": 9, "rest_search_requests": 0,
+                "rest_remaining": 938, "graphql_requests": 1,
+                "graphql_points": 3, "graphql_remaining": 4797,
+            }}
+            out.write_text(json.dumps(doc))
+        return subprocess.CompletedProcess(cmd, 0, stdout="")
+
+    monkeypatch.setattr(run_mod, "_step", fake_step)
+    path = tmp_path / "findings.json"
+    assert run_mod.main([
+        "--root", str(tmp_path), "--out", str(path), "--repo", "o/r",
+        "--skill-commit-sha", "deadbee", "--commit-sha", "cafef00",
+    ]) == 0
+    doc = json.loads(path.read_text())
+    assert doc["data_sources"]["request_budget"]["reduced"] is True
+    output = capsys.readouterr().out
+    assert "REST quota shortened the sample" in output
+    assert "REST requests: 13 (9 core, 0 search, 4 preflight)" in output
+    assert "GraphQL points: 3. GraphQL quota remaining: 4797." in output
+
+
+def test_running_collection_stays_inside_its_concurrent_rest_cap(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    import collect_runs as cr
+
+    monkeypatch.delenv("CI_SPEEDUP_GH_FIXTURES", raising=False)
+    monkeypatch.delenv("CI_SPEEDUP_GH_RECORD", raising=False)
+    client = cr.GhClient()
+    client.rest_request_budget = 2
+    calls = []
+
+    def serve(cmd, **kwargs):
+        calls.append(cmd)
+        if "graphql" in cmd:
+            assert "rateLimit { cost remaining }" in cmd[-1]
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout='{"data": {"rateLimit": {"cost": 3, "remaining": 4997}}}')
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout="HTTP/2.0 200 OK\nx-ratelimit-remaining: 190\n\n{}")
+
+    monkeypatch.setattr(cr.subprocess, "run", serve)
+    assert client.graphql("query { viewer { login } }") is not None
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        returned = list(pool.map(client.json, [f"repos/o/r/actions/runs/{i}/jobs"
+                                               for i in range(8)]))
+    assert len(calls) == 3
+    assert sum(value is not None for value in returned) == 2
+    assert client.api_usage() == {
+        "rest_core_requests": 2, "rest_search_requests": 0, "rest_remaining": 190,
+        "graphql_requests": 1, "graphql_points": 3, "graphql_remaining": 4997,
+        "rest_budget_exhausted": True,
+    }
+
+
 def test_large_estimate_requires_confirmation_before_the_data_pass(monkeypatch):
     estimate = run_mod._RequestEstimate(
         request_low=80, request_high=120, log_low=0, log_high=5,
