@@ -5023,3 +5023,72 @@ def test_all_short_unscoped_sample_keeps_its_most_frequent_last_finisher(
     assert "`gate`" in report
     failures = [check for check in checks if not check.skipped and not check.ok]
     assert failures == [], [(check.name, check.detail) for check in failures]
+
+
+@pytest.mark.parametrize(("mode", "expected"), [
+    ("positive", "pytest-startup-collection"),
+    ("xdist", "pytest-startup-collection"),
+    ("short", None),
+    ("tests-dominate", None),
+    ("quiet", "pytest-startup-bound"),
+    ("build-dominant", "pytest-startup-collection"),
+])
+def test_pytest_startup_leaf_distinguishes_observed_segments(
+        monkeypatch, tmp_path, mode, expected):
+    fixture = tmp_path / "pytest-startup"
+    shutil.copytree(FIXTURE_ROOT / "serial-chain", fixture)
+    (fixture / "pytest.ini").write_text(
+        "[pytest]\naddopts = -n 2 --dist load -p no:telemetry\n", encoding="utf-8")
+    (fixture / "conftest.py").write_text(
+        "from server import create_app\napp = create_app()\n", encoding="utf-8")
+    responses_path = fixture / "responses.json"
+    recorded = json.loads(responses_path.read_text(encoding="utf-8"))
+    for jobs in recorded["jobs"].values():
+        for job in jobs:
+            if job["name"] != "t32":
+                continue
+            command = "npm run build" if mode == "build-dominant" else "pytest -q" if mode == "quiet" else "pytest"
+            job["steps"][0]["name"] = f"Run {command}"
+            start = datetime.fromisoformat(job["started_at"].replace("Z", "+00:00"))
+
+            def stamp(seconds):
+                return (start + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
+
+            startup = 20 if mode == "short" else 65
+            running = 80 if mode == "tests-dominate" else 12
+            banner = "============================= test session starts =============================="
+            collection = "2 workers [14 items]" if mode == "xdist" else "collected 14 items"
+            summary = f"============================= 14 passed in {startup + running:.2f}s =============================="
+            rows = [(0, f"##[group]Run {command}"), (0, command), (0, "##[endgroup]")]
+            if mode != "quiet":
+                rows.extend([(1, banner), (1 + startup, collection)])
+            rows.append((1 + startup + running, summary))
+            if mode == "positive":
+                rows.extend([(100, banner), (180, collection), (190, summary)])
+            recorded["logs"][str(job["id"])] = "\n".join(
+                f"{stamp(seconds)} {line}" for seconds, line in rows)
+    responses_path.write_text(json.dumps(recorded), encoding="utf-8")
+    run_root = tmp_path / "run"
+    run_root.mkdir()
+
+    doc, report, checks = run_fixture(fixture, monkeypatch, run_root)
+    startup_leaves = [
+        entry["leaf_fix_key"] for entry in (doc.get("data_bundle") or {}).get("logs", [])
+        if str(entry.get("leaf_fix_key") or "").startswith("pytest-startup-")
+    ]
+    assert startup_leaves == ([expected] if expected else []), mode
+    if mode == "quiet":
+        assert "OPT78 withheld" in report
+        assert "collection boundary" in report
+    elif expected:
+        assert ("80.0s" if mode == "positive" else "65.0s") in report
+        if mode == "build-dominant":
+            assert "secondary observation" in report.lower()
+        else:
+            assert "no:telemetry" in report
+            assert "conftest.py" in report
+        assert "14 items" in report
+        findings_path = run_root / fixture.name / "findings.json"
+        tampered = report.replace("14 items", "141 items")
+        assert not vr.check_detector_leaf_agrees_with_dominant_category(tampered, findings_path).ok
+    assert [check for check in checks if not check.skipped and not check.ok] == []

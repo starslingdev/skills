@@ -9728,7 +9728,13 @@ def _read_test_runner_isolation(root: Path) -> dict[str, Any]:
     still on. Never raises: whatever the read hits, the rest of the scan must
     run, so an unexpected failure yields a block the consumer withholds on."""
     try:
-        return _read_test_runner_isolation_unguarded(root)
+        from pytest_startup import read_config as _read_pytest_startup_config
+
+        isolation = _read_test_runner_isolation_unguarded(root)
+        pytest_config = _read_pytest_startup_config(root)
+        if pytest_config:
+            isolation["pytest"] = pytest_config
+        return isolation
     except Exception as e:  # noqa: BLE001 — fail closed, never take the scan down
         # NEVER silently: a crashed reader and a genuinely huge monorepo both
         # withhold the lever, and without this line they are indistinguishable —

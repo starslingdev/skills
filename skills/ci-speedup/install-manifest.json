@@ -33,6 +33,7 @@
     "scripts/log_level.py",
     "scripts/pr_lifecycle.py",
     "scripts/pr_sample_contract.py",
+    "scripts/pytest_startup.py",
     "scripts/record_timing.py",
     "scripts/request_estimate.py",
     "scripts/run.py",

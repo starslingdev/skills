@@ -1,0 +1,130 @@
+"""Read pytest startup and collection evidence without executing repository code."""
+
+from __future__ import annotations
+
+import ast
+from collections.abc import Callable, Iterable
+import configparser
+from datetime import datetime
+from pathlib import Path
+import re
+import shlex
+from typing import Any
+
+OPT78_STARTUP_FLOOR_S = 30.0
+
+_SESSION = re.compile(r"^=+\s*test session starts\s*=+$")
+_COLLECTION = re.compile(
+    r"^(?:collected [1-9]\d* items?|[1-9]\d* workers? \[[1-9]\d* items?\])$"
+)
+_END = re.compile(
+    r"^=+\s*(?P<counts>[0-9][^=]*)\s+in \d+(?:\.\d+)?s\s*=+$"
+)
+_FINISH_COUNT = re.compile(r"\b[1-9]\d* (?:passed|failed|xfailed|xpassed|errors?)\b")
+_COMMAND = re.compile(r"^##\[group\]Run\s+[^\r\n]*\bpytest(?:\s|$)")
+
+
+def split(text: str, clean_lines: list[str],
+          parse_stamp: Callable[[str], datetime | None]) -> tuple[dict[str, Any] | None, bool]:
+    """Return the slowest fully measured pytest session and whether one was seen."""
+    if "test session starts" not in text and "pytest" not in text:
+        return None, False
+    rows = [(raw, clean.strip()) for raw, clean in zip(text.splitlines(), clean_lines)]
+    recognized = False
+    start: tuple[str, datetime | None] | None = None
+    collected: tuple[str, datetime | None] | None = None
+    slowest: dict[str, Any] | None = None
+    incomplete = False
+    for raw, line in rows:
+        if line.startswith("##[group]Run "):
+            recognized |= bool(_COMMAND.search(line))
+            if start is not None:
+                incomplete = True
+            start = collected = None
+        elif _SESSION.fullmatch(line):
+            recognized = True
+            if start is not None:
+                incomplete = True
+            start = (raw, parse_stamp(raw.split(" ", 1)[0]))
+            collected = None
+        elif start is not None and _COLLECTION.fullmatch(line) and collected is None:
+            collected = (raw, parse_stamp(raw.split(" ", 1)[0]))
+        elif start is not None and (summary := _END.fullmatch(line)):
+            if not _FINISH_COUNT.search(summary.group("counts")):
+                continue
+            finish = parse_stamp(raw.split(" ", 1)[0])
+            if not (collected and start[1] and collected[1] and finish
+                    and start[1] < collected[1] < finish):
+                incomplete = True
+            else:
+                startup = (collected[1] - start[1]).total_seconds()
+                tests = (finish - collected[1]).total_seconds()
+                if slowest is None or startup + tests > slowest["wall"]:
+                    slowest = {"startup": startup, "tests": tests, "wall": startup + tests,
+                               "evidence": [start[0], collected[0], raw]}
+            start = collected = None
+    return (None if incomplete or start is not None else slowest), recognized
+
+
+def _option_lines(root: Path) -> Iterable[tuple[str, str]]:
+    for filename, section in (("pytest.ini", "pytest"), ("setup.cfg", "tool:pytest"),
+                              ("tox.ini", "pytest"), ("pyproject.toml", "")):
+        path = root / filename
+        try:
+            if not path.is_file() or path.is_symlink():
+                continue
+            text = path.read_text(encoding="utf-8")
+            if filename == "pyproject.toml":
+                import tomllib
+                pytest = tomllib.loads(text).get("tool", {}).get("pytest", {})
+                value = (pytest.get("ini_options") or pytest).get("addopts", "")
+                if isinstance(value, list) and all(isinstance(v, str) for v in value):
+                    value = shlex.join(value)
+            else:
+                config = configparser.ConfigParser(interpolation=None)
+                config.read_string(text)
+                value = config.get(section, "addopts", fallback="")
+        except (OSError, ValueError, ImportError, configparser.Error, AttributeError):
+            continue
+        if isinstance(value, str) and value:
+            yield filename, value
+
+
+def read_config(root: Path) -> dict[str, Any]:
+    """Return source-attributed config clues only. Log timing owns admission."""
+    options: list[str] = []
+    for filename, addopts in _option_lines(root):
+        try:
+            tokens = shlex.split(addopts)
+        except ValueError:
+            continue
+        for index, token in enumerate(tokens):
+            value = None
+            if token in {"-n", "--numprocesses", "--dist", "-p"} and index + 1 < len(tokens):
+                value = tokens[index + 1]
+            elif token.startswith(("--numprocesses=", "--dist=", "-pno:", "-n")):
+                value = token.split("=", 1)[-1] if token.startswith("--") else token[2:]
+            if value is None:
+                continue
+            if token.startswith("-p"):
+                if re.fullmatch(r"no:[A-Za-z0-9_.-]+", value):
+                    options.append(f"{filename}: -p {value}")
+            elif re.fullmatch(r"[A-Za-z0-9_-]+", value):
+                flag = "--dist" if token.startswith("--dist") else "-n"
+                options.append(f"{filename}: {flag} {value}")
+    conftest = root / "conftest.py"
+    try:
+        parsed = (ast.parse(conftest.read_text(encoding="utf-8"))
+                  if conftest.is_file() and not conftest.is_symlink() else None)
+    except (OSError, SyntaxError, ValueError):
+        parsed = None
+    calls = {"create_app", "build_app", "make_app", "create_all"}
+    for statement in parsed.body if parsed is not None else []:
+        if not isinstance(statement, (ast.Assign, ast.AnnAssign, ast.Expr)):
+            continue
+        if isinstance(statement.value, ast.Call):
+            call = statement.value.func
+            name = getattr(call, "id", None) or getattr(call, "attr", None)
+            if name in calls:
+                options.append(f"root conftest.py: module-level {name}() call")
+    return {"notes": list(dict.fromkeys(options))} if options else {}

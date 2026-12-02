@@ -16309,6 +16309,8 @@ _VR_LEAF_STEP_CATEGORY: dict[str, str | frozenset[str]] = {
     "vitest-v8-coverage": "test",
     "vitest-isolate-pool": "test",
     "vitest-import-bound": "test",
+    "pytest-startup-collection": "test",
+    "pytest-startup-bound": "test",
     "playwright-parallel": "test",
     "pytest-no-xdist": "test",
     "per-invocation-startup": "test",
@@ -16357,6 +16359,49 @@ def _pole_dominant_categories(findings_path: Path | None) -> dict[tuple[str, str
     return out
 
 
+def _pytest_startup_evidence_error(body: str, workflow: str, check: str,
+                                   findings_path: Path) -> str:
+    """Recompute the quoted pytest phase lengths and ground them in the stored run."""
+    evidence = re.search(
+        r"^\s*(\S+)\s+=+\s*test session starts\s*=+$\n"
+        r"^\s*(\S+)\s+(?:collected [1-9]\d* items?|"
+        r"[1-9]\d* workers? \[[1-9]\d* items?\])$\n"
+        r"^\s*(\S+)\s+=+\s*[1-9]\d* .+\sin \d+(?:\.\d+)?s\s*=+$",
+        body, flags=re.MULTILINE)
+    if evidence is None:
+        return "pytest startup is missing the quoted session, collection, or finish line"
+    times = [_vr_capture_time(evidence.group(i)) for i in (1, 2, 3)]
+    if any(time is None for time in times):
+        return "pytest startup evidence contains an unreadable timestamp"
+    start, collected, end = (time[0] for time in times)
+    startup_s = (collected - start).total_seconds()
+    test_s = (end - collected).total_seconds()
+    note = (f"pytest startup and collection observed at {startup_s:.1f}s, "
+            f"followed by {test_s:.1f}s of tests")
+    if note not in body or not startup_s > test_s > 0:
+        return "pytest startup phase times disagree with the quoted boundaries"
+    data, err = _load_findings_doc(findings_path)
+    if err or uw is None:
+        return ""
+    bundle = _as_dict(data.get("data_bundle"))
+    for entry in _as_list(bundle.get("logs")):
+        entry = _as_dict(entry)
+        if (_cmp_name(str(entry.get("check", ""))) != _cmp_name(check)
+                or Path(str(entry.get("workflow_file", ""))).name != Path(workflow).name
+                or not bundle.get("logs_dir") or not entry.get("file")):
+            continue
+        path = Path(str(bundle["logs_dir"])) / Path(str(entry["file"])).name
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        corpus = {_ground_transform(line).strip() for line in raw.splitlines()}
+        if any(line.strip() not in corpus for line in evidence.group(0).strip().splitlines()):
+            return "pytest startup quotes a boundary absent from the captured job log"
+        break
+    return ""
+
+
 def check_detector_leaf_agrees_with_dominant_category(report: str,
                                                       findings_path: Path | None) -> Check:
     """**The off-category leaf-hijack class (issue #16).** A rendered pole's crowned MEASURED
@@ -16381,6 +16426,11 @@ def check_detector_leaf_agrees_with_dominant_category(report: str,
     unmapped: list[str] = []
     for wf, check, body in _pole_header_sections(report):
         m = _VR_LEAF_CROWN_RE.search(body)
+        if ((m and m.group(1) == "pytest-startup-collection")
+                or "`pytest-startup-collection`" in body):
+            problem = _pytest_startup_evidence_error(body, wf, check, findings_path)
+            if problem:
+                bad.append(f"`{wf}` ▸ {check}: {problem}")
         if not m:
             continue
         fk = m.group(1)

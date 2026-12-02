@@ -3130,6 +3130,39 @@ def _runtime_ts_loader_leaf(
     }
 
 
+def _pytest_startup_leaf(text: str, lines: list[str],
+                         iso: dict[str, Any] | None) -> dict[str, Any] | None:
+    from pytest_startup import OPT78_STARTUP_FLOOR_S, split
+
+    measured, recognized = split(text, lines, _cache_path_stamp)
+    if measured is None:
+        if not recognized:
+            return None
+        return {
+            "fix_key": "pytest-startup-bound",
+            "unit_label": "OPT78 withheld: the pytest session or collection boundary "
+                          "could not be read with timestamps from the measured test step",
+            "deeper": [],
+        }
+    startup, tests = measured["startup"], measured["tests"]
+    if startup <= OPT78_STARTUP_FLOOR_S or startup <= tests:
+        return None
+    notes = _as_dict((iso or {}).get("pytest")).get("notes") or []
+    return {
+        "fix_key": "pytest-startup-collection",
+        "unit_label": f"pytest startup and collection observed at {startup:.1f}s, "
+                      f"followed by {tests:.1f}s of tests",
+        "evidence": measured["evidence"],
+        "config_fact": "Pytest config clues: " + " · ".join(notes) if notes else "",
+        "magnitude": {"label": "pytest startup and collection", "value": round(startup, 1),
+                      "unit": "s"},
+        "deeper": [{"rows": [("startup and collection", startup, None),
+                              ("run the tests", tests, None)],
+                     "blocker_note": "Observed startup is an uncredited ceiling on any saving.",
+                     "pct_of": "sum"}],
+    }
+
+
 def _parse_log(text: str,
                iso: dict[str, Any] | None = None,
                cache_path_sample: dict[str, Any] | None = None,
@@ -3300,9 +3333,11 @@ def _parse_log(text: str,
          if (m := re.search(r"Duration +([\d.]+)s \(transform ([\d.]+)s, setup "
                             r"[\d.]+m?s, import ([\d.]+)s, tests ([\d.]+)s", l))),
         key=lambda x: -x[0])
+    from pytest_startup import OPT78_STARTUP_FLOOR_S
+
     if vd and not istanbul:
         wall, tr, im, te, d_idx = vd[0]
-        if (im + tr) > te and im > 30 and te > 0:
+        if (im + tr) > te and im > OPT78_STARTUP_FLOOR_S and te > 0:
             total = tr + im + te
             _iso_ok, _iso_line = _isolation_lever_available(iso, joined)
             # Only MEASURED log lines go in `evidence` - it renders inside the
@@ -3361,6 +3396,10 @@ def _parse_log(text: str,
                      "pct_of": "sum", "scale_to_secs": wall},
                 ],
             }
+
+    pytest_leaf = _pytest_startup_leaf(text, lines, iso)
+    if pytest_leaf is not None:
+        return pytest_leaf
 
     # --- C: e2e specs run as >=2 SEPARATE `playwright test <spec>` invocations instead ---
     # of one run that could parallelize across every spec. This matches invocation lines
@@ -5237,6 +5276,37 @@ _LEGACY_FIX_META: dict[str, dict[str, Any]] = {
     # isolation, or found it already opts out). The measurement is still real;
     # the lever is not offered. The withheld reason reaches the agent as the
     # second evidence line.
+    "pytest-startup-collection": {
+        "cause": "OPT78: the timestamped pytest session spends more time reaching "
+                 "the end of collection than running its tests. The measured startup "
+                 "segment is an uncredited ceiling on any saving.",
+        "look": "Profile cumulative import time first, then defer initialization to actual "
+                "use and disable unneeded plugins and exporters. Consider a warm parent "
+                "and gc.freeze() only with the fork safety checks below. Narrow collection "
+                "through testpaths, norecursedirs or importlib mode without reducing "
+                "exercised coverage.",
+        "constraints": "Keep the same collected and executed test counts and preserve "
+                       "setup each test needs. xdist workers collect independently. "
+                       "Fork-after-init is high risk: open connections, threads, handles "
+                       "and random state may be unsafe. Recreate DB and HTTP clients "
+                       "in each worker, avoid forking after threads start, and compare "
+                       "random-order runs over representative PR traffic.",
+        "docs": ["pytest-xdist collection: https://pytest-xdist.readthedocs.io/en/latest/how-it-works.html",
+                 "Import profiling: https://docs.python.org/3/using/cmdline.html#cmdoption-X",
+                 "Plugin opt-outs: https://docs.pytest.org/en/stable/how-to/plugins.html#deactivating-unregistering-a-plugin-by-name"],
+        "deliver": "Record the profile, compare startup on the same runner before and after, "
+                   "and verify the same items are collected and run.",
+    },
+    "pytest-startup-bound": {
+        "cause": "OPT78 withheld: the measured pytest step lacks a readable session "
+                 "start, collection boundary or timestamped finish.",
+        "look": "Run the same tests with pytest's ordinary session, collection and end "
+                "summaries visible before deciding where startup spends time.",
+        "constraints": "Keep all setup and tests. The captured step alone does not establish "
+                       "the startup and test split.",
+        "docs": ["pytest-xdist collection: https://pytest-xdist.readthedocs.io/en/latest/how-it-works.html"],
+        "deliver": "Record the three boundaries and the elapsed phases using the same test selection.",
+    },
     "vitest-import-bound": {
         "cause": "The gating vitest run spends more time in `import` (loading the "
                  "module graph) than in the tests themselves. The per-file-isolation "
@@ -8261,6 +8331,8 @@ _LEAF_STEP_CATEGORY: dict[str, str | frozenset[str]] = {
     "vitest-v8-coverage": "test",
     "vitest-isolate-pool": "test",
     "vitest-import-bound": "test",
+    "pytest-startup-collection": "test",
+    "pytest-startup-bound": "test",
     "playwright-parallel": "test",
     "pytest-no-xdist": "test",
     "per-invocation-startup": "test",
@@ -8296,6 +8368,7 @@ _LEAF_STEP_CATEGORY: dict[str, str | frozenset[str]] = {
 # than framing them as a small cleanup.
 _HIGH_RISK_LEAVES: dict[str, str] = {
     "vitest-isolate-pool": "a HIGH-risk change (OPT78, per-file test isolation)",
+    "pytest-startup-collection": "an uncredited OPT78 startup observation",
 }
 _LEAF_DOMINANT_STEP_TOKEN: dict[str, "re.Pattern[str]"] = {
     "eslint-no-cache": re.compile(r"lint", re.IGNORECASE),
@@ -8413,6 +8486,8 @@ def _offcategory_note_block(leaf: dict[str, Any], pole: dict[str, Any]) -> list[
             "then treat this as a smaller, separate cleanup.",
             f"and do not treat this as a quick cleanup: it is {_HIGH_RISK_LEAVES[fk]}, "
             "and applying it needs that pattern's guardrail and rollout (see the catalog).")
+    if fk in {"pytest-startup-collection", "pytest-startup-bound"}:
+        out += ["", _fence_safe(leaf["unit_label"]) + "."]
     ev = leaf.get("evidence") or []
     if ev:
         out += ["", *_evidence_fence(ev)]
