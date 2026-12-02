@@ -365,7 +365,7 @@ def test_an_errored_scan_block_holds_back_and_never_takes_the_no_manifest_path()
 def test_the_two_scan_gates_are_held_back_gates():
     assert {"type_aware_lint_scan_missing", "type_aware_config_reader_failed"} <= (
         cr._OPT84_HELD_BACK_GATES)
-    assert len(cr._OPT84_HELD_BACK_GATES) == 19 and len(cr._OPT84_VERDICT_GATES) == 7
+    assert len(cr._OPT84_HELD_BACK_GATES) == 20 and len(cr._OPT84_VERDICT_GATES) == 7
 
 
 def test_counting_an_unknown_gate_or_an_unlisted_hold_back_raises():
@@ -899,7 +899,7 @@ def test_a_wrapper_runs_a_table_tool_and_it_fires(run, row):
     assert len(out) == 1 and _rows(out[0]) == [row], (withheld, cands)
 
 
-@pytest.mark.parametrize("run", ["uv sync --frozen", "poetry install", "bundle install",
+@pytest.mark.parametrize("run", ["bundle install",
                                  "bundle exec rubocop", "python -m pytest",
                                  "corepack enable", "deno fmt --check"])
 def test_a_wrapper_tool_that_runs_no_hidden_command_is_the_verdict(run):
@@ -935,8 +935,7 @@ def test_the_nameless_non_js_read_reclassifies_a_wrapper(cmd):
     assert cr._opt84_runs_only_non_js(cmd) is False
 
 
-@pytest.mark.parametrize("cmd", ["cargo clippy --all-targets", "uv sync --frozen",
-                                 "poetry install", "bundle install", "time cargo build",
+@pytest.mark.parametrize("cmd", ["cargo clippy --all-targets", "bundle install", "time cargo build",
                                  "sudo cmake --build bld"])
 def test_the_nameless_non_js_read_still_reads_plain_non_js_tools(cmd):
     assert cr._opt84_runs_only_non_js(cmd) is True

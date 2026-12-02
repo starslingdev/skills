@@ -4,7 +4,7 @@ impact: MEDIUM
 class: structural
 detector: critical-path
 risk: MEDIUM
-affected_files: '.github/workflows/*.yml,.github/workflows/*.yaml,package.json'
+affected_files: '.github/workflows/*.yml,.github/workflows/*.yaml,package.json,pyproject.toml,setup.cfg,.flake8,tox.ini,mypy.ini,requirements*.txt,requirements/*.in'
 fix_strategy: slow-tool-on-pole-has-native-drop-in
 title_template: 'A slow step on the long pole runs a tool that has a native drop-in'
 category: 14
@@ -13,7 +13,7 @@ category: 14
 # OPT84 — A Slow Step on the Long Pole Runs a Tool That Has a Native Drop-in
 
 **TL;DR**: OPT84 identifies long-pole steps where a native tool is worth
-benchmarking. The table covers lint, formatting, type checks, dependency
+benchmarking. The JavaScript and Python rows cover lint, formatting, type checks, dependency
 installation, and Vitest or Jest steps that could be compared with `bun test`.
 The card names the existing tool, the candidate, and the compatibility checks.
 The step's measured time is a ceiling. Credit requires a benchmark.
@@ -136,3 +136,41 @@ The install row's range is bun's own published benchmark of one app, rendered as
 **Sizing: deliberately uncredited**. The candidate step's measured p50 is a ceiling on time removed. With measured 30-day workflow volume, the card also gives the monthly runner-minute saving ceiling: that step median times the workflow run count, assuming the step runs once on every run. No benchmarked saving is claimed. With unavailable or zero monthly volume, the card gives the reason the saving is unsized. The table's ranges are the catalog's published numbers, never this repo's. Nothing is summed into any total, the headline, Tier 2 or Also noticed. When several table tools share one step, there is one card and one ceiling, and how the time splits between them is unknown until measured. **Benchmark first.**
 
 **Risk**: **MEDIUM** for the Prettier and TypeScript 7 rows (a formatter diff or a stricter type-check default is visible and reversible) and for the install row (the side-by-side test run and the blocked-scripts list show a skipped install script or a resolution change before the old lockfile goes); **HIGH** whenever the card reports an ESLint row outright, drop-in or run-both alike, because a rule the target silently lacks is a coverage loss nobody sees. An ESLint run deferred to OPT82 does not raise it.
+
+## Python tool recipes
+
+Read the measured YAML command through literal `python -m` or
+`python3 -m`, or through `uv run`, `poetry run`, `pipx run`,
+`pdm run` and `hatch run`. A step already using uv's installer, Ruff or
+ty has no swap for that target. The Python recipes do not follow tox,
+nox, pre-commit, Invoke, make or shell-script configuration. An unreadable
+config or requirements file withholds the affected row.
+
+| Current check | Candidate | Fit to validate |
+| --- | --- | --- |
+| `pip install`, including requirements files | `uv pip install` | Drop-in only for exact pins or hash-locked requirements. With open ranges run both and compare the frozen environments with `pip freeze`. |
+| Poetry, Pipenv or PDM install | `uv sync` | Lockfile migration recipe only. Compare the locked environments and treat the migration as its own project change. |
+| Flake8, pycodestyle, Pyflakes, check-only isort, pyupgrade or check-only autoflake | `ruff check` | Verify checked files and rule coverage. Run both when Flake8 plugins have gaps or their inventory is unknown. |
+| `black --check` | `ruff format --check` | Compare output and file selection. Review [Black compatibility deviations](https://docs.astral.sh/ruff/formatter/black/), including comment layout, and run both when Black options lack a confirmed mapping. |
+| pylint | `ruff check` alongside pylint | Always run both. Keep configured pylint rules absent from Ruff and compare diagnostics. |
+| mypy, pyright or basedpyright | `ty check` alongside the current checker | Always run both. ty is in preview and its diagnostics differ. |
+
+Read the relevant Python config and requirements from the step's checkout.
+The existing 20-second and install-share thresholds still apply. The observed
+step p50 remains an uncredited ceiling.
+
+The Flake8 plugin inventory comes from requirements files, `pyproject.toml`
+(project, Poetry, PDM, uv and Hatch dependencies), `Pipfile`, `setup.cfg`,
+`tox.ini`, the Flake8 pre-commit hook's `additional_dependencies`, and literal
+`pip install` or `uv pip install` commands in the same job, read past
+environment assignments and `sudo`, `env` or runner prefixes. Any other
+install in the job leaves the inventory unknown, so the row runs both. Black
+options, short or long, that lack a confirmed mapping run both. Each card
+times the measured command against its candidate: `uvx ruff`, `uv sync`, or
+`uv pip install` and `uvx ty` pointed at the interpreter the measured command
+used.
+
+See [uv pip compatibility](https://docs.astral.sh/uv/pip/compatibility/),
+[Ruff's Flake8 plugin coverage](https://docs.astral.sh/ruff/faq/#how-does-ruffs-linter-compare-to-flake8),
+[Ruff's comparison with pylint](https://docs.astral.sh/ruff/faq/#how-does-ruff-compare-to-pylint),
+and [ty](https://docs.astral.sh/ty/).
