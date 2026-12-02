@@ -48,15 +48,23 @@ pattern. Collection also recognizes two measured forms:
 - **Repeated build behind a dependency.** A completed job and an upstream
   `needs:` job ran the same literal build in the same directory and workflow
   run. Filter order does not change the target set. When the repeated build's
-  log reports all tasks cached, report it as cache-restore only.
+  log reports all tasks cached, report it as cache-restore only. If the two
+  builds declare different environment variables (cache credentials aside),
+  the outputs may differ, so the finding is withheld unless that log reports
+  every task cached.
 - **Cold build with a read-only remote cache.** A job began the same build
   before a writable-cache producer finished on the same PR or branch commit.
-  The workflows have the same trigger declaration, and the reader's own
+  The workflows have the same, readable trigger declaration, the builds
+  declare the same environment apart from cache settings, and the reader's own
   build log must report cache misses. A CLI flag such as Turbo's
   `--remote-only` alone does not distinguish read-only from read-write.
 
-For both forms, the observed step median is a ceiling. Check whether the
-jobs can share an artifact before removing repeated work. Always keep tests
+For both forms, the observed step median is a ceiling. The runner-minute
+ceiling sums every repeating leg in a run, so a four-shard matrix counts four
+builds. A repeated build bounds the wall-clock saving only when its job
+finished last in every sampled run. A cold reader claims no wall-clock
+saving, because ordering it after the writer can lengthen its workflow.
+Check whether the jobs can share an artifact before removing repeated work. Always keep tests
 that exercise bundles, CJS imports, generated declarations, or built CLIs on
 the built path. For a cold reader, measure a warm run before deciding whether
 ordering it after the writer helps. Any additional serialization can consume

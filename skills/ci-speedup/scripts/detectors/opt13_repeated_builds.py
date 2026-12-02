@@ -23,6 +23,8 @@ class BuildStep:
     directory: str
     target: tuple[str, ...]
     cache_mode: str
+    # Declared env that can change build output; cache-control keys excluded.
+    environment: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -34,6 +36,14 @@ class TimedBuild:
     @property
     def seconds(self) -> float:
         return (self.finished - self.started).total_seconds()
+
+
+# Remote-cache control and credentials: a reader and its writer differ here by
+# design, and none of these change what the build produces.
+_CACHE_CONTROL_ENV = frozenset({
+    "TURBO_CACHE", "TURBO_TOKEN", "TURBO_TEAM", "TURBO_TEAMID", "TURBO_API",
+    "TURBO_REMOTE_ONLY", "NX_CLOUD_ACCESS_TOKEN",
+})  # report-defaults: internal
 
 
 def _command(command: str) -> tuple[tuple[str, ...], str] | None:
@@ -163,9 +173,11 @@ def _build_steps(workflow: dict[str, Any]) -> dict[str, BuildStep]:
                     r"\$\{\{\s*secrets\.NX_CLOUD_(READ_ONLY|READ_WRITE)_TOKEN\s*\}\}", token)
                 if named:
                     mode = "remote:r" if named[1] == "READ_ONLY" else "remote:rw"
+            declared = tuple(sorted((str(key), str(value)) for key, value in environment.items()
+                                    if str(key) not in _CACHE_CONTROL_ENV))
             matches.append(BuildStep(str(node), str(job.get("name") or node),
                                      str(step.get("name") or f"Run {command.strip()}"),
-                                     directory, target, mode))
+                                     directory, target, mode, declared))
         if len(matches) == 1:
             builds[str(node)] = matches[0]
     return builds
@@ -208,13 +220,48 @@ def _cache_counts(log: str, target: tuple[str, ...]) -> tuple[int, int] | None:
     return counts[0] if len(counts) == 1 else None
 
 
+_ENV_DIFFERS = (
+    "the repeated build sets different environment variables than its "
+    "dependency's build and its log does not show every task cached")  # report-defaults: internal
+_READER_ENV_DIFFERS = (
+    "the read-only build sets different environment variables than its "
+    "writer's build, so its cache misses may not come from ordering")  # report-defaults: internal
+_TRIGGERS_UNREADABLE = "the workflow trigger declarations could not be read"  # report-defaults: internal
+
+
+def _triggers(workflow: Mapping[str, Any]) -> Any:
+    # PyYAML reads a bare `on:` key as the boolean True.
+    return workflow.get("on", workflow.get(True))
+
+
+def _completed(job: Mapping[str, Any]) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(job.get("completed_at") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _gating_runs(rows_by_run: Mapping[int, list[TimedBuild]],
+                 run_jobs: list[list[dict[str, Any]]]) -> int | None:
+    """Count runs where a repeating leg finished last; None if any end is unreadable."""
+    gating = 0
+    for index, rows in rows_by_run.items():
+        ends = [_completed(job) for job in run_jobs[index]]
+        own = [_completed(row.job) for row in rows]
+        if any(end is None for end in ends + own):
+            return None
+        if max(own) >= max(ends):
+            gating += 1
+    return gating
+
+
 def measure_builds(
     workflows: Mapping[str, Any],
     graph: Mapping[str, Any],
     runs: Mapping[str, Any],
     observe: Callable[[str, BuildStep, list[dict[str, Any]]], Iterable[TimedBuild]],
     job_log: Callable[[dict[str, Any]], str | None],
-    withheld: Callable[[str], None],
+    withheld: Callable[[str, str], None],
 ) -> Iterable[tuple[str, BuildStep, dict[str, Any]]]:
     steps = {wf: _build_steps(doc) for wf, doc in workflows.items()}
     matching: dict[tuple[tuple[str, ...], str], list[tuple[str, BuildStep]]] = defaultdict(list)
@@ -233,44 +280,66 @@ def measure_builds(
             ancestors = _ancestors(build.node, graph.get(wf, {}))
             parents = [step for path, step in candidates if path == wf and step.node in ancestors]
             by_run = observations[(wf, build.node)]
+            reported = False
             for parent in parents:
-                repeated = [
-                    row for target, upstream in zip(by_run, observations[(wf, parent.node)])
-                    for row in target if upstream and all(p.finished <= row.started for p in upstream)
+                repeated_by_run = {
+                    index: [row for row in target
+                            if all(p.finished <= row.started for p in upstream)]
+                    for index, (target, upstream) in enumerate(
+                        zip(by_run, observations[(wf, parent.node)])) if upstream
+                }
+                repeated_by_run = {index: rows for index, rows in repeated_by_run.items() if rows}
+                if not repeated_by_run:
+                    continue
+                rows = [row for index in sorted(repeated_by_run) for row in repeated_by_run[index]]
+                fact = _fact("repeat_after_needs", rows, parent, wf, job_log)
+                if (parent.environment != build.environment
+                        and fact["cache_state"] != "cache-restore only"):
+                    withheld(wf, _ENV_DIFFERS)
+                    continue
+                gating = _gating_runs(repeated_by_run, list(runs.get(wf, [])))
+                fact["gating_runs"] = gating
+                fact["on_gating_path"] = gating == len(repeated_by_run)
+                yield wf, build, fact
+                reported = True
+                break
+            if reported or not _remote_read_only(build.cache_mode):
+                continue
+            unknown: str | None = None
+            for other, producer in candidates:
+                if other == wf or "remote:rw" not in producer.cache_mode.split(","):
+                    continue
+                ours, theirs = _triggers(workflows[wf]), _triggers(workflows[other])
+                if not ours or not theirs:
+                    unknown = unknown or _TRIGGERS_UNREADABLE
+                    continue
+                if ours != theirs:
+                    continue
+                producers = defaultdict(list)
+                for producer_run in observations[(other, producer.node)]:
+                    for row in producer_run:
+                        if key := _run_key(row.job):
+                            producers[key].append(row)
+                early = [
+                    row for target in by_run for row in target
+                    if (key := _run_key(row.job)) in producers
+                    and row.started < min(writer.finished for writer in producers[key])
                 ]
-                if repeated:
-                    yield wf, build, _fact("repeat_after_needs", repeated, parent, wf, job_log)
+                if not early:
+                    continue
+                if producer.environment != build.environment:
+                    unknown = unknown or _READER_ENV_DIFFERS
+                    continue
+                fact = _fact("cold_read_only_sibling", early, producer, other, job_log)
+                if fact["cache_misses"] is None:
+                    unknown = unknown or ""
+                elif fact["cache_misses"] > 0:
+                    fact["on_gating_path"] = False
+                    yield wf, build, fact
                     break
             else:
-                if not _remote_read_only(build.cache_mode):
-                    continue
-                unknown = False
-                for other, producer in candidates:
-                    if (other == wf or "remote:rw" not in producer.cache_mode.split(",")
-                            or workflows[wf].get("on", workflows[wf].get(True))
-                            != workflows[other].get("on", workflows[other].get(True))):
-                        continue
-                    producers = defaultdict(list)
-                    for producer_run in observations[(other, producer.node)]:
-                        for row in producer_run:
-                            if key := _run_key(row.job):
-                                producers[key].append(row)
-                    early = [
-                        row for target in by_run for row in target
-                        if (key := _run_key(row.job)) in producers
-                        and row.started < min(writer.finished for writer in producers[key])
-                    ]
-                    if not early:
-                        continue
-                    fact = _fact("cold_read_only_sibling", early, producer, other, job_log)
-                    if fact["cache_misses"] is None:
-                        unknown = True
-                    elif fact["cache_misses"] > 0:
-                        yield wf, build, fact
-                        break
-                else:
-                    if unknown:
-                        withheld(wf)
+                if unknown is not None:
+                    withheld(wf, unknown)
 
 
 def _run_key(job: dict[str, Any]) -> tuple[str, str, str] | None:
@@ -283,6 +352,9 @@ def _run_key(job: dict[str, Any]) -> tuple[str, str, str] | None:
 def _fact(kind: str, rows: list[TimedBuild], producer: BuildStep, workflow: str,
           job_log: Callable[[dict[str, Any]], str | None]) -> dict[str, Any]:
     typical = median(row.seconds for row in rows)
+    per_run: dict[Any, float] = defaultdict(float)
+    for row in rows:
+        per_run[row.job.get("_run_id")] += row.seconds
     representative = min(rows, key=lambda row: abs(row.seconds - typical))
     counts = _cache_counts(job_log(representative.job) or "", producer.target)
     misses = counts[1] - counts[0] if counts else None
@@ -293,6 +365,9 @@ def _fact(kind: str, rows: list[TimedBuild], producer: BuildStep, workflow: str,
         "step_p50_s": round(typical, 1),
         "sampled_steps": len(rows),
         "sampled_step_seconds": [row.seconds for row in rows],
+        # Every repeating leg in one run adds up: a 4-shard matrix pays four builds.
+        "sampled_run_step_seconds": [per_run[run] for run in sorted(per_run, key=str)],
+        "run_step_p50_s": round(median(per_run.values()), 1),
         "sampled_run_ids": sorted({row.job["_run_id"] for row in rows
                                    if row.job.get("_run_id")}),
         "cache_state": ("cache-restore only" if misses == 0 else
@@ -355,12 +430,12 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
             log_by_job[job_id] = context.job_log(job)
         return log_by_job[job_id]
 
-    def withheld(wf):
+    def withheld(wf, reason):
         if context.withhold is not None:
-            context.withhold(
-                wf, ["OPT13"], "no recognizable task-cache counts in the sampled read-only build log"
+            context.withhold(wf, ["OPT13"], reason or (
+                "no recognizable task-cache counts in the sampled read-only build log"
                 if context.job_log is not None
-                else "log collection was disabled for the read-only build check")
+                else "log collection was disabled for the read-only build check"))
 
     for wf, build, fact in measure_builds(workflows, graph, context.jobs, observe, log_for,
                                           withheld):
@@ -379,13 +454,24 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
                    "reader beside that build and wiring an explicit dependency. Keep built-output "
                    "tests on the built path, including bundles, CJS, declarations and CLIs.")
         runs = volumes.get(wf)
-        # A single observed execution per run bounds the runner time without
-        # guessing the number of legs or extrapolating a sampled shard count.
-        monthly = (round(elapsed * runs / 60.0, 1)
+        # The per-run total sums every repeating leg observed in that run, so a
+        # sharded matrix is counted leg by leg rather than as one build.
+        per_run = median(fact["sampled_run_step_seconds"])
+        monthly = (round(per_run * runs / 60.0, 1)
                    if isinstance(runs, int) and runs > 0 and fact["sampled_run_ids"] else None)
-        effect = (f"runner-minute saving: at most {monthly:g} min/mo (one build step per "
-                  "workflow run, uncredited ceiling)" if monthly is not None else
+        effect = (f"runner-minute saving: at most {monthly:g} min/mo ({fact['run_step_p50_s']:g}s "
+                  "of build steps per workflow run at the median, uncredited ceiling)"
+                  if monthly is not None else
                   "runner-minute saving: unsized (30-day workflow volume unavailable)")
+        if fact["kind"] != "repeat_after_needs":
+            wall = ("Ordering the reader after the writer can lengthen its workflow, so no "
+                    "wall-clock saving is claimed.")
+        elif fact["on_gating_path"]:
+            wall = (f"`{build.name}` finished last in all {fact['gating_runs']} sampled runs, "
+                    "so the step bounds the wall-clock saving before artifact or restore costs.")
+        else:
+            wall = ("Another job finished after it in a sampled run, so no wall-clock saving "
+                    "is claimed.")
         reason = ("the before/after workflow has not measured the artifact or "
                   "cache restore cost against the same build work")
         url = fact.get("representative_url")
@@ -393,7 +479,7 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
                       if cache_state != "unmeasured" else "")
         evidence = (f"{why} The build step takes {_link(elapsed, url)} at the median "
                     f"across {fact['sampled_steps']} executions.{cache_note} "
-                    f"This is a wall-clock ceiling before dependency and restore costs. {effect}")
+                    f"{wall} {effect}")
         measured = _measured_evidence(
             ["Job", "Build-step median", "Execution count", "Representative run"],
             [[f"`{build.name}`", f"{elapsed:g}s", str(fact["sampled_steps"]),
@@ -409,8 +495,8 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
         del finding["id"]
         finding.update(sizing_basis="measured", opt13_workflow_build=fact,
                        runner_min_unsized_reason=reason,
-                       opt13_wall_clock_ceiling_s=elapsed,
-                       opt13_runner_min_ceiling=monthly)
+                       opt13_wall_clock_ceiling_s=elapsed if fact["on_gating_path"] else None,
+                       opt13_runner_min_ceiling=monthly, workflow_runs_30d=runs)
         yield finding
 
 

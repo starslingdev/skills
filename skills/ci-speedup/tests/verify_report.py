@@ -15808,9 +15808,30 @@ def check_opt13_build_in_script_provenance(findings_path: Path | None) -> Check:
                     or seconds != round(statistics.median(observed), 1)
                     or len(observed) != workflow_build.get("sampled_steps")
                     or not evidence or any(not isinstance(run, str) for run in evidence)
-                    or len(set(evidence)) > len(observed)
-                    or seconds != _num(finding.get("opt13_wall_clock_ceiling_s"))):
+                    or len(set(evidence)) > len(observed)):
                 failures.append(f"{fid} repeated-build ceiling disagrees with its observed steps")
+            ceiling = finding.get("opt13_wall_clock_ceiling_s")
+            gating = workflow_build.get("on_gating_path")
+            if (gating is True and (kind != "repeat_after_needs" or seconds is None
+                                    or _num(ceiling) != seconds)) or (
+                    gating is not True and ceiling is not None):
+                failures.append(f"{fid} states a wall-clock ceiling off the gating path")
+            per_run = [_num(value) for value in
+                       _as_list(workflow_build.get("sampled_run_step_seconds"))]
+            if (not per_run or any(value is None or value <= 0 for value in per_run)
+                    or len(per_run) != len(set(evidence))
+                    or abs(sum(per_run) - sum(v for v in observed if v is not None)) > 0.01
+                    or _num(workflow_build.get("run_step_p50_s"))
+                    != round(statistics.median(per_run), 1)):
+                failures.append(f"{fid} per-run build totals disagree with its observed steps")
+            else:
+                monthly_runs = finding.get("workflow_runs_30d")
+                expected_monthly = (round(statistics.median(per_run) * monthly_runs / 60.0, 1)
+                                    if isinstance(monthly_runs, int) and monthly_runs > 0
+                                    else None)
+                if _num(finding.get("opt13_runner_min_ceiling")) != expected_monthly:
+                    failures.append(f"{fid} runner-minute ceiling is not every repeated leg "
+                                    "per run times the 30-day volume")
             if (not any(key == producer_job or spec.get("name") == producer_job
                         for key, spec in producer_nodes.items())
                     or len(jobs) != 1 or "keep built-output tests on the built path"
