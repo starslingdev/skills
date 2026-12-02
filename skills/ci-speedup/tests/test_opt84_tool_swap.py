@@ -1630,13 +1630,15 @@ def test_opt84_python_opaque_or_existing_targets_stay_quiet(
 
 @pytest.mark.parametrize(("command", "files", "row", "fit", "after"), [
     ("python -m pip install -r requirements.txt", {"requirements.txt": "requests==2.32.4\n"},
-     "pip", "drop-in", "uv pip install --system -r requirements.txt"),
+     "pip", "drop-in", "uv pip install --python \"$(python -c 'import sys; print(sys.executable)')\" "
+                       "-r requirements.txt"),
     ("poetry install", {}, "uv-sync", "recipe-only", "uv sync"),
     ("python -m flake8 src", {"requirements.txt": "flake8==7.3.0\n"},
      "ruff-lint", "drop-in", "uvx ruff check src"),
     ("black --check .", {}, "ruff-format", "drop-in", "uvx ruff format --check ."),
     ("pylint pkg", {}, "pylint", "dual-run", "uvx ruff check pkg"),
-    ("uv run mypy --strict .", {}, "python-typecheck", "dual-run", "uvx ty check ."),
+    ("uv run mypy --strict .", {}, "python-typecheck", "dual-run",
+     "uvx ty check --python \"$(uv run python -c 'import sys; print(sys.executable)')\" ."),
 ])
 def test_opt84_python_rows_stamp_and_render_a_benchmark_pair(
         monkeypatch, tmp_path, command, files, row, fit, after):
@@ -1702,3 +1704,83 @@ def test_opt84_flake8_with_only_supported_plugins_stays_drop_in(tmp_path):
                                     job_runs=["pip install -r requirements.txt pep8-naming",
                                               "pip install flake8-bugbear"])
     assert fit == "drop-in"
+
+
+@pytest.mark.parametrize(("files", "job_runs", "gap"), [
+    ({}, ["pip install flake8",
+          "PIP_INDEX_URL=https://example.invalid/simple pip install flake8-local-extension"],
+     "flake8-local-extension"),
+    ({}, ["pip install flake8", "sudo -H python3 -m pip install flake8-local-extension"],
+     "flake8-local-extension"),
+    ({}, ["pip install flake8", "poetry run pip install flake8-local-extension"],
+     "flake8-local-extension"),
+    ({}, ["pip install flake8", "env PIP_NO_CACHE_DIR=1 uv pip install flake8-local-extension"],
+     "flake8-local-extension"),
+    ({}, ["pip install flake8", "pipx inject flake8 flake8-local-extension"],
+     "could not be established"),
+    ({}, ["pip install flake8", "poetry add --group lint flake8-local-extension"],
+     "could not be established"),
+    ({}, ["pip install flake8", "xargs pip install < plugins.txt"], "could not be established"),
+    ({"pyproject.toml": '[project]\nname = "x"\nversion = "0"\n'
+                        '[tool.hatch.envs.lint]\ndependencies = ["flake8", "flake8-local-extension"]\n'},
+     [], "flake8-local-extension"),
+    ({"pyproject.toml": '[tool.pdm.dev-dependencies]\nlint = ["flake8", "flake8-local-extension"]\n'},
+     [], "flake8-local-extension"),
+    ({"pyproject.toml": '[tool.uv]\ndev-dependencies = ["flake8", "flake8-local-extension"]\n'},
+     [], "flake8-local-extension"),
+    ({"requirements-dev.txt": "flake8\n", "requirements/lint.txt": "flake8-local-extension\n"},
+     [], "flake8-local-extension"),
+    ({"requirements.txt": "flake8\n",
+      ".pre-commit-config.yaml": "repos:\n- repo: https://example.invalid/flake8\n  rev: '7'\n"
+                                 "  hooks:\n  - id: flake8\n"
+                                 "    additional_dependencies: [flake8-local-extension]\n"},
+     [], "flake8-local-extension"),
+])
+def test_opt84_flake8_inventory_follows_prefixed_and_declared_installs(tmp_path, files, job_runs, gap):
+    from python_tool_swap import fit_for
+
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    fit, reasons, _facts = fit_for("ruff-lint", ["flake8"], tmp_path, "", job_runs=job_runs)
+    assert fit == "dual-run" and gap in " ".join(reasons), (fit, reasons)
+
+
+def test_opt84_flake8_unparseable_pre_commit_config_is_held(tmp_path):
+    from python_tool_swap import fit_for
+
+    (tmp_path / "requirements.txt").write_text("flake8\n", encoding="utf-8")
+    (tmp_path / ".pre-commit-config.yaml").write_text("repos: [\n", encoding="utf-8")
+    assert fit_for("ruff-lint", ["flake8"], tmp_path, "", job_runs=[])[0] == "held"
+
+
+@pytest.mark.parametrize(("tokens", "row", "after"), [
+    ("poetry run python -m pip install -r requirements.txt", "pip",
+     "uv pip install --python \"$(poetry run python -c 'import sys; print(sys.executable)')\" "
+     "-r requirements.txt"),
+    ("pip install -r requirements.txt", "pip",
+     "uv pip install --python \"$(python -c 'import sys; print(sys.executable)')\" "
+     "-r requirements.txt"),
+    ("python3.12 -m pip install requests==2.32.4", "pip",
+     "uv pip install --python \"$(python3.12 -c 'import sys; print(sys.executable)')\" "
+     "requests==2.32.4"),
+    ("uv run mypy .", "python-typecheck",
+     "uvx ty check --python \"$(uv run python -c 'import sys; print(sys.executable)')\" ."),
+])
+def test_opt84_python_benchmark_keeps_the_measured_environment(tokens, row, after):
+    import shlex
+    from python_tool_swap import benchmark_commands
+
+    assert benchmark_commands(row, shlex.split(tokens), "") == [
+        f"(time {tokens})", f"(time {after})"]
+
+
+@pytest.mark.parametrize("install", ["poetry install --with lint", "uv sync --frozen",
+                                     "PIP_NO_CACHE_DIR=1 python -m pip install flake8-bugbear",
+                                     "sudo -u ci pip install pep8-naming"])
+def test_opt84_flake8_declared_or_supported_installs_keep_the_drop_in(tmp_path, install):
+    from python_tool_swap import fit_for
+
+    (tmp_path / "requirements.txt").write_text("flake8==7.3.0\n", encoding="utf-8")
+    fit, reasons, _facts = fit_for("ruff-lint", ["flake8"], tmp_path, "", job_runs=[install])
+    assert fit == "drop-in", reasons

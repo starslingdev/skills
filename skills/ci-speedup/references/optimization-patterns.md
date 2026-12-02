@@ -7290,12 +7290,16 @@ Read the relevant Python config and requirements from the step's checkout.
 The existing 20-second and install-share thresholds still apply. The observed
 step p50 remains an uncredited ceiling.
 
-The Flake8 plugin inventory comes from requirements files, `pyproject.toml`,
-`setup.cfg` and `tox.ini` dependency declarations, and literal `pip install`
-or `uv pip install` commands in the same job. Black options, short or long,
-that lack a confirmed mapping run both. Each card times the measured command
-against its candidate: `uvx ruff`, `uvx ty`, `uv pip install --system` or
-`uv sync`.
+The Flake8 plugin inventory comes from requirements files, `pyproject.toml`
+(project, Poetry, PDM, uv and Hatch dependencies), `Pipfile`, `setup.cfg`,
+`tox.ini`, the Flake8 pre-commit hook's `additional_dependencies`, and literal
+`pip install` or `uv pip install` commands in the same job, read past
+environment assignments and `sudo`, `env` or runner prefixes. Any other
+install in the job leaves the inventory unknown, so the row runs both. Black
+options, short or long, that lack a confirmed mapping run both. Each card
+times the measured command against its candidate: `uvx ruff`, `uv sync`, or
+`uv pip install` and `uvx ty` pointed at the interpreter the measured command
+used.
 
 See [uv pip compatibility](https://docs.astral.sh/uv/pip/compatibility/),
 [Ruff's Flake8 plugin coverage](https://docs.astral.sh/ruff/faq/#how-does-ruffs-linter-compare-to-flake8),

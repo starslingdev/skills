@@ -177,9 +177,35 @@ def _declared_lines(value: Any) -> tuple[list[str], bool]:
     return lines, any(line.startswith(("-", "file:")) or "{" in line for line in lines)
 
 
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
+_INSTALLERS = frozenset({"pip", "pip3", "uv", "poetry", "pdm", "pipenv", "pipx", "conda",
+                         "mamba", "micromamba", "hatch", "easy_install"})
+_INSTALL_VERBS = frozenset({"install", "inject", "add", "sync", "upgrade", "update"})
+# Installs that read only the dependency declarations `_plugin_facts` reads itself.
+_DECLARED_INSTALLS = ({"poetry", "install"}, {"pdm", "install"}, {"uv", "sync"})
+
+
+def _strip_prefixes(words: list[str]) -> list[str]:
+    """Drop leading environment assignments and `sudo` / `env` / `time` style
+    prefixes, then the literal runner prefixes `unwrap` reads, until stable."""
+    while True:
+        before = words
+        while words and _ASSIGNMENT.fullmatch(words[0]):
+            words = words[1:]
+        binary = words[0].rsplit("/", 1)[-1] if words else ""
+        if binary in {"sudo", "env", "time", "command", "nice", "exec", "nohup"}:
+            words = words[1:]
+            while words and (words[0].startswith("-") or _ASSIGNMENT.fullmatch(words[0])):
+                takes_value = binary == "sudo" and words[0] in {"-u", "-g", "-C", "-D"}
+                words = words[2:] if takes_value else words[1:]
+        words = unwrap(words)
+        if words == before:
+            return words
+
+
 def _job_installs(root: Path, folder: Path, job_runs: list[str]) -> tuple[list[str], bool]:
     """Packages that literal `pip install` / `uv pip install` commands in the job
-    name, and whether an install argument could not be read."""
+    name, and whether some install in the job could not be followed."""
     deps: list[str] = []
     incomplete = False
     for run in job_runs:
@@ -194,16 +220,22 @@ def _job_installs(root: Path, folder: Path, job_runs: list[str]) -> tuple[list[s
                 if word not in _SHELL_SEPARATORS:
                     command.append(word)
                     continue
-                inner = unwrap(command)
-                command = []
+                raw, command = command, []
+                inner = _strip_prefixes(raw)
                 binary = inner[0].rsplit("/", 1)[-1] if inner else ""
                 if binary in {"pip", "pip3"} and inner[1:2] == ["install"]:
                     args = inner[2:]
                 elif binary == "uv" and inner[1:3] == ["pip", "install"]:
                     args = inner[3:]
                 else:
+                    if any({binary, arg} == pair for pair in _DECLARED_INSTALLS
+                           for arg in inner[1:2]):
+                        continue
+                    names = {word.rsplit("/", 1)[-1] for word in raw}
+                    if names & _INSTALLERS and names & _INSTALL_VERBS:
+                        incomplete = True
                     continue
-                if any("$" in arg for arg in args):
+                if any("$" in arg or "<" in arg for arg in args):
                     incomplete = True
                     continue
                 try:
@@ -215,13 +247,41 @@ def _job_installs(root: Path, folder: Path, job_runs: list[str]) -> tuple[list[s
     return deps, incomplete
 
 
+def _pre_commit_flake8(root: Path) -> list[str]:
+    """`additional_dependencies` of the repo's Flake8 pre-commit hooks."""
+    deps: list[str] = []
+    for name in (".pre-commit-config.yaml", ".pre-commit-config.yml"):
+        if not (root / name).exists():
+            continue
+        import yaml
+        try:
+            doc = yaml.safe_load(_read(root, root / name)) or {}
+        except yaml.YAMLError as exc:
+            raise ValueError("unparseable pre-commit config") from exc
+        for repo in doc.get("repos") or []:
+            for hook in repo.get("hooks") or []:
+                if hook.get("id") == "flake8":
+                    deps += [str(dep) for dep in hook.get("additional_dependencies") or []]
+    return deps
+
+
 def _plugin_facts(root: Path, folder: Path, configs: dict[str, Any],
                   job_runs: list[str]) -> tuple[bool, list[str]]:
-    files = sorted({*folder.glob("requirements*.txt"), *folder.glob("requirements/*.in")})
-    reqs, _pinned = _requirements(root, folder, [arg for file in files
-                                                for arg in ("-r", file.relative_to(folder).as_posix())])
+    files: set[Path] = set()
+    for current in (folder, *folder.parents):
+        for pattern in ("*requirements*.txt", "*requirements*.in",
+                        "requirements/*.txt", "requirements/*.in"):
+            files.update(path for path in current.glob(pattern) if path.is_file())
+        if current == root:
+            break
+    reqs, _pinned = _requirements(root, folder, [arg for file in sorted(files)
+                                                for arg in ("-r", str(file))])
     deps, incomplete = _job_installs(root, folder, job_runs)
-    deps += list(reqs)
+    deps += list(reqs) + _pre_commit_flake8(root)
+    if (root / "Pipfile").exists():
+        import tomllib
+        pipfile = tomllib.loads(_read(root, root / "Pipfile"))
+        deps += [*(pipfile.get("packages") or {}), *(pipfile.get("dev-packages") or {})]
     for path, doc in configs.items():
         name = path.rsplit("/", 1)[-1]
         if name in {"setup.cfg", "tox.ini"}:
@@ -248,6 +308,12 @@ def _plugin_facts(root: Path, folder: Path, configs: dict[str, Any],
         deps += list(poetry.get("dependencies") or {}) + list(poetry.get("dev-dependencies") or {})
         for group in (poetry.get("group") or {}).values():
             deps += list(group.get("dependencies") or {})
+        tool = doc.get("tool") or {}
+        for env in ((tool.get("hatch") or {}).get("envs") or {}).values():
+            deps += list(env.get("dependencies") or []) + list(env.get("extra-dependencies") or [])
+        for group in ((tool.get("pdm") or {}).get("dev-dependencies") or {}).values():
+            deps += list(group)
+        deps += list((tool.get("uv") or {}).get("dev-dependencies") or [])
     names = {m.group(0).lower().replace("_", "-") for raw in deps
              if isinstance(raw, str) and (m := re.match(r"[A-Za-z0-9_.-]+", raw))}
     gaps = sorted(name for name in names if (name.startswith("flake8-")
@@ -328,13 +394,37 @@ def fit_for(row: str, tokens: list[str], root: Path | None, wd: str,
         return "held", [], facts
 
 
+def _interpreter(tokens: list[str]) -> str:
+    """A shell expression for the interpreter the measured command runs under,
+    through the same runner prefixes (`poetry run`, `uv run`, ...)."""
+    prefix: list[str] = []
+    python = None
+    inner = tokens
+    while inner:
+        binary = inner[0].rsplit("/", 1)[-1]
+        if re.fullmatch(r"python(?:[0-9]+(?:\.[0-9]+)*)?", binary) and inner[1:2] == ["-m"]:
+            python, inner = inner[0], inner[2:]
+        elif binary in _WRAPPERS and inner[1:2] == ["run"]:
+            prefix, inner = prefix + inner[:2], inner[2:]
+            if inner[:1] == ["--"]:
+                inner = inner[1:]
+        else:
+            break
+    if python is None:
+        binary = inner[0].rsplit("/", 1)[-1] if inner else ""
+        python = "python3" if binary == "pip3" else "python"
+    probe = shlex.join([*prefix, python, "-c", "import sys; print(sys.executable)"])
+    return f'"$({probe})"'
+
+
 def benchmark_commands(row: str, tokens: list[str], wd: str) -> list[str]:
-    """[the leaf as CI runs it, the target] — both timed from the leaf's directory.
-    Paths carry over only when every flag is a known boolean or `--flag=value`."""
+    """[the leaf as CI runs it, the target] — both timed from the leaf's directory,
+    the target pointed at the interpreter the measured command used. Paths carry
+    over only when every flag is a known boolean or `--flag=value`."""
     pre = f"cd {shlex.quote(wd)} && " if wd else ""
     args = unwrap(tokens)[1:]
     if row == "pip":
-        after = shlex.join(["uv", "pip", "install", "--system", *args[1:]])
+        after = f"uv pip install --python {_interpreter(tokens)} " + shlex.join(args[1:])
     elif row == "uv-sync":
         after = "uv sync"
     else:
@@ -342,9 +432,11 @@ def benchmark_commands(row: str, tokens: list[str], wd: str) -> list[str]:
         if not paths or any(arg.startswith("-") and "=" not in arg and arg not in _BOOLEAN_FLAGS
                             for arg in args):
             paths = ["."]
-        after = shlex.join({
-            "ruff-lint": ["uvx", "ruff", "check"], "pylint": ["uvx", "ruff", "check"],
-            "ruff-format": ["uvx", "ruff", "format", "--check"],
-            "python-typecheck": ["uvx", "ty", "check"],
-        }[row] + paths)
+        if row == "python-typecheck":
+            after = f"uvx ty check --python {_interpreter(tokens)} " + shlex.join(paths)
+        else:
+            after = shlex.join({
+                "ruff-lint": ["uvx", "ruff", "check"], "pylint": ["uvx", "ruff", "check"],
+                "ruff-format": ["uvx", "ruff", "format", "--check"],
+            }[row] + paths)
     return [f"({pre}time {shlex.join(tokens)})", f"({pre}time {after})"]
