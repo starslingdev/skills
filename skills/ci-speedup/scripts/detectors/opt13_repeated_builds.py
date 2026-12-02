@@ -12,6 +12,8 @@ import shlex
 from statistics import median
 from typing import Any
 
+from . import CollectedRuns, Pattern
+
 
 @dataclass(frozen=True)
 class BuildStep:
@@ -298,3 +300,125 @@ def _fact(kind: str, rows: list[TimedBuild], producer: BuildStep, workflow: str,
         "cache_misses": misses,
         "representative_url": representative.job.get("html_url") or "",
     }
+
+
+def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
+    """Report repeated and cold read-only builds from the sampled run steps."""
+    if context.tree_dirty:
+        return
+    # Load collector primitives at dispatch time; collect_runs registers itself
+    # under its module name, so a script run shares its run-time globals.
+    from collect_runs import (
+        _OUTPUT_MATRIX_CURRENT_HEADS, _link, _measured_evidence, _name_template_is_degenerate,
+        _name_template_regex, _new_finding, _output_matrix_matches, _static_matrix_leg_match,
+        _step_span,
+    )
+
+    workflows, graph, volumes = context.workflows, context.graph, context.volumes
+
+    def observe(wf, build, run):
+        output_matrix = _output_matrix_matches(
+            workflows[wf], run, _OUTPUT_MATRIX_CURRENT_HEADS.get(wf))
+        nodes = graph.get(wf) or {}
+        for job in run:
+            if job.get("conclusion") != "success":
+                continue
+            name = str(job.get("name") or "")
+            match = output_matrix.get(id(job))
+            if match is not None:
+                mapped = match[0] == build.node
+            else:
+                owners = [key for key, node in nodes.items()
+                          if not node.get("output_named_matrix")
+                          and ((node.get("name") or key) == name
+                               or (not _name_template_is_degenerate(node.get("name") or key)
+                                   and _name_template_regex(node.get("name") or key).match(name))
+                               or _static_matrix_leg_match(node.get("name") or key,
+                                                           node.get("matrix"), name))]
+                mapped = owners == [build.node]
+            if not mapped:
+                continue
+            steps = [step for step in job.get("steps") or []
+                     if step.get("name") == build.label
+                     and step.get("conclusion") == "success"]
+            if len(steps) == 1 and (span := _step_span(steps[0], job)) is not None:
+                if span[1] > span[0]:
+                    yield TimedBuild(job, *span)
+
+    log_by_job: dict[Any, str | None] = {}
+
+    def log_for(job):
+        if context.job_log is None:
+            return None
+        job_id = job.get("id")
+        if job_id not in log_by_job:
+            log_by_job[job_id] = context.job_log(job)
+        return log_by_job[job_id]
+
+    def withheld(wf):
+        if context.withhold is not None:
+            context.withhold(
+                wf, ["OPT13"], "no recognizable task-cache counts in the sampled read-only build log"
+                if context.job_log is not None
+                else "log collection was disabled for the read-only build check")
+
+    for wf, build, fact in measure_builds(workflows, graph, context.jobs, observe, log_for,
+                                          withheld):
+        elapsed = fact["step_p50_s"]
+        cache_state = fact["cache_state"]
+        producer = f"`{fact['producer_job']}` in `{fact['producer_workflow']}`"
+        if fact["kind"] == "repeat_after_needs":
+            why = f"`{build.name}` runs the same build after its dependency {producer}."
+            fix = ("Keep one validation build. Download its artifact for built-output tests, "
+                   "or run the source-only suites against source. Explicitly keep built-output "
+                   "tests on the built path, including bundles, CJS, declarations and CLIs.")
+        else:
+            why = (f"`{build.name}` starts its read-only-cache build before {producer} "
+                   f"has finished. Its build log records {fact['cache_misses']} missed tasks.")
+            fix = ("Benchmark the same build after the writer finishes. Consider moving the "
+                   "reader beside that build and wiring an explicit dependency. Keep built-output "
+                   "tests on the built path, including bundles, CJS, declarations and CLIs.")
+        runs = volumes.get(wf)
+        # A single observed execution per run bounds the runner time without
+        # guessing the number of legs or extrapolating a sampled shard count.
+        monthly = (round(elapsed * runs / 60.0, 1)
+                   if isinstance(runs, int) and runs > 0 and fact["sampled_run_ids"] else None)
+        effect = (f"runner-minute saving: at most {monthly:g} min/mo (one build step per "
+                  "workflow run, uncredited ceiling)" if monthly is not None else
+                  "runner-minute saving: unsized (30-day workflow volume unavailable)")
+        reason = ("the before/after workflow has not measured the artifact or "
+                  "cache restore cost against the same build work")
+        url = fact.get("representative_url")
+        cache_note = (f" The representative log confirms {cache_state}."
+                      if cache_state != "unmeasured" else "")
+        evidence = (f"{why} The build step takes {_link(elapsed, url)} at the median "
+                    f"across {fact['sampled_steps']} executions.{cache_note} "
+                    f"This is a wall-clock ceiling before dependency and restore costs. {effect}")
+        measured = _measured_evidence(
+            ["Job", "Build-step median", "Execution count", "Representative run"],
+            [[f"`{build.name}`", f"{elapsed:g}s", str(fact["sampled_steps"]),
+              f"[job log]({url})" if url else "captured job"]],
+            evidence, "Benchmark the replacement with the same built-output coverage.",
+        )
+        finding = _new_finding(
+            "OPT13", "MEDIUM", "Build Step in Jobs That Don't Need It", wf, build.name,
+            evidence, fix, "opt13--build-step-in-jobs-that-dont-need-it", 0,
+            size_note=f"runner-minute saving: unsized ({reason})",
+            realization="none", measured_evidence=measured,
+        )
+        del finding["id"]
+        finding.update(sizing_basis="measured", opt13_workflow_build=fact,
+                       runner_min_unsized_reason=reason,
+                       opt13_wall_clock_ceiling_s=elapsed,
+                       opt13_runner_min_ceiling=monthly)
+        yield finding
+
+
+PATTERN = Pattern(
+    id="OPT13",
+    kind="measured",
+    detect=detect,
+    # Every OPT13 finding is detector-issued with measured axes; none takes a
+    # modeled static fallback.
+    sizing={"model": "measured"},
+)

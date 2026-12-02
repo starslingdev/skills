@@ -7,6 +7,7 @@ affected_files: '.github/workflows/*.yml,.github/workflows/*.yaml'
 fix_strategy: build-step-in-jobs-that-dont-need-it
 title_template: 'Build Step in Jobs That Don''t Need It'
 category: 2
+detector_module: opt13_repeated_builds
 ---
 
 # OPT13 — Build Step in Jobs That Don't Need It

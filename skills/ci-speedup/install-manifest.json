@@ -31,7 +31,6 @@
     "scripts/installed_skill.py",
     "scripts/joint_scenario.py",
     "scripts/log_level.py",
-    "scripts/opt13_workflow_builds.py",
     "scripts/pr_lifecycle.py",
     "scripts/pr_sample_contract.py",
     "scripts/record_timing.py",
