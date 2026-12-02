@@ -1655,6 +1655,63 @@ def test_unrelated_step_with_package_lines_stays_quiet():
         _GO_PLAIN_LOG.format(command="python -m pytest")) == []
 
 
+@pytest.mark.parametrize(("workers", "file_seconds", "reporter", "fires"), [
+    (3, (480, 180, 60), "vitest", True),
+    (3, (480, 180, 60), "jest", True),
+    (3, (280, 260, 220), "vitest", False),
+    (3, (360, 190, 60), "vitest", False),
+    (3, (340, 100, 60), "vitest", False),
+    (1, (480, 180, 60), "vitest", False),
+    ("${{ inputs.workers }}", (480, 180, 60), "vitest", False),
+])
+def test_one_file_controls_a_parallel_test_step(
+        monkeypatch, tmp_path, workers, file_seconds, reporter, fires):
+    fixture = tmp_path / "parallel-test-files"
+    shutil.copytree(FIXTURE_ROOT / "serial-chain", fixture)
+    responses_path = fixture / "responses.json"
+    recorded = json.loads(responses_path.read_text(encoding="utf-8"))
+    command = (f"pnpm vitest run --file-parallelism --max-workers={workers}"
+               if reporter == "vitest" else f"pnpm jest --maxWorkers={workers}")
+    file_lines = [
+        (f"✓ src/{letter}.test.ts (12 tests) {seconds}s" if reporter == "vitest"
+         else f"PASS src/{letter}.test.ts ({seconds} s)")
+        for letter, seconds in zip("abc", file_seconds)
+    ]
+    for jobs in recorded["jobs"].values():
+        for job in jobs:
+            if job["name"] != "t32":
+                continue
+            start = datetime.fromisoformat(job["started_at"].replace("Z", "+00:00"))
+            end = (start + timedelta(seconds=510)).isoformat().replace("+00:00", "Z")
+            job["completed_at"] = end
+            job["steps"][0].update(name=f"Run {command}", completed_at=end)
+            recorded["logs"][str(job["id"])] = "\n".join([
+                f"{job['started_at']} ##[group]Run {command}",
+                f"{job['started_at']} {command}", f"{job['started_at']} ##[endgroup]",
+                *(f"{end} {line}" for line in file_lines),
+            ])
+    responses_path.write_text(json.dumps(recorded), encoding="utf-8")
+    run_root = tmp_path / "run"
+    run_root.mkdir()
+    doc, report, checks = run_fixture(fixture, monkeypatch, run_root)
+
+    hits = [row for row in doc["findings"] if row.get("pattern") == "OPT115"]
+    assert bool(hits) is fires, "expected one test file to control the parallel step"
+    if fires:
+        assert hits[0]["sizing_basis"] == "modeled"
+        assert hits[0]["modeled_step_saving_ceiling_s"] == 240.0
+        assert hits[0]["runner_min_saving"] is None
+        assert "runner-second saving: at most 240.0s per matching run, zero added" in report
+        assert "OPT115" in report
+        findings_path = run_root / fixture.name / "findings.json"
+        changed_cost = report.replace("zero added with 3", "2 added with 3", 1)
+        assert not vr.check_pole_not_reframed_as_hygiene(changed_cost, findings_path).ok
+    if isinstance(workers, str):
+        assert any(entry.get("leaf_fix_key") == "dominant-test-file-withheld"
+                   for entry in doc["data_bundle"]["logs"])
+    assert [check for check in checks if not check.skipped and not check.ok] == []
+
+
 def test_plain_go_test_output_routes_through_collect_with_passing_checks(
         monkeypatch, tmp_path):
     """Ordinary `go test ./...` output (no -v) reaches OPT88 end to end."""
