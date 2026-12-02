@@ -8812,7 +8812,7 @@ _DETECTORS = registered_mapping((
 # The pre-registry catalog, including declarative and manual rows. Remove an
 # old id when it is migrated. New ids are owned by their own module.
 _LEGACY_PATTERN_IDS = frozenset(
-    f"OPT{number}" for number in range(1, 115) if number not in (10, 23, 67, 92, 95, 99))
+    f"OPT{number}" for number in range(1, 115) if number not in (10, 23, 67, 92, 95, 99))  # report-defaults: internal
 
 
 def validate_pattern_ownership(catalog_ids: set[str],
@@ -9883,7 +9883,7 @@ def _read_test_runner_isolation_unguarded(root: Path) -> dict[str, Any]:
 # evidence of it. Comments are blanked first, so a commented-out
 # `project: true` is not read as on.
 _TAL_RULES_PATH = (Path(__file__).resolve().parents[1] / "references"
-                   / "type-aware-lint-rules.tsv")
+                   / "type-aware-lint-rules.tsv")  # report-defaults: internal
 _TAL_RULES_CACHE: "dict[str, dict[str, Any]] | None" = None
 _ESLINT_FLAT_NAMES = frozenset(f"eslint.config.{e}"
                                for e in ("js", "mjs", "cjs", "ts", "mts", "cts"))
@@ -11666,7 +11666,7 @@ _OPT19_PATTERNS: tuple[tuple[str, "re.Pattern[str]", float], ...] = (
     ("setTimeout", re.compile(r"setTimeout\(\s*\w+\s*,\s*(\d+)\s*\)"), 1.0),
     ("sleep/delay", re.compile(r"\bawait\s+(?:\w+\.)?(?:sleep|delay)\(\s*(\d+)"), 1.0),
     ("time.sleep", re.compile(r"time\.sleep\(\s*(\d+(?:\.\d+)?|\.\d+)"), 1000.0),
-)
+)  # report-defaults: internal
 
 _OPT19_FILE_CAP = 8000
 
