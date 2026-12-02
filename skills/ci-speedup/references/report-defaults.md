@@ -632,7 +632,9 @@ install row (npm, pnpm or Yarn install to `bun install`); OPT106: OPT83's
 30 seconds and 20% of the job wall for a profiled loader; OPT108: a successful
 comment-triggered run under 30 seconds counts as a rejected comment (the drill's
 self-skip floor, `_NOOP_FLOOR_S`), and at least 3 such runs must be priced
-before its runner-minute saving is credited.
+before its runner-minute saving is credited; OPT116: OPT84's 20 seconds and
+15% of the pole for a measured schema build, and a 20-second span before a
+fully timed setup step whose segment cannot be measured gets its withheld leaf.
 
 **Report statements:** whether each named pattern is promoted, withheld, or
 uncredited, plus its evidence and saving.
@@ -1064,6 +1066,12 @@ implementation lands.
       "blocking_path.py:_OPT106_MIN_JOB_SHARE": 0.2,
       "verify_report.py:_VR_OPT106_MIN_PROFILE_S": 30.0,
       "verify_report.py:_VR_OPT106_MIN_JOB_SHARE": 0.2
+    }
+  },
+  "opt116-withheld-leaf-minimum": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt116_test_schema_build.py:_GUARD_MIN_S": 20.0
     }
   },
   "partial-majority-rule": {
