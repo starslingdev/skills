@@ -5126,3 +5126,36 @@ def test_test_database_rebuild_is_timed_or_withheld(
         assert f"**Guarded check:** `Run {command}`." in report
         assert "Schema-build estimate withheld because" in report
     assert [check for check in checks if not check.skipped and not check.ok] == []
+
+
+def test_every_rendered_test_schema_build_quotes_its_boundaries(tmp_path):
+    # Nine measured setups: the appendix lists eight locations, but the verifier
+    # binds every OPT116 finding's boundaries, so the renderer must quote them all.
+    findings = []
+    for index in range(9):
+        finding = {
+            "pattern": "OPT116", "id": f"f{index}", "severity": "HIGH",
+            "title": "The Test Database Is Rebuilt From an Empty Schema on Every Run",
+            "workflow_file": f"ci{index}.yml", "job": f"test{index}",
+            "affected_jobs": [f"test{index}"], "evidence": "setup",
+            "fix_strategy": "Keep a full from-empty migration run on the default branch.",
+            "runner_min_saving": None, "wall_clock_p50_s": None,
+            "modeled_step_saving_ceiling_s": 80.0,
+            "test_schema_build": {
+                "seconds": 80.0, "migrations": 2, "worker_databases": 0,
+                "start_line": f"Creating test database for alias 'default' ('db{index}')...",
+                "end_line": f"  Applying app{index}.0002_account... OK", "job_id": index,
+            },
+        }
+        finding["size_note"] = (
+            "Measured schema build: 80.0s. 2 migration applications observed. "
+            "This is an uncredited saving ceiling.")
+        findings.append(finding)
+    lines = bp._also_noticed_block(findings, "http://cat")[0]
+    report = "\n".join(lines)
+    assert "## 🧹 Also noticed" in report
+    findings_path = tmp_path / "findings.json"
+    findings_path.write_text(json.dumps({"findings": findings}), encoding="utf-8")
+    assert "app8.0002_account" in report
+    check = vr.check_test_schema_build(report, findings_path)
+    assert check.ok, check.detail

@@ -14003,7 +14003,9 @@ def _also_noticed_block(findings: list[dict[str, Any]],
         lane_line = _workflow_lane_line(ms)
         if lane_line:
             lines.append(lane_line)
-        for member in ms[:8]:
+        # Every member, not the eight `Where` lists: the verifier binds each
+        # measured step's note and quoted boundaries to its own finding.
+        for member in ms:
             if (_num(member.get("modeled_step_saving_ceiling_s")) or 0.0) > 0:
                 lines.append("**Modeled step:** " + _flatten_cell(member["size_note"]))
             schema = _as_dict(member.get("test_schema_build"))
