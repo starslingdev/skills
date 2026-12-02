@@ -259,3 +259,41 @@ def test_verifier_rejects_off_path_ceilings_and_one_leg_sizing(tmp_path):
     lost_run = outcome(lambda f: f["opt13_workflow_build"].update(
         sampled_run_step_seconds=[40.0]))
     assert not lost_run.ok and "per-run build totals" in lost_run.detail
+
+
+def test_a_different_package_or_a_conditional_rebuild_stays_quiet():
+    other_package = yaml.safe_load("""
+on: pull_request
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: npm run build
+        working-directory: packages/app
+  e2e:
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - run: npm run build
+        working-directory: packages/docs
+""")
+    conditional = yaml.safe_load("""
+on: pull_request
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: npm run build
+  e2e:
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - run: npm run build
+        if: github.event_name == 'push'
+""")
+    for doc in (other_package, conditional):
+        label = "Run npm run build"
+        runs = [[_job("build", 1, 0, 60, 70, label, job_id=1),
+                 _job("e2e", 1, 80, 40, 200, label, job_id=2)]]
+        findings, _ = _detect({"ci.yml": doc}, {"ci.yml": runs})
+        assert findings == []
