@@ -5353,6 +5353,8 @@ def _sampling_provenance_fields(sample_diag: dict[str, Any]) -> dict[str, Any]:
             "selection_limited", False),
         "sample_distinct_days": sample_diag.get("distinct_days", 0),
         "sample_min_distinct_days": _PR_SAMPLE_MIN_DISTINCT_DAYS,
+        **({"sample_min_elapsed_days": sample_diag["min_elapsed_days"]}
+           if sample_diag.get("min_elapsed_days") is not None else {}),
         "sample_span_first": sample_diag.get("span_first", ""),
         "sample_span_last": sample_diag.get("span_last", ""),
         "sample_partial_count": sample_diag.get("partial_count", 0),
@@ -35311,7 +35313,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             created_before: str | None = None,
             data_dir: "Path | None" = None,
             shallow_runs: int = _SHALLOW_RUNS,
-            root: "Path | None" = None) -> dict[str, Any]:
+            root: "Path | None" = None,
+            min_sample_days: int | None = None) -> dict[str, Any]:
     # Preserve an upstream per-commit handoff before this pass rebuilds
     # `pr_critical_path`. The queue/work consumer accepts either location, and
     # must not make nested callers move the stamp to a temporary top-level key.
@@ -36371,15 +36374,24 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # the pre-#58 per-sha behaviour.
     _rep_ts, _rep_members = _group_dev_shas_by_pr(sha_meta)
 
+    def _elapsed_goal_met(first: str, last: str) -> bool:
+        if min_sample_days is None:
+            return True
+        elapsed = _duration_s(first, last)
+        return elapsed is not None and elapsed / 86400 >= min_sample_days
+
     def _spread_target(rep_ts: dict[str, str]) -> int:
-        """Keep walking past the count floor until five UTC dates are represented."""
+        """Return the smallest recent prefix meeting the count, date and elapsed goals."""
+        timestamps = sorted(rep_ts.values(), reverse=True)
         days: set[str] = set()
-        for index, sha in enumerate(
-                sorted(rep_ts, key=lambda key: rep_ts[key], reverse=True), 1):
-            days.add(str(rep_ts[sha])[:10])
-            if index >= _REPR_PR_TARGET and len(days) >= _PR_SAMPLE_MIN_DISTINCT_DAYS:
+        for index, timestamp in enumerate(timestamps, 1):
+            days.add(timestamp[:10])
+            if (index >= _REPR_PR_TARGET and len(days) >= _PR_SAMPLE_MIN_DISTINCT_DAYS
+                    and _elapsed_goal_met(timestamp, timestamps[0])):
                 return index
-        return _REPR_PR_TARGET
+        # An explicit elapsed request keeps the widest available prefix if the
+        # normal caps or the available history prevent reaching the target.
+        return _REPR_PR_TARGET if min_sample_days is None else len(timestamps)
 
     check_runs_complete_by_sha: dict[str, bool] = {}
     _member_check_runs: dict[str, list[dict[str, Any]]] = {}
@@ -36566,7 +36578,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             sha: ts for sha, ts in _rep_ts.items() if sha in eligible_reps
         }
 
-    def _candidate_sample_ready() -> bool:
+    def _candidate_sample_ready(*, final: bool = False) -> bool:
         """Whether the observed run/job population already satisfies the sample.
 
         Count only completed identities first. When a readable required suite is
@@ -36583,9 +36595,13 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         if (len(eligible_ts) < _REPR_PR_TARGET
                 or len(raw_days) < _PR_SAMPLE_MIN_DISTINCT_DAYS):
             return False
+        elapsed_goal_met = _elapsed_goal_met(
+            min(eligible_ts.values()), max(eligible_ts.values()))
+        if not elapsed_goal_met and _candidate_active and not final:
+            return False
         if not req_names:
             _candidate_scoped_ts = eligible_ts
-            return True
+            return elapsed_goal_met
 
         ordered_reps = sorted(
             eligible_ts, key=lambda sha: eligible_ts[sha], reverse=True)
@@ -36675,7 +36691,9 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             scoped_days = {str(ts or "")[:10]
                            for ts in _candidate_scoped_ts.values()}
             if (len(_candidate_scoped_ts) >= _REPR_PR_TARGET
-                    and len(scoped_days) >= _PR_SAMPLE_MIN_DISTINCT_DAYS):
+                    and len(scoped_days) >= _PR_SAMPLE_MIN_DISTINCT_DAYS
+                    and _elapsed_goal_met(min(_candidate_scoped_ts.values()),
+                                          max(_candidate_scoped_ts.values()))):
                 return True
             if _candidate_job_list_cap_hit:
                 return False
@@ -36748,7 +36766,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # identity has completed. The memo makes jobs already used by the workflow drill
     # free here; deeper candidate pages pay one jobs read per selected run.
     _candidate_rows, _rows_by_sha, _eligible_ts = _candidate_snapshot()
-    _candidate_sample_ready()
+    _candidate_sample_ready(final=True)
     _raw_eligible_days = {str(ts or "")[:10] for ts in _eligible_ts.values()}
     _job_population_read = (
         len(_eligible_ts) >= _REPR_PR_TARGET
@@ -36756,7 +36774,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         and (not req_names or _candidate_scope_evaluated))
     if _candidate_scope_evaluated and _candidate_observable_required:
         _eligible_ts = _candidate_scoped_ts
-    _selection_target = _spread_target(_eligible_ts)
+    _selection_target = (
+        _spread_target(_eligible_ts) if _job_population_read else _REPR_PR_TARGET)
     _eligible_days = {str(ts or "")[:10] for ts in _eligible_ts.values()}
     if _job_population_read:
         repr_shas = sorted(
@@ -36882,10 +36901,12 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         "partial_count": _partial_reps,
     })
 
+    sample_diag["min_elapsed_days"] = min_sample_days
     if (_candidate_job_list_cap_hit):
         sample_diag["stop_reason"] = "job_list_cap"
     elif (len(repr_shas) >= _REPR_PR_TARGET
             and len(_sample_dates) >= _PR_SAMPLE_MIN_DISTINCT_DAYS
+            and _elapsed_goal_met(sample_diag["span_first"], sample_diag["span_last"])
             and not sample_diag.get("required_suite_unsatisfiable")):
         sample_diag["stop_reason"] = "target_met"
     elif (sample_diag.get("fetch_failures") or _candidate_page_failed
@@ -37348,10 +37369,12 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     sample_diag["complete"] = (
         len(_era_repr_shas) >= _REPR_PR_TARGET
         and int(sample_diag.get("distinct_days") or 0) >= _PR_SAMPLE_MIN_DISTINCT_DAYS
+        and _elapsed_goal_met(sample_diag["span_first"], sample_diag["span_last"])
+        and not _candidate_job_list_cap_hit
         and not sample_diag.get("required_suite_unsatisfiable"))
     if (_era_dropped_pr_count and not sample_diag["complete"]
             and sample_diag.get("stop_reason") not in {
-                "fetch_failures", "required_checks_unobservable",
+                "job_list_cap", "fetch_failures", "required_checks_unobservable",
                 "required_suite_empty"}):
         sample_diag["stop_reason"] = "era_door"
         sample_diag["candidate_era_door"] = True
@@ -37644,6 +37667,12 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             _sha = str(_run.get("head_sha") or "")
             if (not _rid or _sha not in _commit_sha_set
                     or (_wf, _rid) in _commit_jobs_by_run):
+                continue
+            # In elapsed-window mode, the sample already spent or declined
+            # these reads. The wall-clock spine may reuse them, but cannot
+            # expand the job-list budget by reading them again.
+            if min_sample_days is not None and not job_memo.contains(
+                    _fetch_run_jobs, repo, _run.get("id")):
                 continue
             _candidate_run_wf[_rid] = _wf
             _candidate_commit_runs.append(_run)
@@ -40619,6 +40648,9 @@ def main(argv: list[str] | None = None) -> int:
     # too thin — it mis-identified ci.yml's dominant runner and inverted the
     # better-auth long-pole ranking.
     p.add_argument("--max-runs", type=int, default=20)
+    p.add_argument("--min-sample-days", type=int,
+                   help="Aim for at least this many elapsed days between sampled "
+                        "PR commits, within the existing sampling limits.")
     # Adaptive 2-pass: shallow-sample every workflow at --shallow-runs, then deepen
     # the top pole candidates to --max-runs. Set `--shallow-runs` >= `--max-runs` to
     # force a single full-depth pass (the pre-adaptive behavior).
@@ -40649,6 +40681,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--catalog", type=Path, default=None,
                    help="(orchestrator flag, ignored here; scan.py uses it).")
     args = p.parse_args(argv)
+    if args.min_sample_days is not None and args.min_sample_days < 1:
+        p.error("--min-sample-days must be a positive integer")
 
     try:
         findings_doc = json.loads(args.input_path.read_text(encoding="utf-8"))
@@ -40662,7 +40696,7 @@ def main(argv: list[str] | None = None) -> int:
                            created_before=args.created_before,
                            data_dir=args.data_dir,
                            shallow_runs=args.shallow_runs,
-                           root=args.root)
+                           root=args.root, min_sample_days=args.min_sample_days)
     _capture_bill_gap_workflows(findings_doc)
     timings = findings_doc.setdefault("timings", {})
     timings["gh_timing_s"] = round(time.time() - t0, 2)

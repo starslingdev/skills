@@ -10096,7 +10096,10 @@ def _metadata_table(doc: dict[str, Any], repo: str) -> list[str]:
         cap = cp.get("sample_job_list_read_cap")
         if isinstance(reads, int) and isinstance(cap, int):
             budget = f"; {reads}/{cap} job-list reads"
-        rows.append(("PR gate sample", f"{sample_size}: {reason}{span}{budget}"))
+        goal = ""
+        if cp.get("sample_min_elapsed_days") is not None:
+            goal = f"; minimum elapsed window: {cp['sample_min_elapsed_days']} days"
+        rows.append(("PR gate sample", f"{sample_size}: {reason}{span}{goal}{budget}"))
     if skill.startswith("installed:"):
         # Content-hash provenance for an installed skill copy (issue #2): not a
         # commit, so a plain identity string with NO commit permalink to fabricate.

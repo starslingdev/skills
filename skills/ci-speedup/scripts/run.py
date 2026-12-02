@@ -354,6 +354,9 @@ def main(argv: list[str] | None = None) -> int:
                              "run sample stays at collect_runs' "
                              "--max-runs. Raising it will not recover an empty spine "
                              "(issue #81).")
+    parser.add_argument("--min-sample-days", type=int,
+                        help="Aim for at least this many elapsed days between sampled "
+                             "PR commits, within the existing sampling limits.")
     parser.add_argument("--with-logs", action="store_true",
                         help="Also run collect_runs' Tier-3 logs deep dive.")
     parser.add_argument(
@@ -397,6 +400,8 @@ def main(argv: list[str] | None = None) -> int:
         "--verify-cache-sensitive", action="store_true",
         help="Use three distinct default-branch pushes instead of warm reruns.")
     args = parser.parse_args(argv)
+    if args.min_sample_days is not None and args.min_sample_days < 1:
+        parser.error("--min-sample-days must be a positive integer")
     if not math.isfinite(args.minute_budget) or args.minute_budget < 0:
         parser.error("--minute-budget must be a finite non-negative percentage")
 
@@ -569,6 +574,8 @@ def main(argv: list[str] | None = None) -> int:
         ]
         if args.repo:
             collect_cmd += ["--repo", args.repo]
+        if args.min_sample_days is not None:
+            collect_cmd += ["--min-sample-days", str(args.min_sample_days)]
         if args.with_logs:
             collect_cmd.append("--with-logs")
             # Save the long-pole job logs alongside the FINAL findings JSON (not the

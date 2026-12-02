@@ -219,7 +219,8 @@ def run_fixture(path: Path, monkeypatch, tmp_path: Path, *,
         scanned, recorded["repo"], max_runs=max_runs,
         shallow_runs=recorded.get("shallow_runs", 20),
         with_logs=True, data_dir=tmp_path / f"{path.name}-data",
-        created_before=recorded["captured_at"], root=repo_root)
+        created_before=recorded["captured_at"], root=repo_root,
+        min_sample_days=recorded.get("min_sample_days"))
     logs: dict[str, str] = {}
     steps: dict[str, dict] = {}
     mags: dict[str, dict] = {}
@@ -4330,6 +4331,37 @@ def test_pr_sample_marks_commit_partial_when_any_run_job_fetch_fails(
     assert [check for check in checks if not check.skipped and not check.ok] == []
 
 
+@pytest.mark.parametrize(("days", "stop"), [
+    (6, "target_met"), (10, "candidates_exhausted"),
+])
+def test_pr_sample_walks_for_requested_elapsed_window(monkeypatch, tmp_path, days, stop):
+    fixture = _busy_pr_sample_fixture(tmp_path, extended=True)
+    responses_path = fixture / "responses.json"
+    recorded = json.loads(responses_path.read_text(encoding="utf-8"))
+    recorded["min_sample_days"] = days
+    row = recorded["workflows"][0]["run_pages"][-1][-1]
+    for obj in (row, recorded["jobs"][str(row["id"])][0]):
+        for key in ("created_at", "run_started_at", "updated_at", "started_at", "completed_at"):
+            if key in obj:
+                obj[key] = obj[key].replace("2026-01-21", "2026-01-18")
+    responses_path.write_text(json.dumps(recorded), encoding="utf-8")
+    run_root = tmp_path / "run-elapsed-window"
+    run_root.mkdir()
+
+    doc, report, checks = run_fixture(fixture, monkeypatch, run_root)
+
+    cp = doc["pr_critical_path"]
+    assert cp["sample_stop_reason"] == stop
+    assert cp["sample_min_elapsed_days"] == days
+    assert cp["sample_span_first"].startswith("2026-01-18")
+    assert f"minimum elapsed window: {days} days" in report
+    assert [check for check in checks if not check.skipped and not check.ok] == []
+
+    findings_path = run_root / fixture.name / "findings.json"
+    tampered = report.replace(f"; minimum elapsed window: {days} days", "", 1)
+    assert not vr.check_pr_sample_stop_reason(tampered, findings_path).ok
+
+
 def test_pr_sample_recomputes_span_after_workflow_era_scope(
         monkeypatch, tmp_path):
     fixture = _busy_pr_sample_fixture(tmp_path, extended=True)
@@ -4560,8 +4592,9 @@ def test_pr_sample_page_cap_and_offline_query_budget_are_pinned(
     assert [check for check in full_checks if not check.skipped and not check.ok] == []
 
 
+@pytest.mark.parametrize("min_days", [None, 24])
 def test_pr_sample_job_list_reads_stop_at_the_shared_contract_cap(
-        monkeypatch, tmp_path):
+        monkeypatch, tmp_path, min_days):
     fixture = _pr_sample_fixture(tmp_path, second_page=False)
     responses_path = fixture / "responses.json"
     recorded = json.loads(responses_path.read_text(encoding="utf-8"))
@@ -4604,6 +4637,8 @@ def test_pr_sample_job_list_reads_stop_at_the_shared_contract_cap(
     sibling["run_pages"] = [sibling_page]
     recorded["workflows"].append(sibling)
     recorded["jobs"] = jobs
+    if min_days is not None:
+        recorded["min_sample_days"] = min_days
     responses_path.write_text(json.dumps(recorded), encoding="utf-8")
     run_root = tmp_path / "run-job-list-cap"
     run_root.mkdir()
@@ -4624,6 +4659,9 @@ def test_pr_sample_job_list_reads_stop_at_the_shared_contract_cap(
     assert cp["sample_stop_reason"] == "job_list_cap"
     assert [c for c in checks if not c.skipped and not c.ok] == []
     assert "1200 of at most 1200; cap reached" in report
+    if min_days is not None:
+        assert cp["sample_complete"] is False
+        assert f"minimum elapsed window: {min_days} days" in report
 
 
 def test_pr_sample_does_not_treat_fallback_as_target_through_full_pipeline(
