@@ -13472,10 +13472,6 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
         return Check(name, False,
                      "an unmeasured path-filter finding vanished instead of appearing "
                      "in 'Also noticed'")
-    if any(_as_dict(f).get("pattern") == "OPT116" for f in findings):
-        schema_evidence = check_test_schema_build(report, findings_path)
-        if not schema_evidence.ok:
-            return schema_evidence
     if not pole_jobs:
         return Check(name, True, "no drilled poles", skipped=True)
     offenders = []
@@ -19126,6 +19122,7 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_data_driven_have_signal(findings_path),
         check_opt13_build_in_script_provenance(findings_path),
         check_opt106_runtime_loader_provenance(findings_path),
+        check_test_schema_build(report, findings_path),
         check_speed_poles_complete(report, findings_path),
         check_non_pr_step_drill_source(report, findings_path),
         check_unexplained_spend_rows(report, findings_path),
