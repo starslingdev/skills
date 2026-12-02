@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-import json
 import re
 from typing import Any
 
@@ -14,7 +13,6 @@ BULK_BATCH_SIZE = 4  # report-defaults: internal
 MAX_BATCHES_PER_SURFACE = 25  # report-defaults: internal
 _MAX_CHECK_SUITE_PAGE = 24  # report-defaults: internal
 _MAX_CHECK_RUN_PAGE = 40  # report-defaults: internal
-_MAX_STEP_PAGE = 20  # report-defaults: internal
 
 
 def _object(value: Any) -> dict:
@@ -30,14 +28,20 @@ def _complete_nodes(value: Any) -> list[dict] | None:
     return nodes
 
 
-def _repository(client: Any, repo: str, fields: Iterable[str]) -> dict:
+def _repository(client: Any, repo: str, fields: Iterable[str],
+                variables: dict[str, tuple[str, Any]] | None = None) -> dict:
+    """One repository query. Values travel only as GraphQL variables, so the
+    query text depends on nothing but the batch shape."""
     owner, slash, name = repo.partition("/")
     if (not slash or not owner or not name or "/" in name
             or getattr(client, "_bulk_graphql_quota_low", False)):
         return {}
-    query = (f"query {{ repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) {{ "
-             + " ".join(fields) + " } rateLimit { cost remaining } }")
-    response = _object(client.graphql(query))
+    declared = {"owner": ("String!", owner), "name": ("String!", name), **(variables or {})}
+    query = ("query(" + ", ".join(f"${key}: {kind}" for key, (kind, _) in declared.items())
+             + ") { repository(owner: $owner, name: $name) { id " + " ".join(fields)
+             + " } rateLimit { cost remaining } }")
+    response = _object(client.graphql(
+        query, {key: value for key, (_, value) in declared.items()}))
     data = _object(response.get("data"))
     rate = _object(data.get("rateLimit"))
     remaining, cost = rate.get("remaining"), rate.get("cost")
@@ -49,30 +53,34 @@ def _repository(client: Any, repo: str, fields: Iterable[str]) -> dict:
 
 
 def _batches(client: Any, repo: str, keys: Iterable[Any], prefix: str,
-             field: Callable[[str, Any], str]):
+             field: Callable[[str], str], kind: str):
+    """Yield (key, aliased record, repository id). Each key is the variable
+    `$<alias>` of type `kind`; `field(alias)` names it only by that variable."""
     if not getattr(client, "use_bulk_graphql", False):
         return
     keys = list(dict.fromkeys(keys))
     for start in range(0, min(len(keys), BULK_BATCH_SIZE * MAX_BATCHES_PER_SURFACE), BULK_BATCH_SIZE):
         batch = [(f"{prefix}{i}", key) for i, key in enumerate(keys[start:start + BULK_BATCH_SIZE])]
-        payload = _repository(client, repo, (field(alias, key) for alias, key in batch))
+        payload = _repository(client, repo, [field(alias) for alias, _ in batch],
+                              {alias: (kind, key) for alias, key in batch})
         if not payload:
             # A rejected query (e.g. missing schema/scopes) is often a run-wide
             # issue. Leave the rest to REST rather than spending more points.
             return
         for alias, key in batch:
-            yield key, payload.get(alias)
+            yield key, payload.get(alias), payload.get("id")
 
 
-def _check_field(alias: str, sha: str) -> str:
+def _check_field(alias: str) -> str:
+    # Consumers read only check names and times. Every nested connection
+    # multiplies the batch's rate-limit cost, so the query stops at check runs.
     return (
-        f'{alias}: object(oid: {json.dumps(sha)}) {{ ... on Commit {{ oid '
+        f'{alias}: object(oid: ${alias}) {{ ... on Commit {{ oid '
         f'checkSuites(first: {_MAX_CHECK_SUITE_PAGE}) {{ pageInfo {{ hasNextPage }} nodes {{ '
+        'repository { id } '
         f'checkRuns(first: {_MAX_CHECK_RUN_PAGE}, filterBy: {{ checkType: LATEST }}) {{ '
         'pageInfo { hasNextPage } nodes { databaseId name status conclusion startedAt '
-        f'completedAt detailsUrl steps(first: {_MAX_STEP_PAGE}) {{ '
-        'pageInfo { hasNextPage } nodes { name number status conclusion startedAt completedAt } '
-        '} } } } } } }'
+        'completedAt detailsUrl } } } } } }'
     )
 
 
@@ -88,24 +96,26 @@ def _timed_node(node: dict) -> bool:
     return isinstance(node.get("name"), str) and isinstance(node.get("status"), str)
 
 
-def _checks_from_commit(sha: str, value: Any) -> list[dict] | None:
+def _checks_from_commit(sha: str, value: Any, repository_id: Any) -> list[dict] | None:
     commit = _object(value)
     suites = _complete_nodes(commit.get("checkSuites"))
-    if commit.get("oid") != sha or suites is None:
+    if commit.get("oid") != sha or suites is None or not isinstance(repository_id, str):
         return None
     rows = []
     for suite in suites:
+        suite_repository = _object(suite.get("repository")).get("id")
+        if not isinstance(suite_repository, str):
+            return None
+        if suite_repository != repository_id:
+            # A fork's own suites on a shared commit are not this repository's
+            # checks; the REST commit check-run list is repository-scoped.
+            continue
         checks = _complete_nodes(suite.get("checkRuns"))
         if checks is None or any(not _timed_node(node) for node in checks):
             return None
         for check in checks:
-            row = {**_timing(check), "id": check.get("databaseId"),
-                   "details_url": check.get("detailsUrl")}
-            steps = _complete_nodes(check.get("steps"))
-            if steps is not None and all(_timed_node(step) for step in steps):
-                row["steps"] = [{**_timing(step), "number": step.get("number")}
-                                for step in steps]
-            rows.append(row)
+            rows.append({**_timing(check), "id": check.get("databaseId"),
+                         "details_url": check.get("detailsUrl")})
     if rows and all(type(row["id"]) is int for row in rows):
         # The REST list is newest-first. Keep check name insertion order
         # stable because existing consumers preserve it in tied times.
@@ -114,20 +124,21 @@ def _checks_from_commit(sha: str, value: Any) -> list[dict] | None:
 
 
 def check_runs(client: Any, repo: str, shas: Iterable[str]) -> dict[str, list[dict]]:
-    valid = (sha for sha in shas if re.fullmatch(r"[0-9a-f]{7,40}", sha))
-    return {sha: rows for sha, data in _batches(client, repo, valid, "commit", _check_field)
-            if (rows := _checks_from_commit(sha, data)) is not None}
+    valid = (sha for sha in shas if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{7,40}", sha))
+    return {sha: rows for sha, data, repository_id in _batches(
+                client, repo, valid, "commit", _check_field, "GitObjectID!")
+            if (rows := _checks_from_commit(sha, data, repository_id)) is not None}
 
 
-def _pr_files_field(alias: str, number: int) -> str:
-    return (f"{alias}: pullRequest(number: {number}) {{ number "
+def _pr_files_field(alias: str) -> str:
+    return (f"{alias}: pullRequest(number: ${alias}) {{ number "
             "files(first: 100) { pageInfo { hasNextPage } nodes { path } } }")
 
 
 def changed_files(client: Any, repo: str, numbers: Iterable[int]) -> dict[int, list[str]]:
     out = {}
     valid = (number for number in numbers if type(number) is int and number > 0)
-    for number, data in _batches(client, repo, valid, "files", _pr_files_field):
+    for number, data, _ in _batches(client, repo, valid, "files", _pr_files_field, "Int!"):
         pr = _object(data)
         files = _complete_nodes(pr.get("files"))
         if (pr.get("number") == number and files is not None
@@ -136,8 +147,8 @@ def changed_files(client: Any, repo: str, numbers: Iterable[int]) -> dict[int, l
     return out
 
 
-def _timeline_field(alias: str, number: int) -> str:
-    return (f"{alias}: pullRequest(number: {number}) {{ number timelineItems(first: 100) {{ "
+def _timeline_field(alias: str) -> str:
+    return (f"{alias}: pullRequest(number: ${alias}) {{ number timelineItems(first: 100) {{ "
             "pageInfo { hasNextPage } nodes { __typename "
             "... on PullRequestCommit { commit { parents(first: 2) { totalCount } } } } } }")
 
@@ -145,7 +156,7 @@ def _timeline_field(alias: str, number: int) -> str:
 def timelines(client: Any, repo: str, numbers: Iterable[int]) -> dict[int, list[dict]]:
     out = {}
     valid = (number for number in numbers if type(number) is int and number > 0)
-    for number, data in _batches(client, repo, valid, "timeline", _timeline_field):
+    for number, data, _ in _batches(client, repo, valid, "timeline", _timeline_field, "Int!"):
         pr = _object(data)
         events = _complete_nodes(pr.get("timelineItems"))
         if pr.get("number") != number or events is None:
@@ -173,15 +184,14 @@ def protected_ref(client: Any, repo: str, branch: str) -> dict | None:
     """Expose only a complete applied-rule answer, including classic protection."""
     if not getattr(client, "use_bulk_graphql", False):
         return None
-    ref = json.dumps("refs/heads/" + branch)
     payload = _repository(client, repo, (
         "viewerCanAdminister",
-        f"ref(qualifiedName: {ref}) {{ name branchProtectionRule {{ "
+        "ref(qualifiedName: $ref) { name branchProtectionRule { "
         "requiresStatusChecks requiresStrictStatusChecks requiredStatusCheckContexts } "
         "rules(first: 100) { pageInfo { hasNextPage } nodes { type parameters { "
         "... on RequiredStatusChecksParameters { strictRequiredStatusChecksPolicy "
         "requiredStatusChecks { context } } } } } }",
-    ))
+    ), {"ref": ("String!", "refs/heads/" + branch)})
     node = _object(payload.get("ref"))
     if (payload.get("viewerCanAdminister") is not True or node.get("name") != branch
             or "branchProtectionRule" not in node):

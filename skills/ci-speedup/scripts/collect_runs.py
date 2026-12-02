@@ -1626,10 +1626,22 @@ class GhClient:
     def use_bulk_graphql(self) -> bool:
         return not self._fixtures_dir and not self._record_dir
 
-    def graphql(self, query: str) -> Any:
-        """One read-only GraphQL request. No retries: lifecycle has a hard call cap."""
+    def graphql(self, query: str, variables: dict[str, str | int] | None = None) -> Any:
+        """One read-only GraphQL request. No retries: lifecycle has a hard call cap.
+
+        `variables` carry every value a query depends on: strings go raw (`-f`,
+        never read as `@file`), integers typed (`-F`)."""
         import hashlib
-        key = "graphql/lifecycle/" + hashlib.sha256(query.encode()).hexdigest()
+        variable_args: list[str] = []
+        for name, value in (variables or {}).items():
+            if type(value) is int:
+                variable_args += ["-F", f"{name}={value}"]
+            elif isinstance(value, str):
+                variable_args += ["-f", f"{name}={value}"]
+            else:
+                raise TypeError(f"GraphQL variable {name} must be a string or an integer")
+        keyed = query if not variables else query + "\n" + json.dumps(variables, sort_keys=True)
+        key = "graphql/lifecycle/" + hashlib.sha256(keyed.encode()).hexdigest()
         self._bump(query=True)
         if self._fixtures_dir:
             return self._replay_json(key, True)
@@ -1638,8 +1650,9 @@ class GhClient:
         self._sleep_until_unblocked()
         self._governor.acquire("graphql")
         try:
-            result = subprocess.run(_gh_argv("graphql") + ["-f", "query=" + query],
-                                    capture_output=True, text=True, timeout=60)
+            result = subprocess.run(
+                _gh_argv("graphql") + ["-f", "query=" + query] + variable_args,
+                capture_output=True, text=True, timeout=60)
             if result.returncode:
                 return None
             _, _, body = _split_headers_body(result.stdout or "")

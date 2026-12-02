@@ -2134,10 +2134,11 @@ def test_bulk_graphql_preserves_the_replayed_gate_with_fewer_rest_reads(tmp_path
             self.rest_calls.append(endpoint)
             return super()._text_live(endpoint, allow_missing)
 
-        def graphql(self, query):
-            requested = re.findall(r'(commit\d+): object\(oid: "([a-f0-9]+)"\)', query)
+        def graphql(self, query, variables=None):
+            requested = [(alias, (variables or {})[alias]) for alias in
+                         re.findall(r'(commit\d+): object\(oid: \$\1\)', query)]
             if not requested:
-                return super().graphql(query)
+                return super().graphql(query, variables)
             assert query.count("{") == query.count("}")
             self.batch_size.append(len(requested))
             self._bump(query=True)
@@ -2155,16 +2156,15 @@ def test_bulk_graphql_preserves_the_replayed_gate_with_fewer_rest_reads(tmp_path
                     "conclusion": row["conclusion"].upper() if row.get("conclusion") else None,
                     "startedAt": row.get("started_at"), "completedAt": row.get("completed_at"),
                     "detailsUrl": row.get("details_url"),
-                    "steps": {"nodes": [], "pageInfo": {"hasNextPage": False}},
                 } for row in raw["check_runs"]]
                 owner[alias] = {"oid": sha, "checkSuites": {
                     "pageInfo": {"hasNextPage": self.truncate_first and alias == "commit0"},
-                    "nodes": [{"checkRuns": {
+                    "nodes": [{"repository": {"id": "R_audited"}, "checkRuns": {
                         "pageInfo": {"hasNextPage": False},
                         "nodes": nodes,
                     }}],
                 }}
-            return {"data": {"repository": owner}}
+            return {"data": {"repository": {"id": "R_audited", **owner}}}
 
     monkeypatch.setattr(cr, "GhClient", CheckTransport)
     baseline = _collect_in_process(tmp_path / "rest", monkeypatch)

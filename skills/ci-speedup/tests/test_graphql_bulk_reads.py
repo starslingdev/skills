@@ -1,6 +1,8 @@
 """GraphQL records preserve the facts that downstream REST readers use."""
 from __future__ import annotations
 
+import re
+
 import collect_runs as cr
 
 
@@ -19,7 +21,7 @@ class BulkClient:
         self.denied = denied
         self.truncated = truncated
 
-    def graphql(self, query):
+    def graphql(self, query, variables=None):
         assert query.count("{") == query.count("}")
         if "branchProtectionRule" in query:
             if self.denied:
@@ -115,3 +117,114 @@ def test_effective_branch_query_respects_permissions_and_applied_rules():
     assert observed_rules == baseline_rules == {
         "strict": True, "merge_queue": True, "complete": True,
     }
+
+
+class RecordingClient:
+    """Records each bulk query and its variables; answers nothing."""
+
+    use_bulk_graphql = True
+
+    def __init__(self):
+        self.sent = []
+
+    def graphql(self, query, variables=None):
+        self.sent.append((query, variables))
+        return None
+
+
+def _requested_connection_nodes(query):
+    """GitHub's cost basis: each connection costs the product of its parents' `first`."""
+    total, stack, pending, i = 0, [1], None, 0
+    while i < len(query):
+        char = query[i]
+        if char == "(":
+            end = query.index(")", i)
+            first = re.search(r"\bfirst:\s*(\d+)", query[i:end])
+            pending = int(first.group(1)) if first else None
+            i = end
+        elif char == "{":
+            if pending is not None:
+                total += stack[-1]
+            stack.append(stack[-1] * (pending or 1))
+            pending = None
+        elif char == "}":
+            stack.pop()
+        i += 1
+    return total
+
+
+def test_a_full_commit_check_batch_costs_one_rate_limit_point():
+    import github_bulk_reads as bulk
+
+    client = RecordingClient()
+    bulk.check_runs(client, _REPO, [f"{i:040x}" for i in range(bulk.BULK_BATCH_SIZE)])
+    (query, _), = client.sent
+    # GitHub divides the requested nodes by 100. Unused nested connections
+    # multiply the cost of every batch.
+    assert _requested_connection_nodes(query) <= 100
+
+
+def test_bulk_queries_are_fixed_text_with_every_value_in_variables():
+    import github_bulk_reads as bulk
+
+    hostile = 'main") { x } evil: repository(owner: "a'
+    sent = {}
+    for repo, branch, sha, number in (("one/repo", "main", "a" * 40, 7),
+                                      ("two/other", hostile, "b" * 40, 9)):
+        client = RecordingClient()
+        bulk.check_runs(client, repo, [sha])
+        bulk.changed_files(client, repo, [number])
+        bulk.timelines(client, repo, [number])
+        bulk.protected_ref(client, repo, branch)
+        sent[repo] = client.sent
+    for (left, _), (right, variables) in zip(sent["one/repo"], sent["two/other"]):
+        assert left == right
+        for value in ("two", "other", hostile, "b" * 40):
+            assert value not in right
+        assert variables["owner"] == "two" and variables["name"] == "other"
+    assert any(v.get("ref") == "refs/heads/" + hostile for _, v in sent["two/other"])
+    assert any(9 in v.values() for _, v in sent["two/other"])
+
+
+def test_graphql_sends_string_variables_raw_and_integers_typed(monkeypatch):
+    import json
+
+    calls = []
+
+    class Response:
+        returncode = 0
+        stdout = json.dumps({"data": {"repository": None}})
+
+    monkeypatch.setattr(cr.subprocess, "run", lambda argv, **kw: calls.append(argv) or Response())
+    client = cr.GhClient()
+    client._fixtures_dir = None
+    client._record_dir = None
+    query = "query($owner: String!, $n: Int!) { viewer { login } }"
+    assert client.graphql(query, {"owner": "@/etc/passwd", "n": 5}) == {
+        "data": {"repository": None}}
+    argv, = calls
+    assert argv[argv.index("-f", argv.index("query=" + query) + 1):] == [
+        "-f", "owner=@/etc/passwd", "-F", "n=5"]
+
+
+def test_check_suites_of_another_repository_are_not_this_commits_checks():
+    import github_bulk_reads as bulk
+
+    sha = "c" * 40
+
+    def suite(repository_id, name):
+        return {"repository": {"id": repository_id}, "checkRuns": _connection([{
+            "databaseId": 1 if name == "fork" else 2, "name": name, "status": "COMPLETED",
+            "conclusion": "SUCCESS", "startedAt": "2026-01-01T00:00:00Z",
+            "completedAt": "2026-01-01T00:01:00Z", "detailsUrl": None}])}
+
+    class Client(RecordingClient):
+        def graphql(self, query, variables=None):
+            super().graphql(query, variables)
+            return {"data": {"repository": {"id": "R_base", "commit0": {
+                "oid": sha, "checkSuites": _connection([suite("R_fork", "fork"),
+                                                       suite("R_base", "base")])}}}}
+
+    rows = bulk.check_runs(Client(), _REPO, [sha])
+    assert [row["name"] for row in rows[sha]] == ["base"]
+
