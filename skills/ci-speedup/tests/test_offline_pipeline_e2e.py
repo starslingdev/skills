@@ -2260,6 +2260,27 @@ def test_collect_decomposes_the_start_delay_of_a_chained_pole(tmp_path, monkeypa
     assert verified.returncode == 0, verified.stdout + verified.stderr
 
 
+@pytest.mark.parametrize("changed_at, attributed", [
+    # The workflow last changed after every sampled run: the runs used an older graph,
+    # so the current `needs:` edges cannot explain their start (#542 review).
+    ("2026-12-01T00:00:00Z", False),
+    # It last changed before every sampled run: the current graph produced them.
+    ("2026-01-01T00:00:00Z", True),
+])
+def test_start_delay_needs_runs_from_the_current_workflow_config(
+        tmp_path, monkeypatch, changed_at, attributed):
+    def fixtures(directory):
+        endpoint = f"repos/{_REPO}/commits?path={_CHAINED}&per_page=2"
+        (directory / cr._fixture_name(endpoint, "json")).write_text(json.dumps([
+            {"sha": "c" * 40, "commit": {"committer": {"date": changed_at},
+                                         "author": {"date": changed_at}}}]))
+
+    doc = _collect_in_process(tmp_path, monkeypatch, fixtures)
+    pole = next(pole for pole in doc["pr_critical_path"]["poles"]
+                if pole.get("workflow_file") == _CHAINED and pole.get("job") == "verify")
+    assert bool(pole.get("start_delay")) is attributed
+
+
 @pytest.mark.parametrize("missing_predecessor", [False, True])
 def test_collect_drills_the_last_matrix_predecessor_and_its_checkout(
         tmp_path, monkeypatch, missing_predecessor):

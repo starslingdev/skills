@@ -35859,6 +35859,9 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # its current side. A later candidate page can cross that boundary and must
     # stop there instead of introducing retired workflow timings.
     config_era_boundary_by_wf: dict[str, str] = {}
+    # Workflows whose kept spine runs all used the current workflow file, so the
+    # scanned `needs:` graph describes them (#542 start-delay attribution).
+    current_graph_wfs: set[str] = set()
     config_era_boundary_checked: set[str] = set()
     # Per-workflow event buckets (`jobs_by_event`), retained so a cache pole's push
     # (default-branch) runs can be probed for their hit rate — `jobs_per_run_by_wf`
@@ -36176,6 +36179,10 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                     client, repo, wf_path, runs, _era_last_sha, _era_prev_sha)
             runs_for_spine, _era_fact = _partition_config_era(
                 runs, _era_boundary, _era_prev, _content_era)
+            if not _era_boundary or all(
+                    _run_config_era(r, _era_boundary, _content_era) == "post"
+                    for r in runs_for_spine):
+                current_graph_wfs.add(wf_path)
             if _era_fact is not None:
                 _era_fact["workflow_file"] = wf_path
                 if _content_era is not None:
@@ -39121,7 +39128,10 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                 job_inst, bimodal=job_bimodal_all.get(check_name))
             _stamp_pole_decomposition(entry, decomp)
             graph = (findings_doc.get("workflow_job_graph") or {}).get(wf_path) or {}
-            if graph and not findings_doc.get("workflows_tree_dirty"):
+            # Runs from an older workflow file ran under a different `needs:` graph;
+            # withhold rather than explain their waits with today's edges (#542).
+            if (graph and not findings_doc.get("workflows_tree_dirty")
+                    and wf_path in current_graph_wfs):
                 delay = _pole_start_delay(
                     job_name, jobs_per_run_by_wf.get(wf_path, []), graph,
                     _wf_docs.get(wf_path, {}), _OUTPUT_MATRIX_CURRENT_HEADS.get(wf_path))
