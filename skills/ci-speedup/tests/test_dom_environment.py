@@ -12,10 +12,10 @@ from test_e2e_fixture_set import FIXTURE_ROOT, run_fixture
 
 
 def _replay(tmp_path, monkeypatch, *, runner="vitest", config="'jsdom'",
-            tests_s=9, env_s=28, docblock=False, malformed=False, package_script=False):
+            tests_s=9, env_s=28, docblock=False, malformed=False, package_script=False, extra="", tail=""):
     fixture = tmp_path / "dom-environment"
     shutil.copytree(FIXTURE_ROOT / "serial-chain", fixture)
-    command = "pnpm vitest run" if runner == "vitest" else "pnpm jest --ci"
+    command = ("pnpm vitest run" if runner == "vitest" else "pnpm jest --ci") + extra
     if package_script:
         (fixture / "package.json").write_text(json.dumps({"scripts": {"test": command}}))
         command = "pnpm test"
@@ -42,7 +42,7 @@ def _replay(tmp_path, monkeypatch, *, runner="vitest", config="'jsdom'",
             job["steps"][0].update(name=f"Run {command}", completed_at=end)
             summary = (
                 f" Duration 45s (transform 1s, setup 1s, import 3s, tests {tests_s}s, "
-                f"environment {env_s}{'sec' if malformed else 's'})"
+                f"environment {env_s}{'sec' if malformed else 's'}{tail})"
             )
             reporter = [" RUN  v3.2.4 /tmp/fixture-project", " ✓ src/widget.test.ts (2 tests) 9s",
                         " Test Files  1 passed (1)", summary] if runner == "vitest" else [
@@ -100,3 +100,52 @@ def test_reads_the_config_for_a_resolved_package_script(tmp_path, monkeypatch):
     findings, report, _ = _replay(tmp_path, monkeypatch, package_script=True)
     assert len(findings) == 1
     assert "28s of jsdom environment work" in report
+
+
+@pytest.mark.parametrize("runner,extra", [
+    ("jest", " --testEnvironment=node"),
+    ("jest", " --testEnvironment node"),
+    ("vitest", " --dom"),
+    ("vitest", " --browser"),
+])
+def test_a_command_line_environment_override_is_not_reported_as_jsdom(tmp_path, monkeypatch, runner, extra):
+    findings, _, _ = _replay(tmp_path, monkeypatch, runner=runner, extra=extra)
+    assert not findings, f"{extra.strip()} selects another environment; jsdom advice would be wrong"
+
+
+def test_the_observation_renders_inside_its_own_pole_section(tmp_path, monkeypatch):
+    findings, report, _ = _replay(tmp_path, monkeypatch)
+    assert len(findings) == 1
+    note = report.index("**Catalog observation")
+    heading = report.rindex("\n## ", 0, note)
+    section = report[heading:report.index("\n", heading + 1)]
+    assert "Long pole" in section and "t32" in section, (
+        f"OPT118 note sits under {section!r}, not under the t32 pole it describes")
+
+
+@pytest.mark.parametrize("captured,declared,expected", [
+    ("test (18, ubuntu)", {"test": {"strategy": {"matrix": {"node": [18]}}}}, "web"),
+    ("Unit (18)", {"unit": {"name": "Unit (${{ matrix.node }})", "strategy": {"matrix": {"node": [18]}}}}, "web"),
+    # Two matrix jobs reduce to the same base: ambiguous, never guess.
+    ("test (18)", {"test": {"strategy": {"matrix": {"node": [18]}}},
+                   "other": {"name": "test (${{ matrix.os }})", "strategy": {"matrix": {"os": ["a"]}}}}, None),
+    # A plain job named like the base is not a matrix leg of it.
+    ("test (18)", {"test": {}}, None),
+])
+def test_a_matrix_leg_resolves_to_its_declared_job(tmp_path, captured, declared, expected):
+    from detectors import CollectedRuns
+    from detectors.opt118_dom_environment import _declared_cwd
+
+    (tmp_path / "web").mkdir()
+    jobs = {job_id: {**job, "defaults": {"run": {"working-directory": "web"}},
+                     "steps": [{"run": "pnpm vitest run"}]} for job_id, job in declared.items()}
+    context = CollectedRuns(root=tmp_path, workflows={"ci.yml": {"jobs": jobs}}, runs={}, jobs={},
+                            volumes={}, poles=(), pole_logs=())
+    cwd = _declared_cwd(context, {"workflow_file": "ci.yml", "job": captured}, "pnpm vitest run")
+    assert cwd == (tmp_path / expected if expected else None)
+
+
+def test_a_later_summary_phase_does_not_hide_the_environment_time(tmp_path, monkeypatch):
+    findings, report, _ = _replay(tmp_path, monkeypatch, tail=", prepare 81ms")
+    assert len(findings) == 1, "a phase printed after `environment` must not withhold the measured time"
+    assert "DOM environment estimate withheld" not in report

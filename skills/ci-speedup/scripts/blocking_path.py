@@ -3135,11 +3135,12 @@ _VITEST_PHASE_TIME = r"([0-9]+(?:\.[0-9]+)?)(ms|s|m)"
 
 
 def _vitest_duration(line: str) -> dict[str, float | None] | None:
-    """Vitest's native per-phase summary. Environment is optional for OPT78."""
+    """Vitest's native per-phase summary. Environment is optional for OPT78; a version
+    that prints further phases after it (`, prepare 81ms`) still yields its time."""
     phase = _VITEST_PHASE_TIME
     pattern = (
         rf"\bDuration +{phase} \(transform {phase}, setup {phase}, import {phase}, tests {phase}"
-        rf"(?:, environment {phase}\))?"
+        rf"(?:, environment {phase}(?:, [a-z]+ {phase})*\))?"
     )
     match = re.search(pattern, line)
     if not match:
@@ -18148,16 +18149,21 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         _catalog_covered = bool(structural_specific or data_driven
                                 or _opt79_pole_covers(opt79_pole) or opt82_pole)
         detector_note = detector_step_notes.get(id(p), {})
+        # Rendered under this pole's own heading (below), never here: anything appended
+        # before the `## Long pole` line lands in the PREVIOUS section.
+        detector_note_lines: list[str] = []
         if withheld := detector_note.get("detector_withheld_leaf"):
-            out += ["", f"**Catalog detector:** {_flatten_cell(withheld.get('unit_label', ''))}"]
+            detector_note_lines += [
+                f"**Catalog detector:** {_flatten_cell(withheld.get('unit_label', ''))}", ""]
         if observation := detector_note.get("detector_step_observation"):
             for finding in all_findings:
                 if (finding.get("pattern") == observation
                         and finding.get("workflow_file") == detector_note.get("workflow_file")
                         and detector_note.get("job") in (finding.get("affected_jobs") or [])):
-                    out += ["", f"**Catalog observation — {observation}: {_flatten_cell(finding['title'])}**",
-                            "", _flatten_cell(finding["evidence"]),
-                            f"**Catalog fix recipe:** {_catalog_anchor(catalog_url, [finding])}", ""]
+                    detector_note_lines += [
+                        f"**Catalog observation — {observation}: {_flatten_cell(finding['title'])}**",
+                        "", _flatten_cell(finding["evidence"]),
+                        f"**Catalog fix recipe:** {_catalog_anchor(catalog_url, [finding])}", ""]
                     break
         _catalog_covered = _catalog_covered or bool(detector_note)
         analysis_was_supplied = owner_key is not None and owner_key in analyses
@@ -18273,6 +18279,7 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         # downstream (never the Bottom line, never a saving).
         out += _timing_spread_report_lines(p)
         out += _shard_floor_report_lines(p)
+        out += detector_note_lines
         if _agg:
             # AGGREGATION GATE (issue #1): the section ENDS at the honest pointer. No
             # per-step drill and no "capture timing, then optimize this step" agent prompt

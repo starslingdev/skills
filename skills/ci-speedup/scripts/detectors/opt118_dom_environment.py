@@ -85,9 +85,12 @@ def _literal_environment(text: str, tool: str) -> str | None:
 def _config(root: Path, cwd: Path, tool: str, args: list[str]) -> tuple[str | None, str]:
     from scan import _VITEST_RESOLVE_EXTS
 
-    if {arg.split("=", 1)[0] for arg in args} & {
-        "--project", "--projects", "--root", "--rootDir", "--workspace", "--environment", "--env"
-    }:
+    flags = {arg.split("=", 1)[0] for arg in args}
+    # Any command-line environment, project or browser selection overrides the config file.
+    if flags & {
+        "--project", "--projects", "--selectProjects", "--root", "--rootDir", "--workspace",
+        "--environment", "--env", "--testEnvironment", "--dom",
+    } or any(flag == "--browser" or flag.startswith("--browser.") for flag in flags):
         return None, ""
     explicit = []
     for index, arg in enumerate(args):
@@ -138,6 +141,17 @@ def _declared_cwd(context: CollectedRuns, entry: dict, command: str) -> Path | N
         return None
     keys = [job for job_id, job in jobs.items() if isinstance(job, dict)
             and job.get("name", job_id) == entry["job"]]
+    if not keys:
+        # A matrix leg is captured as `test (18, ubuntu)`; resolve it to the one matrix
+        # job whose literal name (or id) is that base, or whose templated name reduces to it.
+        from blocking_path import _matrix_base_raw
+
+        base = _matrix_base_raw(str(entry["job"]))
+        keys = [job for job_id, job in jobs.items() if base and isinstance(job, dict)
+                and isinstance(job.get("strategy"), dict) and "matrix" in job["strategy"]
+                and (str(job.get("name", job_id)) == base
+                     or ("${{" in str(job.get("name", ""))
+                         and _matrix_base_raw(str(job["name"])) == base))]
     if len(keys) != 1:
         return None
     steps = [step for step in job_leaf_steps(keys[0]) if str(step.get("run") or "").strip() == command]
