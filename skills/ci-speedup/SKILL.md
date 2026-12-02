@@ -294,7 +294,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
      re-render with the exact command it printed" — those use internal gate and
      phase names the user doesn't have. Plain lines such as "analyzing your CI…"
      or "checking the report against your run data…" are fine.
-6. **Present & hand off — lead with the result, not the machinery.** The
+6. **Present & hand off — the first line is the measured wait.** The final message's first line is the measured merge wait itself, as a heading that quotes the report's figure: `## Your CI: 8m36s until all checks finish`. Your last progress line goes in an earlier message, before your last tool call; the close starts at that heading. The
    closing message is short and is *about their CI*, never about the skill.
    **Write it in plain English for a non-engineer.** NEVER surface an internal
    catalog OPT-id (`OPT70`, `OPT75`, …) in the chat — those live in the report
@@ -303,7 +303,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    slowest check gating your merge* (or just say "check"); "runner-minutes" →
    *cloud CI billing minutes*. Avoid "lever" and "critical path" in the chat
    entirely — the whole close reads like a plain sentence to a PM.
-   **Open with the report's Long pole 1** and its developer-wait cost. The final message's first line is the measured merge wait itself, as a heading that quotes the report's figure: `## Your CI: 8m36s until all checks finish`. The findings follow it; only an era disclosure (below) may come before it. When the report gives that check a bimodal slow-mode sentence and measured win, lead with that sentence, not its blended P50. Preserve **Checks that hold up most PRs**, then
+   **Open with the report's Long pole 1** and its developer-wait cost. The findings follow that first-line heading; only an era disclosure (below) may come before it. When the report gives that check a bimodal slow-mode sentence and measured win, lead with that sentence, not its blended P50. Preserve **Checks that hold up most PRs**, then
    **Long but rarely the last to finish** with its report reason; do not call a rare-last row a gating check or a bill finding the largest saving.
    **Era disclosures lead even earlier**: when the report's top matter shows a
    config-era ⚠️, say it before any number — narrowed ("measures only the N runs

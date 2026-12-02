@@ -227,11 +227,15 @@ def test_experimental_question_tool_is_mirrored_in_the_plain_message():
 # --- The close's first line is the measured wait (#554) ----------------------------
 
 def test_close_first_line_is_the_measured_wait_and_its_example_passes_eval_one():
-    """Two hosted eval-1 runs opened with a status line before the wait. Phase 6 states
+    """Hosted eval-1 runs opened with a status line before the wait. Phase 6 states
     the first line positively, and its example opening must satisfy eval 1's own check."""
     import json
     close = re.sub(r"\s+", " ", _phase6())
-    assert "The final message's first line is the measured merge wait itself" in close
+    # Stated at the top of phase 6, where the agent starts writing the close: a third
+    # hosted run still opened with a status line while the rule sat mid-paragraph.
+    head = close[:600]
+    assert "The final message's first line is the measured merge wait itself" in head
+    assert "progress" in head, "phase 6 does not say where a progress line goes"
     example = re.search(r"`(## Your CI: [^`]+)`", close)
     assert example, "phase 6 shows no example opening line"
     evals = json.loads((Path(__file__).resolve().parents[1] / "evals" / "evals.json")
