@@ -335,3 +335,19 @@ def test_estimate_line_names_ceiling_quota_limit_and_separate_quotas():
     assert "4210 of 5000 requests remain" in line
     assert "up to 4 GraphQL queries, 4990 remain" in line
     assert "up to 1 search request(s)" in line
+
+
+def test_min_sample_days_is_priced_in_the_request_estimate(monkeypatch):
+    responses = {
+        "repos/o/r/actions/workflows?per_page=100": {
+            "total_count": 2, "workflows": [{"id": 1}, {"id": 2}]},
+        "repos/o/r/actions/runs?per_page=10": {
+            "total_count": 5000, "workflow_runs": [{"id": 101}]},
+        "repos/o/r/actions/runs/101/jobs?per_page=100": {
+            "total_count": 6, "jobs": [{}] * 6},
+        "rate_limit": {"resources": {"core": {"remaining": 5000, "reset": 2_000_000_000}}},
+    }
+    monkeypatch.setattr(run_mod, "_gh_json", lambda endpoint: responses[endpoint])
+    plain = run_mod._estimate_data_pass("o/r", with_logs=False)
+    window = run_mod._estimate_data_pass("o/r", with_logs=False, min_sample_days=7)
+    assert window.request_high - plain.request_high >= 1200 - 2 * 100

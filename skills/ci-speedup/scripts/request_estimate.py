@@ -62,6 +62,9 @@ class Facts:
     self_hosted: bool         # the newest run used a self-hosted runner (OPT97 reads)
     scanner_schedules: int    # checkout workflows with a schedule and paths-ignore (OPT36)
     with_logs: bool
+    # `--min-sample-days` may walk the PR sample past its 100-commit prefix, up to
+    # the shared job-list read cap.
+    elapsed_window: bool = False
 
 
 def _runs(f: Facts, n: int) -> int:
@@ -71,6 +74,8 @@ def _runs(f: Facts, n: int) -> int:
 
 def _pr_reads(f: Facts) -> int:
     """Job-list reads the 100-commit PR sample may spend (its own hard cap)."""
+    if f.elapsed_window:
+        return PR_SAMPLE_JOB_LIST_READ_CAP
     return min(PR_SAMPLE_JOB_LIST_READ_CAP, PR_SAMPLE_TARGET * f.workflows * f.job_pages)
 
 
@@ -275,7 +280,7 @@ def checkout_workflows(root: Path | None) -> dict[str, str] | None:
 
 
 def facts_from_probe(workflows: dict, runs: dict, jobs: dict, *, root: Path | None,
-                     with_logs: bool) -> Facts:
+                     with_logs: bool, elapsed_window: bool = False) -> Facts:
     """Turn the probe's three JSON payloads (plus the checkout) into `Facts`.
 
     The collector samples the workflows the checkout's scan names, so the count is
@@ -313,4 +318,5 @@ def facts_from_probe(workflows: dict, runs: dict, jobs: dict, *, root: Path | No
         self_hosted=self_hosted,
         scanner_schedules=scanner_schedules,
         with_logs=with_logs,
+        elapsed_window=elapsed_window,
     )

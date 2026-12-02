@@ -1,0 +1,1 @@
+- **2026-12-02** — Price the full PR-sample job-list read cap in the pre-collection request estimate when `--min-sample-days` is set (#547).

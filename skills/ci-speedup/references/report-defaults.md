@@ -91,6 +91,16 @@ room for incomplete or ineligible commits before reaching the target.
 centralizes the cap in `pr_sample_contract.py`. Approve the API cost ceiling
 together with the sample target; the value remains awaiting owner approval.
 
+**Elapsed sampling window (#533, #547):** off by default. With
+`--min-sample-days N`, the early stop also waits until the first and last
+sampled PR commits are at least N elapsed days apart, within the same 12 pages
+and 1,200 job-list reads. The "PR gate sample" data-basis row then names the
+requested window and the limit that stopped the sample. The request estimate
+prices the full 1,200 job-list reads for such a run. Proposed: **keep it off by
+default, with no default day count.**
+
+**Approval status:** awaiting owner approval.
+
 ### `config-era-boundary`
 
 **Current value:** a post-change era needs 6 observations to stand alone

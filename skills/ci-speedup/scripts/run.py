@@ -212,7 +212,8 @@ def _gh_json(endpoint: str) -> dict:
 def _estimate_data_pass(
         repo: str, *, with_logs: bool, target: int = 10,
         probe: _RequestProbe | None = None,
-        root: Path | None = None) -> _RequestEstimate:
+        root: Path | None = None,
+        min_sample_days: int | None = None) -> _RequestEstimate:
     """Estimate the bulk pass from four cheap, bounded probes.
 
     Every request family the collector issues is priced in `request_estimate.py`;
@@ -229,7 +230,8 @@ def _estimate_data_pass(
     rate = probe.json("rate_limit")
 
     facts = request_estimate.facts_from_probe(
-        workflows, runs, jobs, root=root, with_logs=with_logs)
+        workflows, runs, jobs, root=root, with_logs=with_logs,
+        elapsed_window=min_sample_days is not None)
     totals = request_estimate.estimate(facts)
     probe_requests = probe.requests
     resources = rate.get("resources") or {}
@@ -448,7 +450,8 @@ def main(argv: list[str] | None = None) -> int:
         try:
             request_estimate = _estimate_data_pass(
                 args.repo, with_logs=args.with_logs, target=args.target,
-                probe=request_probe, root=Path(args.root))
+                probe=request_probe, root=Path(args.root),
+                min_sample_days=args.min_sample_days)
         except (OSError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
             # A failed cheap probe must not turn an otherwise usable collector into a
             # static-only run. Collection keeps its existing loud partial-state path.

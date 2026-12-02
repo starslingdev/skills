@@ -172,3 +172,15 @@ def test_workflows_beyond_the_first_listed_page_are_still_counted(tmp_path):
                                  {"total_count": 5000}, {"total_count": 3},
                                  root=tmp_path, with_logs=False)
     assert facts.workflows == 130
+
+
+def test_elapsed_window_prices_the_full_pr_sample_job_read_cap():
+    """`--min-sample-days` may walk past the 100-commit prefix, up to the shared
+    job-list read cap; the estimate must price that, not the 100-commit prefix."""
+    base = est.Facts(workflows=2, job_pages=1, repo_runs=None, self_hosted=False,
+                     scanner_schedules=0, with_logs=False)
+    window = est.Facts(**{**base.__dict__, "elapsed_window": True})
+    plain, walked = est.estimate(base), est.estimate(window)
+    extra = est.PR_SAMPLE_JOB_LIST_READ_CAP - est.PR_SAMPLE_TARGET * 2
+    assert walked.json_high - plain.json_high >= extra
+    assert walked.json_ceiling - plain.json_ceiling >= extra
