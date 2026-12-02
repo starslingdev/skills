@@ -14,14 +14,18 @@ from typing import Any
 OPT78_STARTUP_FLOOR_S = 30.0
 
 _SESSION = re.compile(r"^=+\s*test session starts\s*=+$")
+# pytest appends ` / N deselected`, ` / N errors`, ` / N skipped` and ` / N selected`
+# to the collection line, and `(H:MM:SS)` to a session duration of 60s or more.
 _COLLECTION = re.compile(
-    r"^(?:collected [1-9]\d* items?|[1-9]\d* workers? \[[1-9]\d* items?\])$"
+    r"^(?:collected [1-9]\d* items?(?: / \d+ (?:errors?|deselected|skipped|selected))*"
+    r"|[1-9]\d* workers? \[[1-9]\d* items?\])$"
 )
 _END = re.compile(
-    r"^=+\s*(?P<counts>[0-9][^=]*)\s+in \d+(?:\.\d+)?s\s*=+$"
+    r"^=+\s*(?P<counts>[^=]*?)\s+in \d+(?:\.\d+)?s(?: \([^()=]*\))?\s*=+$"
 )
 _FINISH_COUNT = re.compile(r"\b[1-9]\d* (?:passed|failed|xfailed|xpassed|errors?)\b")
-_COMMAND = re.compile(r"^##\[group\]Run\s+[^\r\n]*\bpytest(?:\s|$)")
+_COLLECT_ONLY = re.compile(r"(?:^|\s)(?:--collect-only|--co)(?:\s|$)")
+_COMMAND = re.compile(r"^##\[group\]Run\s+(?![^\r\n]*\binstall\b)[^\r\n]*\bpytest(?:\s|$)")
 
 
 def split(text: str, clean_lines: list[str],
@@ -35,9 +39,10 @@ def split(text: str, clean_lines: list[str],
     collected: tuple[str, datetime | None] | None = None
     slowest: dict[str, Any] | None = None
     incomplete = False
+    closed_without_tests = 0
     for raw, line in rows:
         if line.startswith("##[group]Run "):
-            recognized |= bool(_COMMAND.search(line))
+            recognized |= bool(_COMMAND.search(line)) and not _COLLECT_ONLY.search(line)
             if start is not None:
                 incomplete = True
             start = collected = None
@@ -51,6 +56,10 @@ def split(text: str, clean_lines: list[str],
             collected = (raw, parse_stamp(raw.split(" ", 1)[0]))
         elif start is not None and (summary := _END.fullmatch(line)):
             if not _FINISH_COUNT.search(summary.group("counts")):
+                # A session that ended without running tests (`--collect-only`,
+                # everything deselected, `no tests ran`) has no test phase to compare.
+                start = collected = None
+                closed_without_tests += 1
                 continue
             finish = parse_stamp(raw.split(" ", 1)[0])
             if not (collected and start[1] and collected[1] and finish
@@ -63,7 +72,11 @@ def split(text: str, clean_lines: list[str],
                     slowest = {"startup": startup, "tests": tests, "wall": startup + tests,
                                "evidence": [start[0], collected[0], raw]}
             start = collected = None
-    return (None if incomplete or start is not None else slowest), recognized
+    if incomplete or start is not None:
+        return None, recognized
+    if slowest is None and closed_without_tests:
+        return None, False
+    return slowest, recognized
 
 
 def _option_lines(root: Path) -> Iterable[tuple[str, str]]:
@@ -126,5 +139,9 @@ def read_config(root: Path) -> dict[str, Any]:
             call = statement.value.func
             name = getattr(call, "id", None) or getattr(call, "attr", None)
             if name in calls:
-                options.append(f"root conftest.py: module-level {name}() call")
+                # pytest imports the root conftest.py while configuring, before the
+                # session banner, so this call is outside the measured startup segment.
+                options.append(f"root conftest.py: module-level {name}() call "
+                               "(runs before the session banner, outside the measured "
+                               "startup)")
     return {"notes": list(dict.fromkeys(options))} if options else {}

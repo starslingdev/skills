@@ -79,8 +79,10 @@ secondary observation with no pole credit.
 
 Read source-attributed xdist and plugin options from `pyproject.toml`,
 `pytest.ini`, `setup.cfg` and `tox.ini`. Report module-level app-factory or
-`create_all` calls in root `conftest.py` as leads to inspect. These facts
-do not control the log timing gate.
+`create_all` calls in root `conftest.py` as leads to inspect. pytest imports
+the root `conftest.py` and installed plugins while configuring, before the
+session banner, so that work is outside the measured startup segment. These
+facts do not control the log timing gate.
 
 1. Profile imports first with [`python -X importtime`](https://docs.python.org/3/using/cmdline.html#cmdoption-X).
 2. Defer expensive initialization until a test actually uses it.

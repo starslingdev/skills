@@ -3130,20 +3130,36 @@ def _runtime_ts_loader_leaf(
     }
 
 
-def _pytest_startup_leaf(text: str, lines: list[str],
-                         iso: dict[str, Any] | None) -> dict[str, Any] | None:
-    from pytest_startup import OPT78_STARTUP_FLOOR_S, split
+def _pytest_startup_split(text: str,
+                          lines: list[str]) -> tuple[dict[str, Any] | None, bool]:
+    from pytest_startup import split
 
-    measured, recognized = split(text, lines, _cache_path_stamp)
+    return split(text, lines, _cache_path_stamp)
+
+
+def _pytest_withheld_leaf(
+        pytest_split: tuple[dict[str, Any] | None, bool]) -> dict[str, Any] | None:
+    """The guarded OPT78 card for a pytest step whose split cannot be read. It ranks
+    below every measured leaf, so it never hides an established cause, and above the
+    observation-only cache leaf, so the pole is never sent to gap-fill."""
+    measured, recognized = pytest_split
+    if measured is not None or not recognized:
+        return None
+    return {
+        "fix_key": "pytest-startup-bound",
+        "unit_label": "OPT78 withheld: the pytest session or collection boundary "
+                      "could not be read with timestamps from the measured test step",
+        "deeper": [],
+    }
+
+
+def _pytest_startup_leaf(pytest_split: tuple[dict[str, Any] | None, bool],
+                         iso: dict[str, Any] | None) -> dict[str, Any] | None:
+    from pytest_startup import OPT78_STARTUP_FLOOR_S
+
+    measured = pytest_split[0]
     if measured is None:
-        if not recognized:
-            return None
-        return {
-            "fix_key": "pytest-startup-bound",
-            "unit_label": "OPT78 withheld: the pytest session or collection boundary "
-                          "could not be read with timestamps from the measured test step",
-            "deeper": [],
-        }
+        return None
     startup, tests = measured["startup"], measured["tests"]
     if startup <= OPT78_STARTUP_FLOOR_S or startup <= tests:
         return None
@@ -3397,7 +3413,8 @@ def _parse_log(text: str,
                 ],
             }
 
-    pytest_leaf = _pytest_startup_leaf(text, lines, iso)
+    pytest_split = _pytest_startup_split(text, lines)
+    pytest_leaf = _pytest_startup_leaf(pytest_split, iso)
     if pytest_leaf is not None:
         return pytest_leaf
 
@@ -4880,6 +4897,11 @@ def _parse_log(text: str,
         }
     if vendored_build_leaf is not None:
         return vendored_build_leaf
+    # The withheld OPT78 card waits until every measured leaf above had its turn, and
+    # outranks only the observation-only cache-restore leaf, which never closes a gap.
+    pytest_withheld_leaf = _pytest_withheld_leaf(pytest_split)
+    if pytest_withheld_leaf is not None:
+        return pytest_withheld_leaf
     return dependency_hit_leaf
 
 
@@ -5295,7 +5317,7 @@ _LEGACY_FIX_META: dict[str, dict[str, Any]] = {
                  "Import profiling: https://docs.python.org/3/using/cmdline.html#cmdoption-X",
                  "Plugin opt-outs: https://docs.pytest.org/en/stable/how-to/plugins.html#deactivating-unregistering-a-plugin-by-name"],
         "deliver": "Record the profile, compare startup on the same runner before and after, "
-                   "and verify the same items are collected and run.",
+                   "and confirm the collected and executed test counts are unchanged.",
     },
     "pytest-startup-bound": {
         "cause": "OPT78 withheld: the measured pytest step lacks a readable session "

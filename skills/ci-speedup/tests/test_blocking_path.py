@@ -10697,3 +10697,83 @@ def test_coverage_banner_counts_files_not_records():
 def test_control_step_pattern_is_identical_in_collector_and_renderer():
     assert cr._CONTROL_STEP_NAME_RE.pattern == bp._CONTROL_STEP_NAME_RE.pattern
     assert cr._CONTROL_STEP_NAME_RE.flags == bp._CONTROL_STEP_NAME_RE.flags
+
+
+# --- OPT78 pytest startup: real, uninstrumented pytest 9 output (#550) --------
+# Captured from a real `python -m pytest` run (module-level import work in the test
+# file, so it lands between the banner and `collected`), timestamped per line the way
+# a GitHub Actions job log is. pytest appends `(H:MM:SS)` to the session duration once
+# it reaches 60s, and the startup gate (> 30s and > tests) means every firing session
+# is over 60s, so this suffix is the normal shape, not an edge case.
+_REAL_PYTEST_SERIAL_LOG = """\
+2026-12-02T21:19:46.9242290Z ##[group]Run python3 -m pytest test_a.py
+2026-12-02T21:19:46.9242520Z python3 -m pytest test_a.py
+2026-12-02T21:19:46.9242580Z ##[endgroup]
+2026-12-02T21:19:47.1602820Z ============================= test session starts ==============================
+2026-12-02T21:19:47.1725630Z platform linux -- Python 3.13.18, pytest-9.2.0, pluggy-1.7.0
+2026-12-02T21:19:47.1732600Z rootdir: /work/app
+2026-12-02T21:19:47.1732900Z plugins: xdist-3.8.0, anyio-4.15.1, cov-7.1.0
+2026-12-02T21:20:23.1760850Z collected 2 items
+2026-12-02T21:20:23.1764200Z 
+2026-12-02T21:20:49.1832120Z test_a.py ..                                                             [100%]
+2026-12-02T21:20:49.1833390Z 
+2026-12-02T21:20:49.1833510Z ========================= 2 passed in 62.02s (0:01:02) =========================
+"""
+
+
+def test_opt78_pytest_reads_a_real_run_over_sixty_seconds():
+    leaf = bp._parse_log(_REAL_PYTEST_SERIAL_LOG)
+    assert leaf is not None and leaf["fix_key"] == "pytest-startup-collection", leaf
+    assert leaf["magnitude"]["value"] == 36.0
+
+
+def test_opt78_pytest_reads_a_collection_line_with_deselection():
+    log = _REAL_PYTEST_SERIAL_LOG.replace(
+        "collected 2 items", "collected 3 items / 1 deselected / 2 selected").replace(
+        "2 passed in 62.02s (0:01:02)", "2 passed, 1 deselected in 62.02s (0:01:02)")
+    leaf = bp._parse_log(log)
+    assert leaf is not None and leaf["fix_key"] == "pytest-startup-collection", leaf
+
+
+def test_opt78_pytest_collect_only_job_stays_quiet():
+    # `--collect-only` collects and stops: there is no test phase to compare against,
+    # and the job's purpose is collection, so neither the measured nor the withheld
+    # OPT78 leaf may fire.
+    log = (_REAL_PYTEST_SERIAL_LOG
+           .replace("pytest test_a.py", "pytest --collect-only test_a.py")
+           .replace("test_a.py ..", "<Module test_a.py>")
+           .replace("========================= 2 passed in 62.02s (0:01:02) "
+                    "=========================",
+                    "=================== 2 tests collected in 36.01s ==================="))
+    leaf = bp._parse_log(log)
+    assert leaf is None or not leaf["fix_key"].startswith("pytest-startup"), leaf
+
+
+def test_opt78_pytest_install_step_is_not_a_pytest_session():
+    log = ("2026-12-02T21:19:46.0000000Z ##[group]Run pip install pytest pytest-xdist\n"
+           "2026-12-02T21:19:46.0000001Z pip install pytest pytest-xdist\n"
+           "2026-12-02T21:19:46.0000002Z ##[endgroup]\n"
+           "2026-12-02T21:19:58.0000000Z Successfully installed pytest-9.2.0\n")
+    assert bp._parse_log(log) is None
+
+
+def test_opt78_withheld_pytest_leaf_does_not_preempt_a_measured_finding():
+    # A serial run with xdist installed is the pytest-no-xdist finding on main.
+    # Deselection plus a non-numeric summary leaves the startup split unreadable;
+    # the withheld OPT78 card must not take the pole away from that measured finding.
+    log = (_REAL_PYTEST_SERIAL_LOG
+           .replace("collected 2 items", "collected 40 items / 1 error")
+           .replace("2026-12-02T21:20:49.1833510Z ========================= "
+                    "2 passed in 62.02s (0:01:02) =========================",
+                    "2026-12-02T21:22:49.1833510Z 39 passed in 182.02s (0:03:02)"))
+    leaf = bp._parse_log(log)
+    assert leaf is not None and leaf["fix_key"] == "pytest-no-xdist", leaf
+
+
+def test_opt78_withheld_pytest_leaf_outranks_a_cache_restore_observation():
+    # A cache-restore line is observation-only and never closes a gap; the withheld
+    # OPT78 card must still reach the pole so it is not sent to gap-fill (#534).
+    log = ("2026-12-02T21:19:40.0000000Z Cache restored from key: deps-linux\n"
+           + _REAL_PYTEST_SERIAL_LOG.replace("collected 2 items", "collecting ..."))
+    leaf = bp._parse_log(log)
+    assert leaf is not None and leaf["fix_key"] == "pytest-startup-bound", leaf
