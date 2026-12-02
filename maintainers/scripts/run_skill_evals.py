@@ -175,21 +175,47 @@ def last_message(evs: list[dict]) -> str:
     return "\n".join(texts)
 
 
+_LIST_ITEM = re.compile(r"^[ \t]*(?:[-*+][ \t]+|\d+[.)][ \t]+)([^\n]+)$")
+
+
+def _plain_menu(final: str) -> str:
+    """The last list block of the final message: the options, not the findings above."""
+    blocks, block = [], []
+    for line in final.splitlines():
+        item = _LIST_ITEM.match(line)
+        if item:
+            block.append(item.group(1))
+        elif line.strip():
+            if block:
+                blocks.append(block)
+            block = []
+    if block:
+        blocks.append(block)
+    return "\n".join(f"{i}. {option}" for i, option in enumerate(blocks[-1], 1)) if blocks else ""
+
+
 def close_menu(evs: list[dict], final: str) -> str:
-    """Return the final question's option labels, or the plain-text fallback."""
-    for event in reversed(evs):
-        for content in reversed(_content(event)):
-            if content.get("type") != "tool_use" or content.get("name") != "AskUserQuestion":
-                continue
-            questions = (content.get("input") or {}).get("questions", [])
-            if len(questions) != 1:
-                return ""
-            return "\n".join(f"{i}. {option.get('label', '')}"
-                             for i, option in enumerate(questions[0].get("options", []), 1))
-    options = re.findall(r"(?m)^[ \t]*(?:[-*+][ \t]+|\d+[.)][ \t]+)([^\n]+)", final)
-    if options:
-        return "\n".join(f"{i}. {option}" for i, option in enumerate(options, 1))
-    return ""
+    """The menu the user was last shown: the latest structured question that did
+    not fail, unless the final message comes after it and lists its own options
+    (the skill's fallback when the question tool fails or is absent)."""
+    failed = {c.get("tool_use_id") for ev in evs for c in _content(ev)
+              if c.get("type") == "tool_result" and c.get("is_error")}
+    ask, ask_at, text_at = None, -1, -1
+    for i, ev in enumerate(evs):
+        for content in _content(ev):
+            if ev.get("type") == "assistant" and content.get("type") == "text":
+                text_at = i
+            elif (content.get("type") == "tool_use" and content.get("name") == "AskUserQuestion"
+                  and content.get("id") not in failed):
+                ask, ask_at = content, i
+    plain = _plain_menu(final)
+    if ask is None or (text_at > ask_at and plain):
+        return plain
+    questions = (ask.get("input") or {}).get("questions", [])
+    if len(questions) != 1:
+        return ""
+    return "\n".join(f"{i}. {option.get('label', '')}"
+                     for i, option in enumerate(questions[0].get("options", []), 1))
 
 
 def _files(roots: list[Path]) -> list[Path]:

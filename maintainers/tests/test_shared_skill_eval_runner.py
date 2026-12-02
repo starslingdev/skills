@@ -597,3 +597,50 @@ def test_ci_speedup_entry_one_accepts_the_documented_close(structured):
         entry["checks"], {"last_message": message, "close_menu": runner.close_menu(evs, message)}
     )
     assert [name for name, passed, _ in results if not passed] == []
+
+
+def _entry_one_failures(message: str, evs: list | None = None) -> list[str]:
+    spec = json.loads((_REPO / "skills/ci-speedup/evals/evals.json").read_text())
+    entry = next(entry for entry in spec["evals"] if entry["id"] == 1)
+    rec = {"last_message": message, "close_menu": runner.close_menu(evs or [], message)}
+    return [name for name, passed, _ in runner.apply_checks(entry["checks"], rec) if not passed]
+
+
+def _ask(labels: list[str], call_id: str = "toolu_1") -> dict:
+    return {"type": "assistant", "message": {"content": [{
+        "type": "tool_use", "id": call_id, "name": "AskUserQuestion",
+        "input": {"questions": [{"options": [{"label": label} for label in labels]}]}}]}}
+
+
+def _said(text: str) -> dict:
+    return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+
+
+_LABELS = ["Fix the integration tests (8m36s wait)", "Fix the unit tests (3m21s wait)",
+           "None, just save the report (.md)"]
+
+
+def test_a_failed_question_call_yields_to_the_plain_menu_that_follows_it():
+    """SKILL.md: with a failed structured-question call, the plain message alone asks."""
+    evs = [_ask(["Fix the pole", "Save"]),
+           {"type": "user", "message": {"content": [{
+               "type": "tool_result", "tool_use_id": "toolu_1", "is_error": True,
+               "content": "question tool unavailable"}]}},
+           _said(_CLOSE)]
+    assert runner.close_menu(evs, _CLOSE) == (
+        "1. Fix the integration tests (8m36s wait)\n2. Fix the unit tests (3m21s wait)\n"
+        "3. **None, just save the report (.md)**")
+
+
+def test_finding_bullets_above_the_question_are_not_menu_options():
+    """A hosted eval run: the close listed its findings as bullets, then the menu."""
+    message = (
+        "Integration tests hold up merges by 8m36s.\n\n"
+        "- **Integration tests** - the slowest check gating your merge, the long pole (OPT28).\n"
+        "- **Unit tests** - 3m21s.\n\n"
+        "Which change should we make?\n\n"
+        "1. **Fix the integration tests (8m36s wait)**\n"
+        "2. **None, just save the report (.md)**\n\n"
+        "Picking one starts an investigation, not a proposal.\n")
+    assert runner.close_menu([], message) == (
+        "1. **Fix the integration tests (8m36s wait)**\n2. **None, just save the report (.md)**")
