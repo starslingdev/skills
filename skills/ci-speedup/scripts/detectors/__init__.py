@@ -35,6 +35,7 @@ class CollectedRuns:
     volumes: Mapping[str, int]
     poles: tuple[dict[str, Any], ...]
     pole_logs: tuple[dict[str, Any], ...]
+    log_dir: Path | None = None
 
 
 def _discover() -> dict[str, Pattern]:
