@@ -2117,7 +2117,7 @@ def _collect_in_process(tmp_path, monkeypatch, edit_fixtures=None):
 
 
 @pytest.mark.parametrize("shape", ["same", "different_targets", "writable", "unrecognized_log",
-                                   "stale_config"])
+                                   "stale_config", "content_current"])
 def test_opt13_collects_repeat_and_cold_sibling_builds(tmp_path, monkeypatch, shape):
     from datetime import datetime, timedelta
 
@@ -2207,12 +2207,19 @@ jobs:
     # Each workflow's last change: before every sampled run (June), or after
     # them all for the stale shape, whose runs executed an older file.
     boundary = "2026-12-01T00:00:00Z" if shape == "stale_config" else "2026-01-01T00:00:00Z"
+    # content_current: the chained workflow changed mid-sample. Its three earlier
+    # runs predate the merge date, but their head commits already carried the file.
+    chained_boundary = "2026-06-25T12:30:00Z" if shape == "content_current" else boundary
+    if shape == "content_current":
+        monkeypatch.setattr(cr, "_resolve_content_eras", lambda client, repo, wf, runs, *_: (
+            {str(run.get("head_sha")): "post" for run in runs}, {"basis": "content"}))
     replayed = cr.GhClient.json
 
     def with_history(self, endpoint, *args, **kwargs):
         if endpoint.startswith(f"repos/{_REPO}/commits?path=.github/workflows/") and any(
                 f"path={path}&" in endpoint for path in (_CHAINED, ".github/workflows/ci.yml")):
-            return [{"sha": "c" * 40, "commit": {"committer": {"date": boundary}}}]
+            date = chained_boundary if f"path={_CHAINED}&" in endpoint else boundary
+            return [{"sha": "c" * 40, "commit": {"committer": {"date": date}}}]
         return replayed(self, endpoint, *args, **kwargs)
 
     monkeypatch.setattr(cr.GhClient, "json", with_history)
@@ -2238,6 +2245,8 @@ jobs:
                        shape == "unrecognized_log")
         return
     assert set(builds) == {"repeat_after_needs", "cold_read_only_sibling"}
+    # Content-proven current runs count even when they predate the merge date.
+    assert builds["repeat_after_needs"]["sampled_steps"] == 6
     assert builds["repeat_after_needs"]["step_p50_s"] == 34
     assert builds["repeat_after_needs"]["cache_state"] == "cache-restore only"
     assert builds["cold_read_only_sibling"]["step_p50_s"] == 52

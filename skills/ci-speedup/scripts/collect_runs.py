@@ -35617,6 +35617,9 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # its current side. A later candidate page can cross that boundary and must
     # stop there instead of introducing retired workflow timings.
     config_era_boundary_by_wf: dict[str, str] = {}
+    # Every resolved content-era map, kept even when it proves no split (all
+    # runs current), so a detector reading today's YAML keeps that proof.
+    content_era_by_wf: dict[str, dict[str, str]] = {}
     config_era_boundary_checked: set[str] = set()
     # Per-workflow event buckets (`jobs_by_event`), retained so a cache pole's push
     # (default-branch) runs can be probed for their hit rate — `jobs_per_run_by_wf`
@@ -35933,6 +35936,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             if _era_boundary and _timestamp_straddles(runs, _era_boundary):
                 _content_era, _era_basis = _resolve_content_eras(
                     client, repo, wf_path, runs, _era_last_sha, _era_prev_sha)
+                if isinstance(_content_era, dict):
+                    content_era_by_wf[wf_path] = dict(_content_era)
             runs_for_spine, _era_fact = _partition_config_era(
                 runs, _era_boundary, _era_prev, _content_era)
             if _era_fact is not None:
@@ -39877,12 +39882,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         job_log=(lambda job: _fetch_job_log(client, repo, job)) if with_logs else None,
         withhold=_skip_detectors,
         tree_dirty=bool(findings_doc.get("workflows_tree_dirty")),
-        config_eras={
-            wf: (config_era_boundary_by_wf.get(wf), next(
-                (dict(fact["content_era_by_sha"]) for fact in config_era_facts
-                 if fact.get("workflow_file") == wf
-                 and isinstance(fact.get("content_era_by_sha"), dict)), None))
-            for wf in config_era_boundary_checked},
+        config_eras={wf: (config_era_boundary_by_wf.get(wf), content_era_by_wf.get(wf))
+                     for wf in config_era_boundary_checked},
     ))
     _opt96_check_default_branch(findings_doc, default_branch)
     _ground_opt96(findings, drill_poles or poles, _wf_docs,
