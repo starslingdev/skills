@@ -116,7 +116,8 @@ stays because the skill runs it. The `ci-speedup skill evals` job in
 `.github/workflows/skill-evals.yml` runs on a schedule or by dispatch because
 these live agent sessions are nondeterministic and slow. Pull requests use the
 deterministic offline regression suite instead. Manual dispatch takes
-`tier: gate | measure | all`.
+`tier: gate | measure | all` and `skill: both | ci-secure | ci-speedup`; pick
+`ci-speedup` when only this skill changed, so no ci-secure sessions run.
 
 Exit codes: **0** every run passed; **1** at least one session ran and failed
 a check (even when other runs could not run); **2** otherwise, when any run

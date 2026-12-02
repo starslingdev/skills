@@ -58,6 +58,12 @@ on:
   # without pushing an empty commit.
   workflow_dispatch:
     inputs:
+      skill:
+        description: "Which suite to run: both, or only the skill your change touched (a change to one skill should not pay for the other's agent sessions)"
+        required: false
+        default: both
+        type: choice
+        options: [both, ci-secure, ci-speedup]
       id:
         description: "Single ci-secure evals.json entry id to run, a number 1-5 (blank = all five; ci-speedup always runs every entry of the chosen tier)"
         required: false
@@ -90,7 +96,7 @@ jobs:
     # workflow fixtures through an agent on the self-hosted pool is not something to do for a
     # convenience. The verdict job below reports the gap rather than hiding it.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && inputs.skill != 'ci-speedup') ||
       github.event_name == 'schedule' ||
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: starsling-ubuntu-26.04
@@ -190,7 +196,7 @@ jobs:
   ci-speedup-evals:
     name: ci-speedup skill evals
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && inputs.skill != 'ci-secure') ||
       github.event_name == 'schedule'
     runs-on: starsling-ubuntu-26.04
     # Entries run in parallel, except the three `serial` full audits (10, 11, 13), which write
@@ -285,11 +291,21 @@ jobs:
       - name: Report
         env:
           EVENT_NAME: ${{ github.event_name }}
+          # Only a dispatch carries it. A suite the dispatch did not select is expected
+          # to be skipped; every other skip is still "did not run", never a pass.
+          SKILL: ${{ inputs.skill }}
           RESULT: ${{ needs.evals.result }}
           SPEEDUP_RESULT: ${{ needs.ci-speedup-evals.result }}
         run: |
           set -euo pipefail
           status=0
+          selected=both
+          if [ "${EVENT_NAME:-}" = "workflow_dispatch" ] && [ -n "${SKILL:-}" ]; then
+            selected="${SKILL}"
+          fi
+          if [ "${selected}" = "ci-speedup" ] && [ "${RESULT:-}" = "skipped" ]; then
+            echo "ci-secure evals not selected for this dispatch (skill=ci-speedup)."
+          else
           for pair in "ci-secure:${RESULT:-}"; do
             suite="${pair%%:*}"; result="${pair#*:}"
             echo "${suite} evals job: ${result}"
@@ -300,7 +316,10 @@ jobs:
               *)         echo "::error::${suite} skill evals did not run (${result}); that is not a pass."; status=1 ;;
             esac
           done
-          if [ "${EVENT_NAME:-}" = "workflow_dispatch" ] || [ "${EVENT_NAME:-}" = "schedule" ]; then
+          fi
+          if [ "${selected}" = "ci-secure" ] && [ "${SPEEDUP_RESULT:-}" = "skipped" ]; then
+            echo "ci-speedup evals not selected for this dispatch (skill=ci-secure)."
+          elif [ "${EVENT_NAME:-}" = "workflow_dispatch" ] || [ "${EVENT_NAME:-}" = "schedule" ]; then
             echo "ci-speedup evals job: ${SPEEDUP_RESULT:-}"
             case "${SPEEDUP_RESULT:-}" in
               success)   echo "ci-speedup skill evals passed." ;;
