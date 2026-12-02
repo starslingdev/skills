@@ -1,0 +1,300 @@
+"""Identify duplicate builds using workflow declarations and matched run steps."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import PurePosixPath
+import re
+import shlex
+from statistics import median
+from typing import Any
+
+
+@dataclass(frozen=True)
+class BuildStep:
+    node: str
+    name: str
+    label: str
+    directory: str
+    target: tuple[str, ...]
+    cache_mode: str
+
+
+@dataclass(frozen=True)
+class TimedBuild:
+    job: dict[str, Any]
+    started: datetime
+    finished: datetime
+
+    @property
+    def seconds(self) -> float:
+        return (self.finished - self.started).total_seconds()
+
+
+def _command(command: str) -> tuple[tuple[str, ...], str] | None:
+    """Return a build identity and an explicit cache mode for a literal invocation."""
+    if re.search(r"[\n\r;&|<>$\x60]", command):
+        return None
+    try:
+        args = shlex.split(command)
+    except ValueError:
+        return None
+    if args[:2] == ["pnpm", "exec"]:
+        args = args[2:]
+    elif (args[:1] in (["pnpm"], ["npx"]) and args[1:2] in (["turbo"], ["nx"], ["tsc"])):
+        args = args[1:]
+
+    if args[:2] == ["turbo", "run"]:
+        args = [args[0], *args[2:]]
+    if args[:2] == ["nx", "run-many"]:
+        target = ("nx", "run-many")
+    else:
+        base = next((prefix for prefix in (
+            ("turbo", "build"), ("npm", "run", "build"), ("pnpm", "-r", "build"),
+            ("pnpm", "--recursive", "build"), ("tsc", "-b"), ("tsc", "--build"),
+        ) if tuple(args[:len(prefix)]) == prefix), None)
+        if base is None:
+            return None
+        target = {("pnpm", "--recursive", "build"): ("pnpm", "-r", "build"),
+                  ("tsc", "--build"): ("tsc", "-b")}.get(base, base)
+
+    raw = iter(args[len(target):])
+    selectors: set[str] = set()
+    cache = ""
+    nx_build = False
+    for argument in raw:
+        switch, equals, value = argument.partition("=")
+        if target[0] == "turbo" and argument == "--remote-only":
+            # This switch excludes local caching. It does not grant or restrict
+            # remote writes, so an explicit read-only cache mode is still needed.
+            continue
+        if target[0] == "turbo" and switch in {"-F", "--filter", "--cache"}:
+            value = value if equals else next(raw, "")
+            if not value or value.startswith("-"):
+                return None
+            if switch in {"-F", "--filter"}:
+                selectors.add("--filter=" + value)
+            elif not cache:
+                cache = value
+            else:
+                return None
+        elif target[0] == "nx" and switch in {"-t", "--target", "--targets", "-p", "--projects"}:
+            value = value if equals else next(raw, "")
+            if not value or value.startswith("-"):
+                return None
+            if switch in {"-t", "--target", "--targets"}:
+                if value != "build" or nx_build:
+                    return None
+                nx_build = True
+            else:
+                selectors.update("--project=" + project for project in value.split(",") if project)
+        elif target[0] == "tsc" and not argument.startswith("-"):
+            selectors.add(argument)
+        else:
+            return None
+    if target[0] == "nx" and not nx_build:
+        return None
+    return (*target, *sorted(selectors)), cache
+
+
+def _directory(*scopes: dict[str, Any]) -> str | None:
+    directory: str = "."
+    for scope in scopes:
+        if "working-directory" in scope:
+            directory = scope["working-directory"]
+    if not isinstance(directory, str) or re.search(r"[$\x60%\\]", directory):
+        return None
+    path = PurePosixPath(directory)
+    if path.is_absolute() or ".." in path.parts:
+        return None
+    return str(path)
+
+
+def _run_defaults(scope: dict[str, Any]) -> dict[str, Any] | None:
+    defaults = scope.get("defaults", {})
+    if not isinstance(defaults, dict):
+        return None
+    run = defaults.get("run", {})
+    return run if isinstance(run, dict) else None
+
+
+def _build_steps(workflow: dict[str, Any]) -> dict[str, BuildStep]:
+    jobs = workflow.get("jobs")
+    if not isinstance(jobs, dict):
+        return {}
+    builds = {}
+    workflow_defaults = _run_defaults(workflow)
+    if workflow_defaults is None:
+        return builds
+    for node, job in jobs.items():
+        if (not isinstance(job, dict) or job.get("uses")
+                or job.get("continue-on-error") not in (None, False)):
+            continue
+        steps = job.get("steps")
+        if not isinstance(steps, list) or any(not isinstance(step, dict) for step in steps):
+            continue
+        job_defaults = _run_defaults(job)
+        if job_defaults is None:
+            continue
+        matches = []
+        for step in steps:
+            command = step.get("run")
+            if not isinstance(command, str) or step.get("if"):
+                continue
+            parsed = _command(command.strip())
+            if parsed is None:
+                continue
+            target, mode = parsed
+            directory = _directory(workflow_defaults, job_defaults, step)
+            scopes = [scope.get("env", {}) for scope in (workflow, job, step)]
+            if directory is None or any(not isinstance(env, dict) for env in scopes):
+                continue
+            environment = {key: value for env in scopes for key, value in env.items()}
+            if target[0] == "turbo":
+                mode = str(mode or environment.get("TURBO_CACHE") or "")
+            elif target[0] == "nx":
+                token = str(environment.get("NX_CLOUD_ACCESS_TOKEN") or "")
+                named = re.fullmatch(
+                    r"\$\{\{\s*secrets\.NX_CLOUD_(READ_ONLY|READ_WRITE)_TOKEN\s*\}\}", token)
+                if named:
+                    mode = "remote:r" if named[1] == "READ_ONLY" else "remote:rw"
+            matches.append(BuildStep(str(node), str(job.get("name") or node),
+                                     str(step.get("name") or f"Run {command.strip()}"),
+                                     directory, target, mode))
+        if len(matches) == 1:
+            builds[str(node)] = matches[0]
+    return builds
+
+
+def _ancestors(node: str, graph: Mapping[str, Any]) -> set[str]:
+    seen = {node}
+    pending = list(graph.get(node, {}).get("needs") or [])
+    while pending:
+        parent = pending.pop()
+        if parent not in seen:
+            seen.add(parent)
+            pending.extend(graph.get(parent, {}).get("needs") or [])
+    seen.remove(node)
+    return seen
+
+
+def _remote_read_only(mode: str) -> bool:
+    modes = {part.strip() for part in mode.split(",")}
+    return "remote:r" in modes and modes <= {"remote:r", "local:r", "local:rw"}
+
+
+def _cache_counts(log: str, target: tuple[str, ...]) -> tuple[int, int] | None:
+    active = False
+    counts = []
+    for line in log.splitlines():
+        header = re.search(r"##\[group\]Run (.*)$", line)
+        if header:
+            command = _command(header[1])
+            active = command is not None and command[0] == target
+        if active:
+            turbo = re.search(r"\bCached:\s+(\d+) cached,\s+(\d+) total\s*$", line)
+            nx = re.search(r"\bNx read the output from the cache instead of running the command "
+                           r"for (\d+) out of (\d+) tasks?\.?\s*$", line)
+            cache = turbo or nx
+            if cache:
+                hit, total = map(int, cache.groups())
+                if total > 0 and 0 <= hit <= total:
+                    counts.append((hit, total))
+    return counts[0] if len(counts) == 1 else None
+
+
+def measure_builds(
+    workflows: Mapping[str, Any],
+    graph: Mapping[str, Any],
+    runs: Mapping[str, Any],
+    observe: Callable[[str, BuildStep, list[dict[str, Any]]], Iterable[TimedBuild]],
+    job_log: Callable[[dict[str, Any]], str | None],
+    withheld: Callable[[str], None],
+) -> Iterable[tuple[str, BuildStep, dict[str, Any]]]:
+    steps = {wf: _build_steps(doc) for wf, doc in workflows.items()}
+    matching: dict[tuple[tuple[str, ...], str], list[tuple[str, BuildStep]]] = defaultdict(list)
+    for wf, builds in steps.items():
+        for build in builds.values():
+            matching[(build.target, build.directory)].append((wf, build))
+
+    for candidates in matching.values():
+        if len(candidates) < 2:
+            continue
+        observations = {
+            (wf, step.node): [tuple(observe(wf, step, run)) for run in runs.get(wf, [])]
+            for wf, step in candidates
+        }
+        for wf, build in candidates:
+            ancestors = _ancestors(build.node, graph.get(wf, {}))
+            parents = [step for path, step in candidates if path == wf and step.node in ancestors]
+            by_run = observations[(wf, build.node)]
+            for parent in parents:
+                repeated = [
+                    row for target, upstream in zip(by_run, observations[(wf, parent.node)])
+                    for row in target if upstream and all(p.finished <= row.started for p in upstream)
+                ]
+                if repeated:
+                    yield wf, build, _fact("repeat_after_needs", repeated, parent, wf, job_log)
+                    break
+            else:
+                if not _remote_read_only(build.cache_mode):
+                    continue
+                unknown = False
+                for other, producer in candidates:
+                    if (other == wf or "remote:rw" not in producer.cache_mode.split(",")
+                            or workflows[wf].get("on", workflows[wf].get(True))
+                            != workflows[other].get("on", workflows[other].get(True))):
+                        continue
+                    producers = defaultdict(list)
+                    for producer_run in observations[(other, producer.node)]:
+                        for row in producer_run:
+                            if key := _run_key(row.job):
+                                producers[key].append(row)
+                    early = [
+                        row for target in by_run for row in target
+                        if (key := _run_key(row.job)) in producers
+                        and row.started < min(writer.finished for writer in producers[key])
+                    ]
+                    if not early:
+                        continue
+                    fact = _fact("cold_read_only_sibling", early, producer, other, job_log)
+                    if fact["cache_misses"] is None:
+                        unknown = True
+                    elif fact["cache_misses"] > 0:
+                        yield wf, build, fact
+                        break
+                else:
+                    if unknown:
+                        withheld(wf)
+
+
+def _run_key(job: dict[str, Any]) -> tuple[str, str, str] | None:
+    sha = job.get("_run_head_sha")
+    event = job.get("_run_event")
+    branch = str(job.get("_run_pr_number") or job.get("_run_head_branch") or "")
+    return (sha, event, branch) if sha and event and branch else None
+
+
+def _fact(kind: str, rows: list[TimedBuild], producer: BuildStep, workflow: str,
+          job_log: Callable[[dict[str, Any]], str | None]) -> dict[str, Any]:
+    typical = median(row.seconds for row in rows)
+    representative = min(rows, key=lambda row: abs(row.seconds - typical))
+    counts = _cache_counts(job_log(representative.job) or "", producer.target)
+    misses = counts[1] - counts[0] if counts else None
+    return {
+        "kind": kind,
+        "producer_job": producer.name,
+        "producer_workflow": workflow,
+        "step_p50_s": round(typical, 1),
+        "sampled_steps": len(rows),
+        "sampled_step_seconds": [row.seconds for row in rows],
+        "sampled_run_ids": sorted({row.job["_run_id"] for row in rows
+                                   if row.job.get("_run_id")}),
+        "cache_state": ("cache-restore only" if misses == 0 else
+                        "cache misses measured" if misses is not None else "unmeasured"),
+        "cache_misses": misses,
+        "representative_url": representative.job.get("html_url") or "",
+    }

@@ -42,8 +42,24 @@ production build may be deleted.
 
 The catalog metadata stays static because the broad "does this job need its
 build?" judgment remains manual and is still disclosed as an uncovered scanner
-pattern. Only the fully proven exception above becomes a data-driven finding
-during collection.
+pattern. Collection also recognizes two measured forms:
+
+- **Repeated build behind a dependency.** A completed job and an upstream
+  `needs:` job ran the same literal build in the same directory and workflow
+  run. Filter order does not change the target set. When the repeated build's
+  log reports all tasks cached, report it as cache-restore only.
+- **Cold build with a read-only remote cache.** A job began the same build
+  before a writable-cache producer finished on the same PR or branch commit.
+  The workflows have the same trigger declaration, and the reader's own
+  build log must report cache misses. A CLI flag such as Turbo's
+  `--remote-only` alone does not distinguish read-only from read-write.
+
+For both forms, the observed step median is a ceiling. Check whether the
+jobs can share an artifact before removing repeated work. Always keep tests
+that exercise bundles, CJS imports, generated declarations, or built CLIs on
+the built path. For a cold reader, measure a warm run before deciding whether
+ordering it after the writer helps. Any additional serialization can consume
+the saving.
 
 **Fix**: Safest first, add a runtime-only build target for the lint/test job and
 keep one full build for the same package in the artifact or validation job.

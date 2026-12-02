@@ -15792,6 +15792,53 @@ def check_opt13_build_in_script_provenance(findings_path: Path | None) -> Check:
     for finding in findings:
         fid = str(finding.get("id") or "OPT13")
         jobs = [str(job) for job in _as_list(finding.get("affected_jobs")) if str(job)]
+        workflow_build = _as_dict(finding.get("opt13_workflow_build"))
+        if workflow_build:
+            kind = workflow_build.get("kind")
+            producer_wf = workflow_build.get("producer_workflow")
+            producer_job = workflow_build.get("producer_job")
+            workflow = finding.get("workflow_file")
+            graph = _as_dict(data.get("workflow_job_graph"))
+            producer_nodes = _as_dict(graph.get(producer_wf))
+            observed = [_num(value) for value in
+                        _as_list(workflow_build.get("sampled_step_seconds"))]
+            seconds = _num(workflow_build.get("step_p50_s"))
+            evidence = _as_list(workflow_build.get("sampled_run_ids"))
+            if (not observed or any(value is None or value <= 0 for value in observed)
+                    or seconds != round(statistics.median(observed), 1)
+                    or len(observed) != workflow_build.get("sampled_steps")
+                    or not evidence or any(not isinstance(run, str) for run in evidence)
+                    or len(set(evidence)) > len(observed)
+                    or seconds != _num(finding.get("opt13_wall_clock_ceiling_s"))):
+                failures.append(f"{fid} repeated-build ceiling disagrees with its observed steps")
+            if (not any(key == producer_job or spec.get("name") == producer_job
+                        for key, spec in producer_nodes.items())
+                    or len(jobs) != 1 or "keep built-output tests on the built path"
+                    not in str(finding.get("fix_strategy") or "").lower()):
+                failures.append(f"{fid} lacks a build producer or a built-output safeguard")
+            if kind == "repeat_after_needs" and workflow == producer_wf:
+                nodes = _as_dict(graph.get(workflow))
+                origin = next((key for key, spec in nodes.items() if jobs and
+                               (key == jobs[0] or spec.get("name") == jobs[0])), None)
+                matches_producer = {key for key, spec in producer_nodes.items()
+                                    if key == producer_job or spec.get("name") == producer_job}
+                pending = list(_as_dict(nodes.get(origin)).get("needs") or [])
+                visited = set()
+                while pending:
+                    parent = pending.pop()
+                    if parent not in visited:
+                        visited.add(parent)
+                        pending.extend(_as_dict(nodes.get(parent)).get("needs") or [])
+                if not matches_producer & visited:
+                    failures.append(f"{fid} producer is not upstream in its workflow")
+            elif (kind != "cold_read_only_sibling" or workflow == producer_wf
+                  or (_num(workflow_build.get("cache_misses")) or 0) <= 0):
+                failures.append(f"{fid} lacks a correlated read-only cache miss")
+            if (_num(finding.get("wall_clock_p50_s")) is not None
+                    or _num(finding.get("runner_min_saving")) is not None
+                    or not finding.get("runner_min_unsized_reason")):
+                failures.append(f"{fid} credits an unbenchmarked duplicate-build replacement")
+            continue
         matches = [entry for entry in entries if isinstance(entry, dict)
                    and str(entry.get("workflow_file") or "")
                    == str(finding.get("workflow_file") or "")

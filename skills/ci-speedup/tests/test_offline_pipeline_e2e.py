@@ -2106,6 +2106,123 @@ def _collect_in_process(tmp_path, monkeypatch, edit_fixtures=None):
     return cr.collect(json.loads(scan.stdout), _REPO, 20, root=repo_root)
 
 
+@pytest.mark.parametrize("shape", ["same", "different_targets", "writable", "unrecognized_log"])
+def test_opt13_collects_repeat_and_cold_sibling_builds(tmp_path, monkeypatch, shape):
+    from datetime import datetime, timedelta
+
+    root = tmp_path / "repo"
+    _init_repo(root)
+    fixtures = _replay_dir(tmp_path)
+    command = "pnpm turbo build --filter=app --filter=shared"
+    same_build = ("pnpm turbo build --filter=unrelated" if shape == "different_targets" else
+                  "pnpm turbo build --filter=shared --filter app")
+    cache_mode = "remote:rw" if shape == "writable" else "remote:r"
+    (root / _CHAINED).write_text(f"""name: Chained
+on: pull_request
+jobs:
+  prep:
+    runs-on: ubuntu-latest
+    env:
+      TURBO_CACHE: remote:rw
+    steps:
+      - run: {command}
+  verify:
+    runs-on: ubuntu-latest
+    needs: prep
+    steps:
+      - run: {same_build}
+      - run: pnpm vitest run
+""")
+    (root / ".github/workflows/ci.yml").write_text(f"""name: CI
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      TURBO_CACHE: {cache_mode}
+    steps:
+      - run: {same_build}
+      - run: pnpm test:bundle
+""")
+    subprocess.run(["git", "add", "--", _CHAINED, ".github/workflows/ci.yml"],
+                   cwd=root, check=True)
+    subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                    "commit", "-qm", "configure build commands"], cwd=root, check=True)
+
+    def build_step(job, run, duration):
+        start = job["started_at"]
+        end = (datetime.fromisoformat(start.replace("Z", "+00:00")) + timedelta(seconds=duration)
+               ).isoformat().replace("+00:00", "Z")
+        job["steps"] = [{
+            "name": f"Run {run}", "number": 1,
+            "started_at": start, "completed_at": end,
+            "status": "completed", "conclusion": "success",
+        }]
+
+    for pattern, names in (("700*", {"prep": (command, 70), "verify": (same_build, 34)}),
+                           ("500*", {"test": (same_build, 52)})):
+        for path in fixtures.glob(f"repos_synthetic_repo_actions_runs_{pattern}_jobs_per_page_100.json"):
+            data = json.loads(path.read_text())
+            for job in data["jobs"]:
+                if job["name"] not in names:
+                    continue
+                run, duration = names[job["name"]]
+                build_step(job, run, duration)
+                log_name = cr._fixture_name(
+                    f"repos/{_REPO}/actions/jobs/{job['id']}/logs", "txt")
+                cached = 0 if job["name"] == "test" else 3
+                counts = ("" if job["name"] == "test" and shape == "unrecognized_log"
+                          else f"Cached:    {cached} cached, 3 total\n")
+                (fixtures / log_name).write_text(
+                    f"##[group]Run {run}\n{run}\n##[endgroup]\n"
+                    f"Tasks:    3 successful, 3 total\n{counts}")
+            path.write_text(json.dumps(data))
+
+    for path in fixtures.glob("repos_synthetic_repo_actions_workflows_1003_runs_*.json"):
+        data = json.loads(path.read_text())
+        for run in data.get("workflow_runs", []):
+            number = {"aa": 1, "b2": 2, "b3": 3}[run["head_sha"][-2:]]
+            run["pull_requests"] = [{"number": number}]
+        path.write_text(json.dumps(data))
+
+    skill_sha = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=_SCRIPTS, text=True).strip()
+    scan = subprocess.run(
+        [sys.executable, str(_SCRIPTS / "scan.py"), "--root", str(root), "--repo", _REPO,
+         "--skill-commit-sha", skill_sha], capture_output=True, text=True, timeout=60)
+    assert scan.returncode == 0, scan.stderr
+    monkeypatch.setenv("CI_SPEEDUP_GH_FIXTURES", str(fixtures))
+    monkeypatch.delenv("CI_SPEEDUP_GH_RECORD", raising=False)
+    doc = cr.collect(json.loads(scan.stdout), _REPO, 20, root=root, with_logs=True,
+                     data_dir=tmp_path / "logs")
+    builds = {fact["kind"]: fact for finding in doc["findings"]
+              if finding["pattern"] == "OPT13"
+              and (fact := finding.get("opt13_workflow_build"))}
+    if shape == "different_targets":
+        assert builds == {}
+        return
+    if shape in {"writable", "unrecognized_log"}:
+        assert set(builds) == {"repeat_after_needs"}
+        skipped = doc["data_sources"]["detectors_skipped"]
+        assert any("no recognizable task-cache counts" in row["reason"]
+                   and "OPT13" in row["detectors"] for row in skipped) == (
+                       shape == "unrecognized_log")
+        return
+    assert set(builds) == {"repeat_after_needs", "cold_read_only_sibling"}
+    assert builds["repeat_after_needs"]["step_p50_s"] == 34
+    assert builds["repeat_after_needs"]["cache_state"] == "cache-restore only"
+    assert builds["cold_read_only_sibling"]["step_p50_s"] == 52
+    assert builds["cold_read_only_sibling"]["cache_misses"] == 3
+    findings_path = tmp_path / "findings.json"
+    findings_path.write_text(json.dumps(doc))
+    report_path = tmp_path / "report.md"
+    env = dict(os.environ)
+    report = _render(_SCRIPTS, findings_path, report_path, env)
+    assert "keep built-output tests on the built path" in report.lower()
+    verified = _verify(report_path, findings_path, env)
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+
+
 def _opt79_poles(doc):
     return [f for f in doc["findings"] if f.get("pattern") == "OPT79"
             and (f.get("cache_net_negative") or {}).get("kind")
