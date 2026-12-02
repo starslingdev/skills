@@ -1,0 +1,1 @@
+- **2026-12-02** — Measure test database schema rebuilds and report their uncredited savings ceiling (#549).
