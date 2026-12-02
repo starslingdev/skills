@@ -5238,6 +5238,7 @@ def test_all_short_unscoped_sample_keeps_its_most_frequent_last_finisher(
     ("tests-dominate", None),
     ("quiet", "pytest-startup-bound"),
     ("build-dominant", "pytest-startup-collection"),
+    ("colored", "pytest-startup-collection"),
 ])
 def test_pytest_startup_leaf_distinguishes_observed_segments(
         monkeypatch, tmp_path, mode, expected):
@@ -5275,6 +5276,11 @@ def test_pytest_startup_leaf_distinguishes_observed_segments(
             rows.append((1 + startup + running, summary))
             if mode == "positive":
                 rows.extend([(100, banner), (180, collection), (190, summary)])
+            if mode == "colored":
+                # `pytest --color=yes`: bold banner and collection, green summary.
+                rows = [(seconds, f"\x1b[1m{line}\x1b[0m" if line in {banner, collection}
+                         else f"\x1b[32m{line}\x1b[0m" if line == summary else line)
+                        for seconds, line in rows]
             recorded["logs"][str(job["id"])] = "\n".join(
                 f"{stamp(seconds)} {line}" for seconds, line in rows)
             renders.append({seconds: f"{stamp(seconds)} {line}" for seconds, line in rows})
@@ -5293,6 +5299,8 @@ def test_pytest_startup_leaf_distinguishes_observed_segments(
         assert "collection boundary" in report
     elif expected:
         assert ("80.0s" if mode == "positive" else "65.0s") in report
+        if mode == "colored":
+            assert "[1m" not in report and "[32m" not in report and "[0m" not in report
         if mode == "build-dominant":
             assert "secondary observation" in report.lower()
         else:

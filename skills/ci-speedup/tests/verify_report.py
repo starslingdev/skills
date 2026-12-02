@@ -16404,7 +16404,25 @@ _VR_PYTEST_COLLECTED_RE = re.compile(
 _VR_PYTEST_FINISH_RE = re.compile(
     r"^=+\s*[1-9]\d* .+\sin \d+(?:\.\d+)?s(?: \([^()=]*\))?\s*=+$")
 _VR_PYTEST_RAN_RE = re.compile(r"\b[1-9]\d* (?:passed|failed|xfailed|xpassed|errors?)\b")
-_VR_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+def _load_pytest_startup():
+    """The shipped pytest boundary reader, for its `strip_ansi` only: the detector and
+    this verifier strip colour with the same function. None when it cannot load."""
+    path = Path(__file__).resolve().parents[1] / "scripts" / "pytest_startup.py"
+    spec = importlib.util.spec_from_file_location(
+        "ci_speedup_pytest_startup_for_verify", path)
+    if not path.is_file() or spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:  # noqa: BLE001 - a broken reader fails this one check, not all
+        sys.modules.pop(spec.name, None)
+        return None
+    return mod
+
+
+_VR_PYTEST_STARTUP = _load_pytest_startup()
 
 
 def _vr_pytest_longest_session(raw: str) -> list[str] | None:
@@ -16414,7 +16432,8 @@ def _vr_pytest_longest_session(raw: str) -> list[str] | None:
     start = collected = None
     for line in raw.splitlines():
         stamp, _, rest = line.strip().partition(" ")
-        rest = _VR_ANSI_RE.sub("", rest).strip()
+        rest = _VR_PYTEST_STARTUP.strip_ansi(rest).strip()
+        line = f"{stamp} {rest}"
         when = _vr_capture_time(stamp)
         if rest.startswith("##[group]Run "):
             start = collected = None
@@ -16472,7 +16491,10 @@ def _pytest_startup_evidence_error(body: str, workflow: str, check: str,
             raw = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
             continue
-        corpus = {_ground_transform(line).strip() for line in raw.splitlines()}
+        if _VR_PYTEST_STARTUP is None:
+            return "pytest startup cannot be grounded: the shipped boundary reader did not load"
+        corpus = {_ground_transform(_VR_PYTEST_STARTUP.strip_ansi(line)).strip()
+                  for line in raw.splitlines()}
         quoted = [line.strip() for line in evidence.group(0).strip().splitlines()]
         if any(line not in corpus for line in quoted):
             return "pytest startup quotes a boundary absent from the captured job log"

@@ -13,6 +13,23 @@ from typing import Any
 
 OPT78_STARTUP_FLOOR_S = 30.0
 
+# A complete ANSI control sequence (`pytest --color=yes` wraps the banner, the
+# collection line and the summary in them). The detector and `verify_report.py`
+# both strip with this one function, so the quoted boundary and the re-derived
+# one are the same text.
+_ANSI_SEQUENCE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def strip_ansi(text: str) -> str:
+    """Remove complete ANSI control sequences from one log line."""
+    return _ANSI_SEQUENCE.sub("", text)
+
+
+def _boundary(raw: str) -> str:
+    """A boundary line as quoted evidence: its timestamp and the uncoloured text."""
+    stamp, _, rest = raw.partition(" ")
+    return f"{stamp} {strip_ansi(rest).strip()}"
+
 _SESSION = re.compile(r"^=+\s*test session starts\s*=+$")
 # pytest appends ` / N deselected`, ` / N errors`, ` / N skipped` and ` / N selected`
 # to the collection line, and `(H:MM:SS)` to a session duration of 60s or more.
@@ -33,7 +50,8 @@ def split(text: str, clean_lines: list[str],
     """Return the slowest fully measured pytest session and whether one was seen."""
     if "test session starts" not in text and "pytest" not in text:
         return None, False
-    rows = [(raw, clean.strip()) for raw, clean in zip(text.splitlines(), clean_lines)]
+    rows = [(raw, strip_ansi(clean).strip())
+            for raw, clean in zip(text.splitlines(), clean_lines)]
     # Recognition is tracked per step (`##[group]Run`): a session that ends without
     # running tests clears only its own step, so it cannot silence a later step.
     recognized = False
@@ -73,7 +91,8 @@ def split(text: str, clean_lines: list[str],
                 tests = (finish - collected[1]).total_seconds()
                 if slowest is None or startup + tests > slowest["wall"]:
                     slowest = {"startup": startup, "tests": tests, "wall": startup + tests,
-                               "evidence": [start[0], collected[0], raw]}
+                               "evidence": [_boundary(start[0]), _boundary(collected[0]),
+                                            _boundary(raw)]}
             start = collected = None
     recognized |= step_recognized
     if incomplete or start is not None:
