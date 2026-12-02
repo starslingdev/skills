@@ -95,3 +95,56 @@ def test_every_scanner_record_is_reachable_from_the_static_pass():
                   else entry for entry in catalog]
     with pytest.raises(ValueError, match="OPT23.*static"):
         scan.validate_registered_dispatch(structural)
+
+
+def _installed_copy(tmp_path):
+    """A copy of the parts of an installed skill the detector loader reads."""
+    import shutil
+    skill = Path(scan.__file__).parents[1]
+    root = tmp_path / "ci-speedup"
+    shutil.copytree(skill / "scripts", root / "scripts",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(skill / "references" / "patterns", root / "references" / "patterns")
+    shutil.copy(skill / "install-manifest.json", root / "install-manifest.json")
+    return root
+
+
+def _loaded_patterns(root):
+    import subprocess
+    import sys
+    result = subprocess.run(
+        [sys.executable, "-c", "import detectors; print(sorted(detectors.PATTERNS))"],
+        cwd=root / "scripts", capture_output=True, text=True)
+    return result.returncode, result.stdout + result.stderr
+
+
+_STRAY_MODULE = (
+    "raise SystemExit('stray detector module was imported')\n"
+)
+
+
+@pytest.mark.parametrize("name", [
+    # A detector renamed in an upgrade leaves its old file behind.
+    "opt23_stale_name.py",
+    # A pattern whose detector still lives in scan.py names no module.
+    "opt1_stray.py",
+])
+def test_loader_never_imports_a_module_its_pattern_doc_does_not_declare(tmp_path, name):
+    root = _installed_copy(tmp_path)
+    (root / "scripts" / "detectors" / name).write_text(_STRAY_MODULE, encoding="utf-8")
+    code, output = _loaded_patterns(root)
+    assert code == 0 and "OPT23" in output, output
+
+
+def test_every_detector_module_is_declared_by_its_pattern_doc():
+    skill = Path(scan.__file__).parents[1]
+    patterns = skill / "references" / "patterns"
+    declared = {}
+    for path in sorted(patterns.glob("opt*.md")):
+        meta, opt_id, _title, _body = scan.parse_pattern_file(path)
+        if meta.get("detector_module"):
+            declared[meta["detector_module"]] = opt_id
+    modules = {path.stem for path in (skill / "scripts" / "detectors").glob("opt*.py")}
+    assert set(declared) == modules
+    from detectors import PATTERNS
+    assert {declared[m] for m in modules} == set(PATTERNS)

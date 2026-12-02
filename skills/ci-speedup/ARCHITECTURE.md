@@ -26,10 +26,11 @@ developer's wait. It gets its own prominent section below.
 
 ## 1. Purpose & scope
 
-ci-speedup audits a repository's GitHub Actions workflows against a 109-pattern
-catalog — 97 **hygiene/data-driven** patterns (OPT1–OPT9, OPT11–OPT66, OPT68, OPT69, OPT76, OPT77, OPT79–OPT82, OPT86, OPT88–OPT91, OPT93, OPT94, OPT96–OPT98, OPT100–OPT103, OPT105–OPT114) plus 12 **structural /
-critical-path** patterns (OPT70–OPT75, OPT78, OPT83–OPT85, OPT87, OPT104; routed from the measured long pole; see
-§11) — and produces a **root-cause-analysis** markdown report with **measured**
+ci-speedup audits a repository's GitHub Actions workflows against the
+[generated catalog](references/optimization-patterns.md). It covers
+**hygiene/data-driven** patterns and **structural / critical-path** patterns
+routed from the measured long pole (see §11). The **root-cause-analysis**
+report presents **measured**
 impact on two axes: developer wall-clock wait (the ranking axis) and
 runner-minutes (the cloud bill). Detection, ranking, and every measured number
 are deterministic — no LLM in detection, scoring, the critical-path spine, or
@@ -4188,7 +4189,10 @@ order of preference:
 A new detector defines `PATTERN` in `scripts/detectors/opt<N>_<name>.py`.
 The record owns the OPT ID, dispatch kind, detector callable, fix metadata,
 sizing model or callable, and whether it relies on proving a step is absent.
-The installed file inventory controls which modules can be imported.
+The pattern's own doc names it with `detector_module: opt<N>_<name>` in its
+frontmatter, and the loader imports only that regular file for an indexed,
+active pattern. Any other module under `scripts/detectors/`, such as an old
+name left by an upgrade, is never imported and is reported as an extra file.
 
 Static and per-file detectors return scanner hits and are assigned IDs by
 the scanner. Log and measured detectors consume the collected workflow,
@@ -4208,7 +4212,7 @@ OPT23 is the first migration.
 - [`SKILL.md`](SKILL.md) - the canonical contract (phases, admission gate,
   quality review).
 - [`references/patterns/INDEX.md`](references/patterns/INDEX.md) -
-  the 109-pattern catalog, one file per pattern (frontmatter + body); the source
+  the catalog index, one file per pattern (frontmatter + body); the source
   of truth for detection and the report's TL;DR / pattern background. The
   single-file [`references/optimization-patterns.md`](references/optimization-patterns.md)
   is compiled from `references/patterns/` by

@@ -79,6 +79,68 @@ def test_install_manifest_matches_the_skill_file_inventory():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_pattern_modules_and_catalog_entries_have_directory_inventory():
+    import json
+
+    files = json.loads((_SKILL / "install-manifest.json").read_text())["files"]
+    assert "scripts/detectors/" in files
+    assert "references/patterns/" in files
+    assert not any(path.startswith(("scripts/detectors/opt", "references/patterns/opt"))
+                   for path in files)
+
+
+_DECLARED = ("---\npattern: OPT123\ndetector_module: opt123_test\n---\n"
+             "# OPT123 — A test pattern\n")
+
+
+def test_directory_inventory_matches_catalog_and_reports_extra_files(tmp_path, monkeypatch):
+    import json
+    monkeypatch.syspath_prepend(str(_SKILL / "scripts"))
+    from installed_skill import has_extra_files
+
+    scripts = tmp_path / "scripts/detectors"
+    patterns = tmp_path / "references/patterns"
+    scripts.mkdir(parents=True)
+    patterns.mkdir(parents=True)
+    (tmp_path / "install-manifest.json").write_text(json.dumps({"files": [
+        "install-manifest.json", "scripts/detectors/", "references/patterns/",
+        "references/patterns/INDEX.md",
+    ]}))
+    (patterns / "INDEX.md").write_text("- OPT123 — A test pattern\n")
+    pattern = patterns / "opt123-test.md"
+    pattern.write_text(_DECLARED)
+    (scripts / "opt123_test.py").touch()
+    (scripts / "__init__.py").touch()
+    (scripts / ".DS_Store").touch()
+    (scripts / "__pycache__").mkdir()
+    (scripts / "__pycache__/test.pyc").touch()
+    assert not has_extra_files(tmp_path)
+    (scripts / "opt999_stale.py").touch()
+    assert has_extra_files(tmp_path)
+    (scripts / "opt999_stale.py").unlink()
+    (patterns / "opt123-duplicate.md").touch()
+    assert has_extra_files(tmp_path)
+    (patterns / "opt123-duplicate.md").unlink()
+    (scripts / "opt123_test.py").unlink()
+    pattern.write_text("---\npattern: OPT123\nstatus: removed\n---\n# OPT123 — A test pattern\n")
+    assert not has_extra_files(tmp_path)
+    (scripts / "opt123_test.py").touch()
+    assert has_extra_files(tmp_path)
+    pattern.write_text(_DECLARED)
+    (scripts / "opt123_link.py").symlink_to(scripts / "opt123_test.py")
+    assert has_extra_files(tmp_path)
+    (scripts / "opt123_link.py").unlink()
+    assert not has_extra_files(tmp_path)
+    # A second module for a declared pattern, such as an old name left behind
+    # by an upgrade, is not the declared module.
+    (scripts / "opt123_renamed.py").touch()
+    assert has_extra_files(tmp_path)
+    (scripts / "opt123_renamed.py").unlink()
+    # A pattern doc that declares no module authorizes none.
+    pattern.write_text("---\npattern: OPT123\n---\n# OPT123 — A test pattern\n")
+    assert has_extra_files(tmp_path)
+
+
 def test_eval_baseline_lives_under_maintainers_never_in_the_install():
     """The committed eval baseline (per-run results + summary) is maintainer data:
     it must exist under maintainers/ci-speedup/evals/baseline/ and nowhere under skills/."""
