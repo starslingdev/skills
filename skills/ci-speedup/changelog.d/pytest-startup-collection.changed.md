@@ -1,0 +1,1 @@
+- **2026-12-02** — Extend OPT78 to measure pytest startup and collection and disclose when the split is unavailable (#550).
