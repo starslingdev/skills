@@ -1456,6 +1456,16 @@ def test_offline_pipeline_scan_collect_render_verify(tmp_path):
     assert render.returncode == 0, f"blocking_path.py failed:\n{render.stderr}"
     report = report_path.read_text(encoding="utf-8")
     assert report.strip()
+    # The staged eval uses this same repository and replay. Its report check
+    # must recognize the rendered first pole and fail when that drill is gone.
+    evals = json.loads((_SKILL_DIR / "evals" / "evals.json").read_text(encoding="utf-8"))
+    full_run = next(entry for entry in evals["evals"] if entry["id"] == 10)
+    drill_check = next(check for check in full_run["checks"] if check["type"] == "files")
+    assert re.search(drill_check["pattern"], report), (
+        drill_check["name"], re.findall(r"^## [^\n]*Long pole 1:.*$", report, re.M))
+    without_first_drill = re.sub(r"^## [^\n]*Long pole 1:.*$", "", report,
+                                 count=1, flags=re.M)
+    assert not re.search(drill_check["pattern"], without_first_drill)
     # A clean collection must NOT render the incomplete-coverage banner — the
     # rendered-report counterpart of the gh_error_count assertion above (belt and
     # suspenders: catches a divergence between the data flag and what's rendered).
