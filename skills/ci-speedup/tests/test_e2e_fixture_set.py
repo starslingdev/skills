@@ -5462,3 +5462,36 @@ def test_a_budget_reduced_job_read_cap_verifies_without_a_run_py_estimate(
     rejected = vr.check_pr_sample_stop_reason(report, findings_path)
     assert not rejected.ok
     assert "reduced sample lacks a valid, disclosed REST budget" in rejected.detail
+
+
+@pytest.mark.parametrize(("entry", "hooks_in", "nx_project", "hooked"), [
+    ("lerna run prepare-db (packages/api)", None, False, False),
+    ("lerna run prepare-db (packages/api)", "packages/api", False, True),
+    ("lerna run prepare-db (packages/api)", "", False, False),
+    ("turbo run prepare-db (packages/api)", "packages/api", False, True),
+    ("nx run api:prepare-db", None, True, False),
+    ("nx run api:prepare-db", "packages/api", True, True),
+    ("nx run api:prepare-db", None, False, True),
+    ("make run prepare-db", None, False, True),
+])
+def test_test_schema_hooks_follow_the_task_runner_owner(
+        tmp_path, entry, hooks_in, nx_project, hooked):
+    # A task runner names the package it runs the script in. Only that
+    # package's npm hooks run with it; an owner that cannot be proven withholds.
+    from detectors import CollectedRuns
+    from detectors import opt116_test_schema_build as schema_build
+
+    scripts = {"": {"prepare-db": "echo root"},
+               "packages/api": {"prepare-db": "alembic upgrade head"}}
+    if hooks_in is not None:
+        scripts[hooks_in]["postprepare-db"] = "node scripts/build-assets.js"
+    if nx_project:
+        (tmp_path / "packages" / "api").mkdir(parents=True)
+        (tmp_path / "packages" / "api" / "project.json").write_text(json.dumps({
+            "name": "api", "root": "packages/api", "targets": {"prepare-db": {
+                "executor": "nx:run-script", "options": {"script": "prepare-db"}}},
+        }), encoding="utf-8")
+    context = CollectedRuns(
+        root=tmp_path, workflows={}, runs={}, jobs={}, volumes={}, poles=(),
+        pole_logs=(), package_state={"package_scripts": scripts, "truncated": False})
+    assert schema_build._hooked(context, "", [entry]) is hooked

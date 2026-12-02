@@ -25,7 +25,8 @@ _WORKER = re.compile(r"_gw[0-9]+$")  # report-defaults: internal
 _SUITE_END = re.compile(
     r"^(?:Ran \d+ tests? in [\d.]+s|Destroying test database for alias\b)")  # report-defaults: internal
 _PM_SCRIPT = re.compile(r"^(?:npm|pnpm|yarn|bun) run (\S+)$")  # report-defaults: internal
-_RUNNER_TASK = re.compile(r"(?:turbo|nx) run \S+ \((.+)\)")  # report-defaults: internal
+_RUNNER_TASK = re.compile(r"(?:lerna|turbo|nx) run (\S+) \((.+)\)")  # report-defaults: internal
+_NX_TARGET = re.compile(r"nx run ([@\w./-]+:[\w.-]+)")  # report-defaults: internal
 _DB_HINT = re.compile(r"(?:\bmigrat(?:e|ion)|\b(?:test[-_ ]?db|schema|database)\b)", re.I)  # report-defaults: internal
 _DDL = re.compile(
     r"(?:\s*CREATE\s+TABLE\s+[a-z_][a-z0-9_]*\s*\(\s*[a-z_][a-z0-9_]*"
@@ -262,14 +263,25 @@ def _hooked(context: CollectedRuns, wd: str, chain: list) -> bool:
     complete = context.package_state.get("truncated") is False
     current = wd
     for entry in map(str, chain):
+        # Task runners (lerna, turbo, Nx) name the package they run the script
+        # in; the script runs through the package manager there, hooks included.
         if moved := _RUNNER_TASK.fullmatch(entry):
-            current = "" if moved.group(1) == "." else moved.group(1)
-            continue
-        script = _PM_SCRIPT.fullmatch(entry)
-        if script is None:
+            name, current = moved.group(1), ("" if moved.group(2) == "." else moved.group(2))
+            table = scripts.get(current)
+        elif project := _NX_TARGET.fullmatch(entry):
+            from collect_runs import _rl_nx_script_target
+
+            target = (_rl_nx_script_target(context.root, project.group(1), scripts)
+                      if context.root is not None else None)
+            if target is None:
+                return True
+            current, name = target
+            table = scripts.get(current)
+        elif script := _PM_SCRIPT.fullmatch(entry):
+            name = script.group(1)
+            table = _rl_effective_scripts(current, scripts, unreadable, complete)
+        else:
             return True
-        table = _rl_effective_scripts(current, scripts, unreadable, complete)
-        name = script.group(1)
         if not isinstance(table, dict) or name not in table:
             return True
         if f"pre{name}" in table or f"post{name}" in table:
