@@ -203,8 +203,9 @@ def test_graphql_sends_string_variables_raw_and_integers_typed(monkeypatch):
     assert client.graphql(query, {"owner": "@/etc/passwd", "n": 5}) == {
         "data": {"repository": None}}
     argv, = calls
-    assert argv[argv.index("-f", argv.index("query=" + query) + 1):] == [
-        "-f", "owner=@/etc/passwd", "-F", "n=5"]
+    # The transport may append fields to the query; the variables follow it.
+    sent = next(i for i, arg in enumerate(argv) if arg.startswith("query=query($owner"))
+    assert argv[sent + 1:] == ["-f", "owner=@/etc/passwd", "-F", "n=5"]
 
 
 def test_check_suites_of_another_repository_are_not_this_commits_checks():
