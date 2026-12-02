@@ -10777,3 +10777,32 @@ def test_opt78_withheld_pytest_leaf_outranks_a_cache_restore_observation():
            + _REAL_PYTEST_SERIAL_LOG.replace("collected 2 items", "collecting ..."))
     leaf = bp._parse_log(log)
     assert leaf is not None and leaf["fix_key"] == "pytest-startup-bound", leaf
+
+
+def test_opt78_collect_only_step_does_not_silence_a_later_quiet_run():
+    # A `--collect-only` session suppresses only its own card: a later `pytest -q`
+    # step, which prints no banner or collection line, still gets the withheld card.
+    log = "\n".join([
+        "2026-12-02T21:19:00.0000000Z ##[group]Run pytest --collect-only -q",
+        "2026-12-02T21:19:00.0000001Z ##[endgroup]",
+        "2026-12-02T21:19:01.0000000Z ============================= test session starts ==============================",
+        "2026-12-02T21:19:20.0000000Z collected 40 items",
+        "2026-12-02T21:19:20.5000000Z ======================== 40 tests collected in 19.50s ========================",
+        "2026-12-02T21:19:21.0000000Z ##[group]Run pytest -q",
+        "2026-12-02T21:19:21.0000001Z ##[endgroup]",
+        "2026-12-02T21:21:30.0000000Z 40 passed in 128.91s (0:02:08)",
+    ])
+    leaf = bp._parse_log(log)
+    assert leaf is not None and leaf["fix_key"] == "pytest-startup-bound", leaf
+
+
+def test_opt78_fully_deselected_run_stays_quiet():
+    log = "\n".join([
+        "2026-12-02T21:19:00.0000000Z ##[group]Run pytest -m slow",
+        "2026-12-02T21:19:00.0000001Z ##[endgroup]",
+        "2026-12-02T21:19:01.0000000Z ============================= test session starts ==============================",
+        "2026-12-02T21:19:40.0000000Z collected 40 items / 40 deselected / 0 selected",
+        "2026-12-02T21:19:40.5000000Z ============================ 40 deselected in 39.50s ============================",
+    ])
+    leaf = bp._parse_log(log)
+    assert leaf is None or not leaf["fix_key"].startswith("pytest-startup"), leaf

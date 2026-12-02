@@ -34,20 +34,23 @@ def split(text: str, clean_lines: list[str],
     if "test session starts" not in text and "pytest" not in text:
         return None, False
     rows = [(raw, clean.strip()) for raw, clean in zip(text.splitlines(), clean_lines)]
+    # Recognition is tracked per step (`##[group]Run`): a session that ends without
+    # running tests clears only its own step, so it cannot silence a later step.
     recognized = False
+    step_recognized = False
     start: tuple[str, datetime | None] | None = None
     collected: tuple[str, datetime | None] | None = None
     slowest: dict[str, Any] | None = None
     incomplete = False
-    closed_without_tests = 0
     for raw, line in rows:
         if line.startswith("##[group]Run "):
-            recognized |= bool(_COMMAND.search(line)) and not _COLLECT_ONLY.search(line)
+            recognized |= step_recognized
+            step_recognized = bool(_COMMAND.search(line)) and not _COLLECT_ONLY.search(line)
             if start is not None:
                 incomplete = True
             start = collected = None
         elif _SESSION.fullmatch(line):
-            recognized = True
+            step_recognized = True
             if start is not None:
                 incomplete = True
             start = (raw, parse_stamp(raw.split(" ", 1)[0]))
@@ -59,7 +62,7 @@ def split(text: str, clean_lines: list[str],
                 # A session that ended without running tests (`--collect-only`,
                 # everything deselected, `no tests ran`) has no test phase to compare.
                 start = collected = None
-                closed_without_tests += 1
+                step_recognized = False
                 continue
             finish = parse_stamp(raw.split(" ", 1)[0])
             if not (collected and start[1] and collected[1] and finish
@@ -72,10 +75,9 @@ def split(text: str, clean_lines: list[str],
                     slowest = {"startup": startup, "tests": tests, "wall": startup + tests,
                                "evidence": [start[0], collected[0], raw]}
             start = collected = None
+    recognized |= step_recognized
     if incomplete or start is not None:
         return None, recognized
-    if slowest is None and closed_without_tests:
-        return None, False
     return slowest, recognized
 
 
