@@ -531,6 +531,9 @@ _MEASURED_EXEMPT = {
     # OPT108: bill-only, no wall-clock saving; its runner-minute cap is
     # re-derived by verify_report's check_opt108_comment_saving_rederived.
     "OPT108",
+    # OPT118: no wall-clock or runner-minute saving; the measured jsdom phase is
+    # shown only as an uncredited ceiling (test_dom_environment pins both as None).
+    "OPT118",
 }  # queue/advisory/bill-only
 
 

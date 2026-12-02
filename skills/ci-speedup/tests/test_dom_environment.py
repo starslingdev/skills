@@ -92,6 +92,7 @@ def test_jest_is_a_static_observation_only(tmp_path, monkeypatch):
     findings, report, _ = _replay(tmp_path, monkeypatch, runner="jest")
     assert len(findings) == 1
     assert findings[0]["runner_min_saving"] is None
+    assert findings[0]["wall_clock_p50_s"] is None
     assert "Jest does not report test-environment phase time" in report
 
 
