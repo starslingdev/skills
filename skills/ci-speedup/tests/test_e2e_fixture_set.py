@@ -5240,6 +5240,7 @@ def test_all_short_unscoped_sample_keeps_its_most_frequent_last_finisher(
     ("existing-db", 80, False), ("migration-job", 80, False),
     ("keepdb", 80, False), ("opaque-fast", 10, False), ("opaque-quiet", 80, False),
     ("two-suites", 80, False), ("two-suites-long", 80, True), ("package-hooks", 80, False),
+    ("other-package-hooks", 80, True),
     ("untimed", 130, False), ("opaque", 80, False),
 ])
 def test_test_database_rebuild_is_timed_or_withheld(
@@ -5251,7 +5252,8 @@ def test_test_database_rebuild_is_timed_or_withheld(
     sql_input = mode in {"snapshot", "runtime-sql"}
     dedicated = sql_input or mode in {
         "dedicated", "package", "opaque", "opaque-fast", "named", "existing-db",
-        "migration-job", "other-job-template", "opaque-quiet", "package-hooks"}
+        "migration-job", "other-job-template", "opaque-quiet", "package-hooks",
+        "other-package-hooks"}
     command = {"dedicated": "python manage.py migrate",
                "other-job-template": "python manage.py migrate",
                "named": "python manage.py migrate",
@@ -5259,6 +5261,7 @@ def test_test_database_rebuild_is_timed_or_withheld(
                "existing-db": "alembic upgrade head",
                "package": "npm run prepare-db",
                "package-hooks": "npm run prepare-db",
+               "other-package-hooks": "npm run prepare-db",
                "opaque": "./scripts/prepare-test-db.sh",
                "opaque-fast": "./scripts/prepare-test-db.sh",
                "opaque-quiet": "./scripts/prepare-test-db.sh"}.get(mode, "pytest")
@@ -5271,7 +5274,14 @@ def test_test_database_rebuild_is_timed_or_withheld(
     display = {"named": "Prepare database", "named-inline": "Django tests"}.get(
         mode, f"Run {command}")
     after = "echo migrations-ok" if mode == "migration-job" else "pytest"
-    if mode in {"package", "package-hooks"}:
+    if mode == "other-package-hooks":
+        # Another package's hooks: npm runs only the root package.json here.
+        web = fixture / "packages" / "web"
+        web.mkdir(parents=True)
+        (web / "package.json").write_text(json.dumps({"scripts": {
+            "prepare-db": "node scripts/seed.js",
+            "postprepare-db": "node scripts/build-assets.js"}}), encoding="utf-8")
+    if mode in {"package", "package-hooks", "other-package-hooks"}:
         scripts = {"prepare-db": "alembic upgrade head"}
         if mode == "package-hooks":
             # npm runs the post hook inside the same step, outside the schema build.

@@ -25,6 +25,7 @@ _WORKER = re.compile(r"_gw[0-9]+$")  # report-defaults: internal
 _SUITE_END = re.compile(
     r"^(?:Ran \d+ tests? in [\d.]+s|Destroying test database for alias\b)")  # report-defaults: internal
 _PM_SCRIPT = re.compile(r"^(?:npm|pnpm|yarn|bun) run (\S+)$")  # report-defaults: internal
+_RUNNER_TASK = re.compile(r"(?:turbo|nx) run \S+ \((.+)\)")  # report-defaults: internal
 _DB_HINT = re.compile(r"(?:\bmigrat(?:e|ion)|\b(?:test[-_ ]?db|schema|database)\b)", re.I)  # report-defaults: internal
 _DDL = re.compile(
     r"(?:\s*CREATE\s+TABLE\s+[a-z_][a-z0-9_]*\s*\(\s*[a-z_][a-z0-9_]*"
@@ -247,6 +248,35 @@ def _yaml_step(steps: list, command: str) -> tuple[int | None, bool]:
     return (hits[0] if len(hits) == 1 else None), len(hits) > 1
 
 
+def _hooked(context: CollectedRuns, wd: str, chain: list) -> bool:
+    """Whether a followed package script may run unmeasured hook work.
+
+    npm runs `pre<script>` and `post<script>` from the package.json that owns
+    the script: the nearest one at or above the working directory. Only that
+    file's hooks count. A chain step whose owner cannot be resolved is
+    treated as hooked, so the step time is withheld."""
+    from collect_runs import _rl_effective_scripts
+
+    scripts = context.package_state.get("package_scripts") or {}
+    unreadable = frozenset(context.package_state.get("package_scripts_unreadable") or [])
+    complete = context.package_state.get("truncated") is False
+    current = wd
+    for entry in map(str, chain):
+        if moved := _RUNNER_TASK.fullmatch(entry):
+            current = "" if moved.group(1) == "." else moved.group(1)
+            continue
+        script = _PM_SCRIPT.fullmatch(entry)
+        if script is None:
+            return True
+        table = _rl_effective_scripts(current, scripts, unreadable, complete)
+        name = script.group(1)
+        if not isinstance(table, dict) or name not in table:
+            return True
+        if f"pre{name}" in table or f"post{name}" in table:
+            return True
+    return False
+
+
 def _dedicated(context: CollectedRuns, doc: dict[str, Any], spec: dict[str, Any],
                index: int, rows: list, seconds: float) -> dict[str, Any] | None:
     from collect_runs import _resolve_run_leaves
@@ -276,17 +306,8 @@ def _dedicated(context: CollectedRuns, doc: dict[str, Any], spec: dict[str, Any]
     )
     if resolved.unresolved or len(resolved.leaves) != 1:
         return None
-    # npm runs `pre<script>` and `post<script>` hooks in the same step. Their
-    # work is not schema setup, so a script with hooks withholds the step time.
-    scripts = context.package_state.get("package_scripts") or {}
-    for entry in resolved.leaves[0].get("chain") or []:
-        if (script := _PM_SCRIPT.match(str(entry))) is None:
-            continue
-        name = script.group(1)
-        if any(isinstance(table, dict) and name in table
-               and (f"pre{name}" in table or f"post{name}" in table)
-               for table in scripts.values()):
-            return None
+    if _hooked(context, wd, resolved.leaves[0].get("chain") or []):
+        return None
     tokens = resolved.leaves[0]["tokens"]
     matches, sql = _schema_command(tokens)
     if not matches:

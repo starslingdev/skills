@@ -6456,7 +6456,8 @@ workflow command, including resolvable package scripts, and counts only when
 the job builds its own database (a database service container, or a command
 that creates or resets it) and runs a test suite afterwards. A step with a
 `name:` is joined to its timed step through the workflow. A package script
-with `pre` or `post` hooks withholds the step time. Inside a Django or
+whose owning package.json defines `pre` or `post` hooks for it, or whose owner
+cannot be resolved, withholds the step time. Inside a Django or
 pytest-django test step, the interval starts with the first creation line and
 ends with the last completed migration; a suite's end or a second creation of
 the same database starts a separate build, and only build intervals are
