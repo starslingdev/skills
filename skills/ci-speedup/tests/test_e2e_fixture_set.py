@@ -5032,7 +5032,7 @@ def test_all_short_unscoped_sample_keeps_its_most_frequent_last_finisher(
     ("named", 80, True), ("named-inline", 80, True), ("other-job-template", 80, True),
     ("dedicated", 18, False), ("inline", 45, False),
     ("existing-db", 80, False), ("migration-job", 80, False),
-    ("keepdb", 80, False), ("opaque-fast", 10, False),
+    ("keepdb", 80, False), ("opaque-fast", 10, False), ("opaque-quiet", 80, False),
     ("untimed", 130, False), ("opaque", 80, False),
 ])
 def test_test_database_rebuild_is_timed_or_withheld(
@@ -5044,7 +5044,7 @@ def test_test_database_rebuild_is_timed_or_withheld(
     sql_input = mode in {"snapshot", "runtime-sql"}
     dedicated = sql_input or mode in {
         "dedicated", "package", "opaque", "opaque-fast", "named", "existing-db",
-        "migration-job", "other-job-template"}
+        "migration-job", "other-job-template", "opaque-quiet"}
     command = {"dedicated": "python manage.py migrate",
                "other-job-template": "python manage.py migrate",
                "named": "python manage.py migrate",
@@ -5052,7 +5052,8 @@ def test_test_database_rebuild_is_timed_or_withheld(
                "existing-db": "alembic upgrade head",
                "package": "npm run prepare-db",
                "opaque": "./scripts/prepare-test-db.sh",
-               "opaque-fast": "./scripts/prepare-test-db.sh"}.get(mode, "pytest")
+               "opaque-fast": "./scripts/prepare-test-db.sh",
+               "opaque-quiet": "./scripts/prepare-test-db.sh"}.get(mode, "pytest")
     if sql_input:
         command = "psql -f schema.sql"
         schema = ("CREATE TABLE accounts (id INTEGER);\n" if mode == "snapshot"
@@ -5105,6 +5106,8 @@ def test_test_database_rebuild_is_timed_or_withheld(
                 lines = [f"{stamp(0)} ##[group]{name}", f"{stamp(0)} {command}",
                          f"{stamp(0)} ##[endgroup]", f"{stamp(duration)} {result}",
                          f"{stamp(duration + 1)} ##[group]Run {after}"]
+                if mode == "opaque-quiet":
+                    del lines[3]  # the script prints nothing; the next step closes it
             else:
                 job["steps"][0]["name"] = display
                 lines = [f"{stamp(0)} ##[group]{name}", f"{stamp(0)} {command}",
@@ -5156,8 +5159,8 @@ def test_test_database_rebuild_is_timed_or_withheld(
     withheld = any(entry.get("leaf_fix_key") == "test-schema-build-withheld"
                    for entry in doc["data_bundle"]["logs"])
     # A short setup step is quiet: no finding and no withheld leaf.
-    assert withheld is (mode in {"untimed", "opaque"})
-    if mode in {"untimed", "opaque"}:
+    assert withheld is (mode in {"untimed", "opaque", "opaque-quiet"})
+    if mode in {"untimed", "opaque", "opaque-quiet"}:
         assert f"**Guarded check:** `Run {command}`." in report
         assert "Schema-build estimate withheld because" in report
     assert [check for check in checks if not check.skipped and not check.ok] == []

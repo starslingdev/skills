@@ -98,11 +98,14 @@ def _guard(text: str) -> dict[str, Any] | None:
         return None
     clean, rows = _stamped(text)
     for command, first, last in _log_step_sections(clean):
-        section = [row for row in rows[first:last] if row[1]]
-        stamps = [row[2] for row in section]
-        if len(stamps) > 1 and None not in stamps and (
-                max(stamps) - min(stamps)).total_seconds() < _GUARD_MIN_S:
-            continue  # a short, fully timed step: nothing worth withholding
+        # The step ends where the next step's log group opens. Without that
+        # boundary the duration is unknown, and the explanation stays.
+        start = rows[first][2]
+        end = next((row[2] for row in rows[last:]
+                    if row[1].startswith(("##[group]Run ", "##[group]Post "))), None)
+        if start is not None and end is not None and (
+                end - start).total_seconds() < _GUARD_MIN_S:
+            continue  # a short step: nothing worth withholding
         _fact, reason = _inline(rows[first:last])
         if not reason and _DB_HINT.search(command) and command.startswith(
                 ("./", "bash ", "sh ")):
