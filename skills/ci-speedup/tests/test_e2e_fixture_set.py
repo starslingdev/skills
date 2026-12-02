@@ -5239,6 +5239,7 @@ def test_all_short_unscoped_sample_keeps_its_most_frequent_last_finisher(
     ("quiet", "pytest-startup-bound"),
     ("build-dominant", "pytest-startup-collection"),
     ("colored", "pytest-startup-collection"),
+    ("all-skipped", "pytest-startup-collection"),
 ])
 def test_pytest_startup_leaf_distinguishes_observed_segments(
         monkeypatch, tmp_path, mode, expected):
@@ -5269,7 +5270,8 @@ def test_pytest_startup_leaf_distinguishes_observed_segments(
             wall = startup + running
             # Real pytest output: a session of 60s or more ends with `(H:MM:SS)`.
             shown = f"{wall:.2f}s" + (f" ({timedelta(seconds=int(wall))})" if wall >= 60 else "")
-            summary = f"============================= 14 passed in {shown} =============================="
+            outcome = "14 skipped" if mode == "all-skipped" else "14 passed"
+            summary = f"============================= {outcome} in {shown} =============================="
             rows = [(0, f"##[group]Run {command}"), (0, command), (0, "##[endgroup]")]
             if mode != "quiet":
                 rows.extend([(1, banner), (1 + startup, collection)])

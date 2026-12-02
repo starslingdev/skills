@@ -40,7 +40,7 @@ _COLLECTION = re.compile(
 _END = re.compile(
     r"^=+\s*(?P<counts>[^=]*?)\s+in \d+(?:\.\d+)?s(?: \([^()=]*\))?\s*=+$"
 )
-_FINISH_COUNT = re.compile(r"\b[1-9]\d* (?:passed|failed|xfailed|xpassed|errors?)\b")
+_FINISH_COUNT = re.compile(r"\b[1-9]\d* (?:passed|failed|skipped|xfailed|xpassed|errors?)\b")
 _COLLECT_ONLY = re.compile(r"(?:^|\s)(?:--collect-only|--co)(?:\s|$)")
 _COMMAND = re.compile(r"^##\[group\]Run\s+(?![^\r\n]*\binstall\b)[^\r\n]*\bpytest(?:\s|$)")
 

@@ -10806,3 +10806,13 @@ def test_opt78_fully_deselected_run_stays_quiet():
     ])
     leaf = bp._parse_log(log)
     assert leaf is None or not leaf["fix_key"].startswith("pytest-startup"), leaf
+
+
+def test_opt78_all_skipped_run_keeps_its_startup_measurement():
+    # Tests skipped while running still ran after collection ended, so the
+    # startup segment is measured as usual.
+    log = _REAL_PYTEST_SERIAL_LOG.replace(
+        "========================= 2 passed in 62.02s (0:01:02) =========================",
+        "======================== 2 skipped in 62.02s (0:01:02) =========================")
+    leaf = bp._parse_log(log)
+    assert leaf is not None and leaf["fix_key"] == "pytest-startup-collection", leaf

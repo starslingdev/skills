@@ -16403,7 +16403,7 @@ _VR_PYTEST_COLLECTED_RE = re.compile(
     r"|[1-9]\d* workers? \[[1-9]\d* items?\])$")
 _VR_PYTEST_FINISH_RE = re.compile(
     r"^=+\s*[1-9]\d* .+\sin \d+(?:\.\d+)?s(?: \([^()=]*\))?\s*=+$")
-_VR_PYTEST_RAN_RE = re.compile(r"\b[1-9]\d* (?:passed|failed|xfailed|xpassed|errors?)\b")
+_VR_PYTEST_RAN_RE = re.compile(r"\b[1-9]\d* (?:passed|failed|skipped|xfailed|xpassed|errors?)\b")
 def _load_pytest_startup():
     """The shipped pytest boundary reader, for its `strip_ansi` only: the detector and
     this verifier strip colour with the same function. None when it cannot load."""
