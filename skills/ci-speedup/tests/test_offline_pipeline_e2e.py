@@ -2116,6 +2116,98 @@ def _collect_in_process(tmp_path, monkeypatch, edit_fixtures=None):
     return cr.collect(json.loads(scan.stdout), _REPO, 20, root=repo_root)
 
 
+def test_bulk_graphql_preserves_the_replayed_gate_with_fewer_rest_reads(tmp_path, monkeypatch):
+    class CheckTransport(cr.GhClient):
+        use_bulk_graphql = False
+        rest_commits = []
+        rest_calls = []
+        batch_size = []
+        truncate_first = False
+
+        def _json_live(self, endpoint, allow_missing=False):
+            self.rest_calls.append(endpoint)
+            if "/check-runs?" in endpoint:
+                self.rest_commits.append(endpoint)
+            return super()._json_live(endpoint, allow_missing)
+
+        def _text_live(self, endpoint, allow_missing=False):
+            self.rest_calls.append(endpoint)
+            return super()._text_live(endpoint, allow_missing)
+
+        def graphql(self, query):
+            requested = re.findall(r'(commit\d+): object\(oid: "([a-f0-9]+)"\)', query)
+            if not requested:
+                return super().graphql(query)
+            assert query.count("{") == query.count("}")
+            self.batch_size.append(len(requested))
+            self._bump(query=True)
+            owner = {}
+            for alias, sha in requested:
+                endpoint = f"repos/{_REPO}/commits/{sha}/check-runs?per_page=100"
+                fixture = Path(self._fixtures_dir) / cr._fixture_name(endpoint, "json")
+                if not fixture.is_file():
+                    owner[alias] = None
+                    continue
+                raw = json.loads(fixture.read_text())
+                nodes = [{
+                    "databaseId": row.get("id"), "name": row["name"],
+                    "status": row["status"].upper(),
+                    "conclusion": row["conclusion"].upper() if row.get("conclusion") else None,
+                    "startedAt": row.get("started_at"), "completedAt": row.get("completed_at"),
+                    "detailsUrl": row.get("details_url"),
+                    "steps": {"nodes": [], "pageInfo": {"hasNextPage": False}},
+                } for row in raw["check_runs"]]
+                owner[alias] = {"oid": sha, "checkSuites": {
+                    "pageInfo": {"hasNextPage": self.truncate_first and alias == "commit0"},
+                    "nodes": [{"checkRuns": {
+                        "pageInfo": {"hasNextPage": False},
+                        "nodes": nodes,
+                    }}],
+                }}
+            return {"data": {"repository": owner}}
+
+    monkeypatch.setattr(cr, "GhClient", CheckTransport)
+    baseline = _collect_in_process(tmp_path / "rest", monkeypatch)
+    unbatched = len(CheckTransport.rest_commits)
+    baseline_rest_calls = len(CheckTransport.rest_calls)
+    assert unbatched == 3
+    CheckTransport.rest_commits.clear()
+    CheckTransport.rest_calls.clear()
+    CheckTransport.use_bulk_graphql = True
+    batched = _collect_in_process(tmp_path / "graphql", monkeypatch)
+    assert len(CheckTransport.rest_commits) == 0
+    assert len(CheckTransport.rest_calls) == baseline_rest_calls - unbatched
+    sampled_commits = batched["pr_critical_path"]["sampled_pr_count"]
+    assert len(CheckTransport.rest_calls) / sampled_commits <= 39
+    assert max(CheckTransport.batch_size) >= 2
+    assert batched["pr_critical_path"] == baseline["pr_critical_path"]
+    assert batched["findings"] == baseline["findings"]
+    CheckTransport.truncate_first = True
+    fallback = _collect_in_process(tmp_path / "truncated", monkeypatch)
+    assert len(CheckTransport.rest_commits) == 1
+    assert fallback["pr_critical_path"] == baseline["pr_critical_path"]
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=_SCRIPTS, text=True).strip()
+    # Freeze the checkout/run provenance and API count. The audit conclusions
+    # and every other rendered byte must be independent of the transport.
+    for doc in (baseline, batched):
+        doc["skill_commit_sha"] = sha
+        doc["scanned_at"] = baseline["scanned_at"]
+        for key in ("commit_sha", "timings"):
+            if key in baseline:
+                doc[key] = baseline[key]
+        doc["data_sources"]["gh_query_count"] = baseline["data_sources"]["gh_query_count"]
+    reports = []
+    for name, doc in (("rest", baseline), ("graphql", batched)):
+        findings_path = tmp_path / f"{name}-findings.json"
+        findings_path.write_text(json.dumps(doc))
+        report_path = tmp_path / f"{name}-report.md"
+        env = dict(os.environ)
+        reports.append(_render(_SCRIPTS, findings_path, report_path, env))
+        verified = _verify(report_path, findings_path, env)
+        assert verified.returncode == 0, verified.stdout + verified.stderr
+    assert reports[0] == reports[1]
+
+
 def _opt79_poles(doc):
     return [f for f in doc["findings"] if f.get("pattern") == "OPT79"
             and (f.get("cache_net_negative") or {}).get("kind")
