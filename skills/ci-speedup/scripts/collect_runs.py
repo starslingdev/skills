@@ -2176,7 +2176,8 @@ def _stamp_budget_exhaustion(ds: dict[str, Any], client: GhClient) -> None:
     ds["partial_reason"] = (reason.replace(_GENERIC_ABORT_CAUSE, _BUDGET_ABORT_CAUSE)
                             if _GENERIC_ABORT_CAUSE in reason else
                             "the reserved REST request budget was reached before "
-                            "measurement completed" + ("; " + reason if reason else ""))
+                            "measurement completed"
+                            + ("; " + reason.replace(" (gh API error)", "") if reason else ""))
 
 
 def _stamp_auth_interruption(ds: dict[str, Any], client: GhClient) -> None:
@@ -35543,6 +35544,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             "partial_kind": _PARTIAL_COLLECTION_FAILED,
             "run_list_fetch_failures": [], "job_fetch_failures": [],
         }
+        _stamp_budget_exhaustion(findings_doc["data_sources"], client)
         return findings_doc
     wf_by_path = {w.get("path"): w for w in wfs if w.get("path")}
     workflow_paths = set(wf_by_path)

@@ -608,3 +608,25 @@ def functools_partial(fn, **fixed):
     def call(*args, **kwargs):
         return fn(*args, **{**fixed, **kwargs})
     return call
+
+
+def test_a_budget_spent_before_the_workflow_list_names_the_budget(monkeypatch):
+    """One reserved request: the token check spends it, so the workflow-list
+    read is refused by the budget. The early exit names the budget as the cause."""
+    import collect_runs as cr
+
+    monkeypatch.delenv("CI_SPEEDUP_GH_FIXTURES", raising=False)
+    monkeypatch.delenv("CI_SPEEDUP_GH_RECORD", raising=False)
+    calls = []
+
+    def serve(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(cr.subprocess, "run", serve)
+    doc = cr.collect({"findings": []}, "o/r", 20, rest_request_budget=1)
+    ds = doc["data_sources"]
+    assert [c[:3] for c in calls] == [["gh", "auth", "status"]]
+    assert ds["api_usage"]["rest_budget_exhausted"] is True
+    assert "reserved REST request budget" in ds["partial_reason"], ds["partial_reason"]
+    assert "gh API error" not in ds["partial_reason"]
