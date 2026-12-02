@@ -1,0 +1,1 @@
+- **2026-12-02** — Retain a capped, masked final assistant message in skill eval results (#555).
