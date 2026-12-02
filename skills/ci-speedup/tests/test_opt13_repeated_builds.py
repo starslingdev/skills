@@ -371,3 +371,50 @@ def test_env_difference_needs_cache_proof_from_every_counted_execution():
     assert fact["sampled_steps"] == 1
     assert fact["sampled_step_seconds"] == [40.0]
     assert fact["cache_state"] == "cache-restore only"
+
+
+def test_cache_proof_downloads_at_most_the_cap_and_counts_only_checked_runs():
+    """A sharded job with a different env must not fetch a log per execution."""
+    from detectors.opt13_repeated_builds import _OPT13_CACHE_PROOF_LOG_CAP as cap
+
+    shards = cap + 4
+    doc = yaml.safe_load(f"""
+on: pull_request
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: pnpm turbo build
+  unit:
+    runs-on: ubuntu-latest
+    needs: build
+    env:
+      VITE_API_URL: http://localhost:4000
+    strategy:
+      matrix:
+        shard: {list(range(1, shards + 1))}
+    steps:
+      - run: pnpm turbo build
+      - run: pnpm vitest run
+""")
+    label = "Run pnpm turbo build"
+    run = [_job("build", "1", 0, 60, 70, label, job_id=1)]
+    run += [_job(f"unit ({shard})", "1", 80, 30, 300, label, job_id=100 + shard)
+            for shard in range(1, shards + 1)]
+    downloads = []
+
+    def job_log(job):
+        downloads.append(job["id"])
+        return _log("pnpm turbo build", _TURBO_ALL_CACHED)
+
+    context = CollectedRuns(
+        root=None, workflows={"ci.yml": doc}, runs={}, jobs={"ci.yml": [run]},
+        volumes={"ci.yml": 100}, poles=(), pole_logs=(),
+        graph={"ci.yml": _graph(doc)}, job_log=job_log, withhold=lambda *a: None)
+    [finding] = list(detect(context))
+    fact = finding["opt13_workflow_build"]
+    assert len(downloads) <= cap
+    assert len(set(downloads)) == len(downloads)
+    assert fact["sampled_steps"] == cap
+    assert fact["cache_proof_unchecked"] == shards - cap
+    assert f"{shards - cap} further executions" in finding["evidence"]

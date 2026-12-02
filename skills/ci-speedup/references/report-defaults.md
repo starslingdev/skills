@@ -629,7 +629,9 @@ seconds;
 OPT84: 0% minimum share and 20 seconds, and 15% of the pole for its
 install row (npm, pnpm or Yarn install to `bun install`); OPT106: OPT83's
 15% and 20 seconds for a runtime-loader step on the default (unsized) path, and
-30 seconds and 20% of the job wall for a profiled loader; OPT108: a successful
+30 seconds and 20% of the job wall for a profiled loader; OPT13: at most 8
+execution logs checked for a cache proof when a repeated build's environment
+differs from its dependency's, with later executions not counted; OPT108: a successful
 comment-triggered run under 30 seconds counts as a rejected comment (the drill's
 self-skip floor, `_NOOP_FLOOR_S`), and at least 3 such runs must be priced
 before its runner-minute saving is credited.

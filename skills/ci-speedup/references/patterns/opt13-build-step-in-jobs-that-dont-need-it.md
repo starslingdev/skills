@@ -52,7 +52,8 @@ pattern. Collection also recognizes two measured forms:
   builds declare different environment variables (cache access mode and
   credentials aside), the outputs may differ, so only executions whose own
   log reports every task cached are counted, and the finding is withheld when
-  none do. A different runner, container, checkout or setup step (such as a
+  none do. At most eight executions are checked; later ones are not counted
+  and the evidence says how many were left out. A different runner, container, checkout or setup step (such as a
   Node version), or a matrix expression in one of them, withholds it too.
 - **Cold build with a read-only remote cache.** A job began the same build
   before a writable-cache producer finished on the same PR or branch commit.
@@ -74,10 +75,17 @@ ordering it after the writer helps. Any additional serialization can consume
 the saving.
 
 An OPT13 row without measured axes takes the shared direct sizing model with
-a 90-second per-run placeholder:
+a 90-second per-run placeholder, and the cache-proof check reads at most eight
+job logs:
 
 ```json report-defaults-contract
 {
+  "opt13-cache-proof-log-cap": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt13_repeated_builds.py:_OPT13_CACHE_PROOF_LOG_CAP": 8
+    }
+  },
   "opt13-static-fallback": {
     "decision": "ten-percent-sizing-rules",
     "sources": {

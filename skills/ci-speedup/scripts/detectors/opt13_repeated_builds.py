@@ -239,6 +239,10 @@ def _cache_counts(log: str, target: tuple[str, ...]) -> tuple[int, int] | None:
     return counts[0] if len(counts) == 1 else None
 
 
+# At most this many repeated executions are checked for a per-execution cache
+# proof when the builds' environments differ; later ones are not counted.
+_OPT13_CACHE_PROOF_LOG_CAP = 8
+
 _ENV_DIFFERS = (
     "the repeated build sets different environment variables than its "
     "dependency's build and its log does not show every task cached")  # report-defaults: internal
@@ -285,6 +289,15 @@ def measure_builds(
     job_log: Callable[[dict[str, Any]], str | None],
     withheld: Callable[[str, str], None],
 ) -> Iterable[tuple[str, BuildStep, dict[str, Any]]]:
+    memo: dict[tuple[Any, tuple[str, ...]], tuple[int, int] | None] = {}
+
+    def counts(job: dict[str, Any], target: tuple[str, ...]) -> tuple[int, int] | None:
+        # Keep only the parsed counts; each log is released once it is read.
+        key = (job.get("id") if job.get("id") is not None else id(job), target)
+        if key not in memo:
+            memo[key] = _cache_counts(job_log(job) or "", target)
+        return memo[key]
+
     steps = {wf: _build_steps(doc) for wf, doc in workflows.items()}
     matching: dict[tuple[tuple[str, ...], str], list[tuple[str, BuildStep]]] = defaultdict(list)
     for wf, builds in steps.items():
@@ -316,18 +329,26 @@ def measure_builds(
                 if build.context is None or build.context != parent.context:
                     withheld(wf, _CONTEXT_DIFFERS)
                     continue
+                unchecked = 0
                 if parent.environment != build.environment:
                     # Different env can mean different output. Count only the
-                    # executions whose own log shows every task restored.
-                    repeated_by_run = {
-                        index: proven for index, rows in repeated_by_run.items()
-                        if (proven := [row for row in rows
-                                       if _all_cached(job_log(row.job), parent.target)])}
+                    # executions whose own log shows every task restored, and
+                    # check at most the cap; later executions are not counted.
+                    ordered = [(index, row) for index in sorted(repeated_by_run)
+                               for row in repeated_by_run[index]]
+                    unchecked = max(0, len(ordered) - _OPT13_CACHE_PROOF_LOG_CAP)
+                    proven: dict[int, list[TimedBuild]] = defaultdict(list)
+                    for index, row in ordered[:_OPT13_CACHE_PROOF_LOG_CAP]:
+                        found = counts(row.job, parent.target)
+                        if found is not None and found[0] == found[1]:
+                            proven[index].append(row)
+                    repeated_by_run = dict(proven)
                     if not repeated_by_run:
                         withheld(wf, _ENV_DIFFERS)
                         continue
                 rows = [row for index in sorted(repeated_by_run) for row in repeated_by_run[index]]
-                fact = _fact("repeat_after_needs", rows, parent, wf, job_log)
+                fact = _fact("repeat_after_needs", rows, parent, wf, counts)
+                fact["cache_proof_unchecked"] = unchecked
                 gating = _gating_runs(repeated_by_run, list(runs.get(wf, [])))
                 fact["gating_runs"] = gating
                 fact["on_gating_path"] = gating == len(repeated_by_run)
@@ -364,7 +385,7 @@ def measure_builds(
                 if producer.environment != build.environment:
                     unknown = unknown or _READER_ENV_DIFFERS
                     continue
-                fact = _fact("cold_read_only_sibling", early, producer, other, job_log)
+                fact = _fact("cold_read_only_sibling", early, producer, other, counts)
                 if fact["cache_misses"] is None:
                     unknown = unknown or ""
                 elif fact["cache_misses"] > 0:
@@ -376,11 +397,6 @@ def measure_builds(
                     withheld(wf, unknown)
 
 
-def _all_cached(log: str | None, target: tuple[str, ...]) -> bool:
-    counts = _cache_counts(log or "", target)
-    return counts is not None and counts[0] == counts[1]
-
-
 def _run_key(job: dict[str, Any]) -> tuple[str, str, str] | None:
     sha = job.get("_run_head_sha")
     event = job.get("_run_event")
@@ -389,13 +405,14 @@ def _run_key(job: dict[str, Any]) -> tuple[str, str, str] | None:
 
 
 def _fact(kind: str, rows: list[TimedBuild], producer: BuildStep, workflow: str,
-          job_log: Callable[[dict[str, Any]], str | None]) -> dict[str, Any]:
+          counts_for: Callable[[dict[str, Any], tuple[str, ...]], tuple[int, int] | None],
+          ) -> dict[str, Any]:
     typical = median(row.seconds for row in rows)
     per_run: dict[Any, float] = defaultdict(float)
     for row in rows:
         per_run[row.job.get("_run_id")] += row.seconds
     representative = min(rows, key=lambda row: abs(row.seconds - typical))
-    counts = _cache_counts(job_log(representative.job) or "", producer.target)
+    counts = counts_for(representative.job, producer.target)
     misses = counts[1] - counts[0] if counts else None
     return {
         "kind": kind,
@@ -459,15 +476,9 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
                 if span[1] > span[0]:
                     yield TimedBuild(job, *span)
 
-    log_by_job: dict[Any, str | None] = {}
-
     def log_for(job):
-        if context.job_log is None:
-            return None
-        job_id = job.get("id")
-        if job_id not in log_by_job:
-            log_by_job[job_id] = context.job_log(job)
-        return log_by_job[job_id]
+        # measure_builds memoizes parsed cache counts, never the log text.
+        return None if context.job_log is None else context.job_log(job)
 
     def withheld(wf, reason):
         if context.withhold is not None:
@@ -516,6 +527,9 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
         url = fact.get("representative_url")
         cache_note = (f" The representative log confirms {cache_state}."
                       if cache_state != "unmeasured" else "")
+        if fact.get("cache_proof_unchecked"):
+            cache_note += (f" {fact['cache_proof_unchecked']} further executions were not "
+                           "checked for a cache proof and are not counted.")
         evidence = (f"{why} The build step takes {_link(elapsed, url)} at the median "
                     f"across {fact['sampled_steps']} executions.{cache_note} "
                     f"{wall} {effect}")
