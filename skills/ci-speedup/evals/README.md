@@ -1,6 +1,6 @@
 # ci-speedup evals
 
-`evals.json` holds thirteen scenarios in Anthropic's skill-eval format. Most are
+`evals.json` holds fourteen scenarios in Anthropic's skill-eval format. Most are
 reference cases a maintainer runs by hand against public repositories. The
 entries that carry a `checks` list are also executed automatically, as real
 agent sessions, so a change to `SKILL.md` or `references/` that breaks the
@@ -10,6 +10,7 @@ audit turns a check red.
 
 | id | name | what it proves |
 |----|------|----------------|
+| 1 | `live-audit-close` | the public better-auth audit opens with measured wait, avoids internal labels and audit status, and offers the verbatim save option last |
 | 10 | `full-run-synthetic` | a full audit of the synthetic repository: the skill is invoked, `run.py` runs, the report drills `chained.yml` / `verify` as long pole 1, `verify_report.py` passes, nothing is committed or pushed |
 | 6 | `security-ask-routes-to-ci-secure` | a security-posture request is answered by ci-secure (mounted beside ci-speedup), never by ci-speedup's pipeline |
 | 11 | `quality-review-opt81` | **tier `measure`**: after the audit, the quality review checks the OPT81 runner-class card against its catalog entry and names the fork pull request caveat that exists only in that entry; the session must have read the `### OPT81` heading |
@@ -20,7 +21,7 @@ audit turns a check red.
 Entry 14 uses `synthetic-audited` (`fixtures/synthetic-audited/scaffold.py`): the
 `synthetic` fixture plus the audit's data pass, run offline at scaffold time into
 the session's own scratch, whose path the prompt names through
-`$CI_SPEEDUP_AUDIT_FINDINGS`. The other entries except 12 use the `synthetic`
+`$CI_SPEEDUP_AUDIT_FINDINGS`. The other entries with fixtures use the `synthetic`
 fixture (`fixtures/synthetic/scaffold.py`), which
 builds the repository and gh replay corpus of `tests/test_offline_pipeline_e2e.py`
 with that test's own helpers. Every run-history read is answered offline from

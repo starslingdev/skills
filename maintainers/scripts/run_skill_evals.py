@@ -19,7 +19,7 @@ For each run:
                 empty temp dir and prints KEY=VALUE lines for the session env;
   2. run      - one headless `claude -p` session against that dir, with a copy
                 of the skill (minus its answer key) mounted by `--plugin-dir`;
-  3. collect  - tool calls, transcript, last message, and the files the
+  3. collect  - tool calls, transcript, last message, the close menu, and files the
                 session wrote (in the sandbox, its TMPDIR, or at an absolute
                 `.md` path a Bash command named or a Write/Edit targeted);
   4. check    - each check's regex against the record it names.
@@ -62,7 +62,7 @@ _REPO = Path(__file__).resolve().parents[2]
 _RESULTS = _REPO / "skill-eval-results"
 _LOGS = _REPO / "skill-eval-logs"
 _SHIM = Path(__file__).resolve().parent / "eval_gh_shim.py"
-_CHECK_TYPES = ("tool_used", "trace", "files", "last_message", "reading")
+_CHECK_TYPES = ("tool_used", "trace", "files", "last_message", "close_menu", "reading")
 _MAX_FILE = 4 * 1024 * 1024
 _MAX_JOBS = 5  # sessions at once by default; each is one `claude -p` process
 # `gate` entries run by default (the per-PR regression check); `measure`
@@ -173,6 +173,23 @@ def last_message(evs: list[dict]) -> str:
         if turn:
             texts = turn
     return "\n".join(texts)
+
+
+def close_menu(evs: list[dict], final: str) -> str:
+    """Return the final question's option labels, or the plain-text fallback."""
+    for event in reversed(evs):
+        for content in reversed(_content(event)):
+            if content.get("type") != "tool_use" or content.get("name") != "AskUserQuestion":
+                continue
+            questions = (content.get("input") or {}).get("questions", [])
+            if len(questions) != 1:
+                return ""
+            return "\n".join(f"{i}. {option.get('label', '')}"
+                             for i, option in enumerate(questions[0].get("options", []), 1))
+    options = re.findall(r"(?m)^[ \t]*(?:[-*+][ \t]+|\d+[.)][ \t]+)([^\n]+)", final)
+    if options:
+        return "\n".join(f"{i}. {option}" for i, option in enumerate(options, 1))
+    return ""
 
 
 def _files(roots: list[Path]) -> list[Path]:
@@ -330,8 +347,9 @@ def run_entry(skill_dir: Path, entry: dict, run: int, args) -> dict:
                                   args.model)
         (tmp / "session.jsonl").write_text(stream)  # read with --keep
         calls = tool_calls(evs)
+        final = last_message(evs)
         rec = {"tool_used": calls, "trace": transcript(evs),
-               "last_message": last_message(evs),
+               "last_message": final, "close_menu": close_menu(evs, final),
                "files": files_written([sandbox, tmpdir], before, calls, since),
                "reading": eval_reading.summarize(evs, skill_dir.name,
                                                  eval_reading.reference_names(skill_dir),

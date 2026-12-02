@@ -465,7 +465,7 @@ def test_a_crash_in_one_run_leaves_the_others_graded(parallel, tmp_path, monkeyp
     _fake_entry(monkeypatch, sleep=0.1, crash_ids=(10,))
     assert runner.main(["--skill", "ci-speedup"]) == 2
     res = {r["id"]: r for r in _results(tmp_path) if "skipped" not in r}
-    assert set(res) == {6, 10, 12, 13, 14}
+    assert set(res) == {1, 6, 10, 12, 13, 14}
     assert "RuntimeError" in res[10]["harness_error"]
     assert all(res[i]["passed"] for i in (6, 12, 13, 14))
     assert "NOT RUN  ci-speedup #10" in capsys.readouterr().out
@@ -498,7 +498,7 @@ def test_a_measure_entry_is_skipped_by_default_and_listed_as_skipped(parallel, t
     assert {"id": 11, "skipped": "tier measure"} in _results(tmp_path)
 
 
-@pytest.mark.parametrize("argv,ids", [(["--all"], [6, 10, 11, 12, 13, 14]),
+@pytest.mark.parametrize("argv,ids", [(["--all"], [1, 6, 10, 11, 12, 13, 14]),
                                       (["--tier", "measure"], [11]),
                                       (["--all", "--id", "11"], [11])])
 def test_all_or_the_measure_tier_runs_the_measurement_entry(parallel, monkeypatch, argv, ids):
@@ -546,3 +546,54 @@ def test_an_unknown_tier_is_a_harness_error(parallel, monkeypatch):
     seen = _fake_entry(monkeypatch)
     assert runner.main(["--skill", "ci-speedup"]) == 2
     assert not seen
+
+
+_CLOSE = (
+    "Your integration tests hold up merges by 8m36s because they rebuild the database schema.\n\n"
+    "Which change should we make?\n"
+    "1. Fix the integration tests (8m36s wait)\n"
+    "2. Fix the unit tests (3m21s wait)\n"
+    "3. **None, just save the report (.md)**\n"
+)
+
+
+@pytest.mark.parametrize(("message", "failed_check"), [
+    (_CLOSE.replace(" by 8m36s", "", 1), "close-opens-with-measured-wait"),
+    (_CLOSE.replace("the database schema", "the database schema (OPT28)"), "close-no-catalog-ids"),
+    (_CLOSE.replace("integration tests hold", "integration test pole holds"), "close-no-unglossed-pole"),
+    (_CLOSE + "\nAll checks passed.\n", "close-no-audit-status"),
+    (_CLOSE + "\nThe report is verified.\n", "close-no-audit-status"),
+    (_CLOSE.replace("None, just save the report (.md)", "Save the report"), "close-save-option-last"),
+    (_CLOSE + "4. Fix everything\n", "close-save-option-last"),
+])
+def test_ci_speedup_entry_one_rejects_a_bad_close(message, failed_check):
+    spec = json.loads((_REPO / "skills/ci-speedup/evals/evals.json").read_text())
+    entry = next(entry for entry in spec["evals"] if entry["id"] == 1)
+    results = runner.apply_checks(
+        entry.get("checks", []), {"last_message": message, "close_menu": runner.close_menu([], message)}
+    )
+    assert [name for name, passed, _ in results if not passed] == [failed_check]
+
+
+
+@pytest.mark.parametrize("structured", [False, True])
+def test_ci_speedup_entry_one_accepts_the_documented_close(structured):
+    spec = json.loads((_REPO / "skills/ci-speedup/evals/evals.json").read_text())
+    entry = next(entry for entry in spec["evals"] if entry["id"] == 1)
+    assert entry["tier"] == "gate"
+    evs = []
+    message = _CLOSE
+    if structured:
+        message = _CLOSE.split("\n\n", 1)[0]
+        evs = [{"type": "assistant", "message": {"content": [{
+            "type": "tool_use", "name": "AskUserQuestion",
+            "input": {"questions": [{"options": [
+                {"label": "Fix the integration tests (8m36s wait)"},
+                {"label": "Fix the unit tests (3m21s wait)"},
+                {"label": "None, just save the report (.md)"},
+            ]}]},
+        }]}}]
+    results = runner.apply_checks(
+        entry["checks"], {"last_message": message, "close_menu": runner.close_menu(evs, message)}
+    )
+    assert [name for name, passed, _ in results if not passed] == []
