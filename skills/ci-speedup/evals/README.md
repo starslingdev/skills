@@ -40,9 +40,9 @@ entry still prints a `SKIPPED (tier)` line and a `skipped` row in the results.
 
 **Parallel sessions.** Runs go up to five at a time (`--jobs N`, or env
 `SKILL_EVALS_JOBS`), each with its own sandbox, skill copy and `TMPDIR`. The
-full-audit entries 10, 11, 13 and 14 are marked `serial: true` and take turns:
+full-audit entries 1, 10, 11, 13 and 14 are marked `serial: true` and take turns:
 their sessions write their findings and report to a `/tmp/...` path they pick
-themselves (seen: `/tmp/cisp-audit/`), not under `TMPDIR`, so two at once
+themselves (seen: `/tmp/cisp-audit/`, `/tmp/ci-speedup-scratch/`), not under `TMPDIR`, so two at once
 would overwrite each other's files. Entries 6 and 12 run beside them. The
 turn-taking is within one runner process: two runner invocations at once on
 one machine (or a real ci-speedup audit beside one) can still collide there.

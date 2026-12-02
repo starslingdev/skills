@@ -413,7 +413,7 @@ def test_entries_whose_sessions_share_fixed_tmp_paths_never_overlap(parallel, mo
     monkeypatch.setattr(runner, "run_entry", fake)
     monkeypatch.setattr(runner.eval_reading, "figure", lambda r: "")
     assert runner.main(["--skill", "ci-speedup", "--all"]) == 0
-    serial = sorted(spans[i] for i in (10, 11, 13))
+    serial = sorted(spans[i] for i in (1, 10, 11, 13, 14))
     assert all(a[1] <= b[0] for a, b in zip(serial, serial[1:])), serial
     assert spans[6][0] < serial[0][1] and spans[12][0] < serial[0][1]  # the others did not wait
 
