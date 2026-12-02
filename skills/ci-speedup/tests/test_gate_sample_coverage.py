@@ -132,3 +132,24 @@ def test_the_table_is_capped_with_the_hidden_count(tmp_path):
     assert _check(tmp_path, cp, report).ok
     rejected = _check(tmp_path, cp, report.replace("> _+3 more checks not shown;", "> _"))
     assert not rejected.ok and "hides 3 row(s)" in rejected.detail
+
+
+def test_the_low_confidence_minimum_comes_from_the_report_default(tmp_path):
+    # A findings stamp that lowers the minimum cannot drop a three-commit check's label.
+    cp = _cp("2026-11-01T10:00:00Z", "2026-11-05T10:00:00Z")
+    cp["gate_min_count_for_ranking"] = 1
+    report = _report(cp)
+    assert "low confidence" not in report
+    rejected = _check(tmp_path, cp, report)
+    assert not rejected.ok and "minimum" in rejected.detail
+
+
+def test_rows_beyond_the_shown_set_are_rejected(tmp_path):
+    cp = _cp("2026-11-01T10:00:00Z", "2026-11-05T10:00:00Z")
+    report = _report(cp)
+    extra = "> | `lint` | 25% (2/8) | 3/8 | low confidence: ran on fewer than 5 commits |"
+    forged = report.replace(extra, extra + "\n> | `ghost` | 90% (7/8) | 8/8 |  |")
+    rejected = _check(tmp_path, cp, forged)
+    assert not rejected.ok and "rows" in rejected.detail
+    duplicated = report.replace(extra, extra + "\n" + extra)
+    assert not _check(tmp_path, cp, duplicated).ok

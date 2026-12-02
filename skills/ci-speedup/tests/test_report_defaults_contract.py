@@ -54,6 +54,7 @@ REQUIRED_VERIFIER_MIRRORS = {
     "verify_report.py:_VR_DEFAULT_MINUTE_BUDGET_PERCENT",
     "verify_report.py:_VR_GATE_SHORT_SAMPLE_DAYS",
     "verify_report.py:_VR_GATE_COVERAGE_ROWS_CAP",
+    "verify_report.py:_VR_GATE_MIN_COUNT_FOR_RANKING",
     "verify_report.py:_VR_POLE_HOLDS_UP_MIN_COUNT",
     "verify_report.py:_VR_DEFAULT_BRANCH_PUSH_SAMPLE_MAX",
     "verify_report.py:_VR_RARE_PRESENCE_MIN_PR",

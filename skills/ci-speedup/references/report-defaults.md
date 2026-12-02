@@ -1128,6 +1128,7 @@ implementation lands.
     },
     "sources": {
       "collect_runs.py:_POLE_RECUR_FLOOR": 2,
+      "verify_report.py:_VR_GATE_MIN_COUNT_FOR_RANKING": 5,
       "verify_report.py:_VR_POLE_RECUR_FLOOR": 2
     }
   },

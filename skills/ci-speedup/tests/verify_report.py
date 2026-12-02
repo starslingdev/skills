@@ -1891,6 +1891,9 @@ _VR_WITHHELD_JOBS_SHOWN = 5
 # coverage row cap are checked against these, never against the findings' own stamp.
 _VR_GATE_SHORT_SAMPLE_DAYS = 3
 _VR_GATE_COVERAGE_ROWS_CAP = 12
+# Mirrors `gate_frequency_contract.GATE_MIN_COUNT_FOR_RANKING`: the low-confidence label
+# is checked against this, never against the findings' `gate_min_count_for_ranking` stamp.
+_VR_GATE_MIN_COUNT_FOR_RANKING = 5
 # Prefixed to the reason when more than one gate held candidates back, and the
 # tie's own lead for when the top two held back the same number.
 _VR_WITHHELD_MODAL_LEAD = "most commonly, "
@@ -13842,6 +13845,9 @@ def check_gate_sample_coverage(report: str, findings_path: Path | None) -> Check
     minimum = cp.get("gate_min_count_for_ranking")
     if type(total) is not int or total <= 0 or type(minimum) is not int or minimum <= 0:
         return Check(name, True, "window verified; no eligible per-check samples")
+    if minimum != _VR_GATE_MIN_COUNT_FOR_RANKING:
+        return Check(name, False, f"recorded low-confidence minimum {minimum!r} is not the "
+                     f"{_VR_GATE_MIN_COUNT_FOR_RANKING}-commit report default")
     eligible = []
     for row in _as_list(cp.get("checks")):
         if _as_dict(row).get("required_reachable") is False:
@@ -13855,14 +13861,34 @@ def check_gate_sample_coverage(report: str, findings_path: Path | None) -> Check
         eligible.append((row, present, count))
     eligible.sort(key=lambda item: -item[2])
     shown = eligible[:_VR_GATE_COVERAGE_ROWS_CAP]
+    expected = []
     for row, present, count in shown:
         label = _flatten_cell(_strip_scope(str(row.get("name") or "")))
         confidence = (f"low confidence: ran on fewer than {minimum} commits"
                       if present < minimum else "")
-        rendered = (f"> | `{label}` | {count / total:.0%} ({count}/{total}) "
-                    f"| {present}/{total} | {confidence} |")
-        if rendered not in report:
+        expected.append(f"> | `{label}` | {count / total:.0%} ({count}/{total}) "
+                        f"| {present}/{total} | {confidence} |")
+    # The table must hold exactly the expected rows, in order: no extra, duplicated
+    # or uncapped row may ride along with the required ones.
+    lines = report.splitlines()
+    header = "> | Check | Finishes last | Sampled PR commits that ran it | Coverage |"
+    starts = [i for i, line in enumerate(lines) if line == header]
+    if len(starts) > 1 or (starts and not expected):
+        return Check(name, False, "per-check coverage table appears where no rows are due "
+                     "or more than once")
+    actual = []
+    if starts:
+        for line in lines[starts[0] + 2:]:
+            if not line.startswith("> | "):
+                break
+            actual.append(line)
+    if actual != expected:
+        missing = [row for row in expected if row not in actual]
+        if missing:
+            label = missing[0].split("`")[1] if "`" in missing[0] else missing[0]
             return Check(name, False, f"missing or incorrect per-check coverage for {label!r}")
+        return Check(name, False, f"per-check coverage table has {len(actual)} rows; "
+                     f"the retained sample gives {len(expected)}")
     hidden = len(eligible) - len(shown)
     if hidden:
         noun = "more check" if hidden == 1 else "more checks"
