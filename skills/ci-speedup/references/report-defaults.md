@@ -560,14 +560,16 @@ relanded by #333, remains awaiting owner approval.
 
 **Current value:** 24 raw log payloads at the default fetch width of 12
 (`collect_runs._TEXT_WINDOW`). The runtime window is twice the resolved width
-and follows an operator's fetch-concurrency override. Refills start at one
-worker pool's worth of queued payloads or fewer (12 by default).
+and follows an operator's fetch-concurrency override. A refill starts once
+the fetched logs still waiting to be read fall to one pool width or fewer
+(`collect_runs._TEXT_LOW_WATER`, 12 by default).
 
-**Report statements:** Which captured logs are available to support
-cross-run evidence, within a bounded read pass.
+**Report statements:** Every planned job log is still read, so the window
+does not change which log evidence the report cites. It sets how many
+fetched logs wait in memory for the drill-down and cross-run log readers.
 
-**Reason:** Two prefetched payloads per worker let the collector keep workers occupied
-while bounding memory used by ready log payloads.
+**Reason:** Two prefetched payloads per worker keep each refill a full-width
+batch while bounding the memory held by fetched log payloads.
 
 **Proposed decision:** **Keep twice the resolved fetch width**, with 24
 payloads at the default width.
@@ -578,12 +580,15 @@ payloads at the default width.
 
 **Current value:** 10 GiB (`collect_runs._CACHE_DEFAULT_BUDGET_BYTES`).
 
-**Report statements:** Cache-capacity and eviction guidance when the
-reported usage can be compared with GitHub's default budget.
+**Report statements:** The budget check of the cache sizing guard on OPT4,
+OPT6, OPT9, OPT61, OPT62, OPT96 and OPT101 findings: whether the proposed
+cache copies fit beside measured repository cache usage, and whether usage
+is already at 90% of the budget.
 
-**Reason:** A consistent fallback prevents comparisons in mixed units.
-When the observed usage suggests a different quota, the report withholds
-the default-quota inference.
+**Reason:** GitHub's default repository cache limit is 10 GB, and a limit an
+owner has raised is admin-only and unreadable to the audit. When measured
+usage is more than 10% above the default, the guard reports the limit as
+unknown and does not apply the default.
 
 **Proposed decision:** **Keep 10 GiB as the fallback**, subject to the existing
 quota-uncertainty guard.

@@ -362,13 +362,11 @@ _LEGACY_EXEMPTIONS_BY_REASON = {
         collect_runs.py:_OPT79_LOG_PROBE_MAX
         collect_runs.py:_OPT79_MAX_CANDIDATE_JOBS
         collect_runs.py:_OPT79_REPO_LOG_BUDGET
-        collect_runs.py:_OPT80_MAX_UNTIMESTAMPED_FRACTION
         collect_runs.py:_OPT82_MAX_SCRIPT_DEPTH
         collect_runs.py:_OPT84_MAX_LEAF_EXPANSIONS
         collect_runs.py:_OPT84_MAX_UNWRAP
         collect_runs.py:_OPT97_DENSE_JOB_RUNS
         collect_runs.py:_OPT97_DENSE_RUN_PAGES
-        collect_runs.py:_ROUNDING_TINY_JOB_MAX_S
         collect_runs.py:_STEP_START_SENTINEL_MAX_YEAR
         collect_runs.py:_TIMING_SPREAD_MAX_SAMPLE_IDS
     """,
@@ -380,6 +378,7 @@ _LEGACY_EXEMPTIONS_BY_REASON = {
         collect_runs.py:_CONSOLIDATION_MIN_JOBS
         collect_runs.py:_CONSOLIDATION_MIN_SETUP_P50_S
         collect_runs.py:_CONSOLIDATION_MIN_SETUP_SHARE
+        collect_runs.py:_CURRENT_VERSION_ANCHOR_RUNS
         collect_runs.py:_GO_PARALLEL_MIN_TEST_S
         collect_runs.py:_LEGACY_SIZING
         collect_runs.py:_OPT112_FRESH_ARCHIVE_DAYS
@@ -391,9 +390,11 @@ _LEGACY_EXEMPTIONS_BY_REASON = {
         collect_runs.py:_OPT79_BUILDKIT_MIN_RUNS
         collect_runs.py:_OPT79_SETUP_CACHE_INPUTS
         collect_runs.py:_OPT79_SETUP_NODE_AUTO_CACHE_FROM_MAJOR
+        collect_runs.py:_OPT80_MAX_UNTIMESTAMPED_FRACTION
         collect_runs.py:_OPT82_ESLINT_PER_FILE_LOOKUP_MAJOR
         collect_runs.py:_OPT84_TABLE
         collect_runs.py:_ROUNDING_MIN_MATRIX_LEGS
+        collect_runs.py:_ROUNDING_TINY_JOB_MAX_S
         collect_runs.py:_STEP_JOB_START_SLACK_S
         collect_runs.py:_STRUCTURAL_TOP_N
         collect_runs.py:_STRUCT_TEST_SCOPE_FRACTION
@@ -405,7 +406,6 @@ _LEGACY_EXEMPTIONS_BY_REASON = {
     "Existing schema values keep readers compatible with published reports.": """
         blocking_path.py:_SHARD_FLOOR_VERSION
         blocking_path.py:_TIMING_SPREAD_VERSION
-        collect_runs.py:_CURRENT_VERSION_ANCHOR_RUNS
         collect_runs.py:_SHARD_FLOOR_VERSION
         collect_runs.py:_TIMING_SPREAD_VERSION
         joint_scenario.py:SCENARIO_CONTRACT_VERSION
