@@ -228,3 +228,21 @@ def test_check_suites_of_another_repository_are_not_this_commits_checks():
     rows = bulk.check_runs(Client(), _REPO, [sha])
     assert [row["name"] for row in rows[sha]] == ["base"]
 
+
+def test_graphql_estimate_covers_both_pr_file_consumers_at_their_caps():
+    import math
+
+    import collect_runs
+    import github_bulk_reads as bulk
+    import request_estimate as est
+
+    facts = est.Facts(workflows=10, job_pages=1, repo_runs=None, self_hosted=False,
+                      scanner_schedules=0, with_logs=False)
+    # 200 distinct sampled PRs: OPT32 can batch 100 and the cache guard the
+    # other 100, each up to its own batch cap.
+    per_consumer = bulk.MAX_BATCHES_PER_SURFACE
+    possible = (est.LIFECYCLE_GRAPHQL_PAGES + 1
+                + min(per_consumer, math.ceil(est.PR_SAMPLE_TARGET / bulk.BULK_BATCH_SIZE))
+                + 2 * per_consumer
+                + math.ceil(collect_runs._OPT98_CHURN_SAMPLE / bulk.BULK_BATCH_SIZE))
+    assert est.estimate(facts).graphql_high >= possible

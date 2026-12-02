@@ -129,9 +129,11 @@ def _graphql_reads(f: Facts) -> int:
         return min(MAX_BATCHES_PER_SURFACE, math.ceil(records / BULK_BATCH_SIZE))
 
     commits = batches(_runs(f, PR_SAMPLE_TARGET))
-    # OPT32 and cache guards share the PR file cache. One extra batch covers
-    # issuing their disjoint trailing groups separately.
-    files = batches(_runs(f, f.workflows * COLLECT_MAX_RUNS)) + 1
+    # OPT32 and the cache guard share the PR file cache but batch their
+    # disjoint groups separately, each up to its own cap: splitting adds at
+    # most one partial batch, and the two caps bound the sum.
+    prs = _runs(f, f.workflows * COLLECT_MAX_RUNS)
+    files = min(2 * MAX_BATCHES_PER_SURFACE, math.ceil(prs / BULK_BATCH_SIZE) + 1)
     timelines = batches(_runs(f, cr._OPT98_CHURN_SAMPLE))
     return LIFECYCLE_GRAPHQL_PAGES + 1 + commits + files + timelines
 
