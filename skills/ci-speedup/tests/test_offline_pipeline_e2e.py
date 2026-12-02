@@ -2399,6 +2399,7 @@ jobs:
     env = dict(os.environ)
     report = _render(_SCRIPTS, findings_path, report_path, env)
     assert "starts after `Build packages` on the measured dependency path" in report
+    assert "- `detect` steps:\n```text\nRun actions/checkout@v4 (46s)\n```" in report
     assert "on `detect`: up to **46s**" in report
     assert "on `select-tests`: up to" not in report
     assert any("opportunity" in line

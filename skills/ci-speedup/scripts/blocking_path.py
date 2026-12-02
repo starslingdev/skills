@@ -18323,10 +18323,13 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
             for stage in stages:
                 stage_steps = stage["timeline"].get("steps") or []
                 if stage_steps:
-                    out += [f"- `{_clean_label(stage['job'])}` steps:",
-                            *_evidence_fence([" → ".join(
-                                f"{step['name']} ({_clock(step['dur_s'])})"
-                                for step in stage_steps)]), ""]
+                    # Step NAMES, like the pole's own waterfall: `_clean_label` is the
+                    # chokepoint for repo-controlled names. The nonce-bearing log wrapper
+                    # is for verbatim log lines and would make the render nondeterministic.
+                    out += [f"- `{_clean_label(stage['job'])}` steps:", "```text",
+                            " → ".join(f"{_clean_label(str(step['name']))} "
+                                       f"({_clock(step['dur_s'])})"
+                                       for step in stage_steps), "```", ""]
             out.append("")
             for lever, stage, finding in predecessor_levers.get(id(p), []):
                 pattern = lever["pattern"]
