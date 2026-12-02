@@ -40678,8 +40678,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    # Registered detectors reuse the finding helpers in this running module.
-    sys.modules.setdefault("collect_runs", sys.modules[__name__])
     from log_level import configure_logging  # STARSLING_LOG_LEVEL opt-in
     configure_logging()
+    # Registered detectors reuse the finding helpers in this running module.
+    sys.modules.setdefault("collect_runs", sys.modules[__name__])
     sys.exit(main())
