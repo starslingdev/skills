@@ -22,6 +22,7 @@ class Pattern:
     fix_meta: Mapping[str, dict[str, Any]] = field(default_factory=dict)
     sizing: Mapping[str, Any] | Callable[..., None] | None = None
     absence_steps: bool = False
+    log_guard: Callable[[list[str]], dict[str, Any] | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ class CollectedRuns:
     volumes: Mapping[str, int]
     poles: tuple[dict[str, Any], ...]
     pole_logs: tuple[dict[str, Any], ...]
+    log_dir: Path | None = None
 
 
 def _discover() -> dict[str, Pattern]:
