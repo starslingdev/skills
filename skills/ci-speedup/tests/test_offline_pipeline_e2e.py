@@ -2309,8 +2309,12 @@ jobs:
     assert "starts after `Build packages` on the measured dependency path" in report
     assert "on `detect`: up to **46s**" in report
     assert "on `select-tests`: up to" not in report
-    assert any("opportunity" in line and "on `detect` has 50s" in line
+    assert any("opportunity" in line
+               and "Unnecessary 'needs:' Dependencies on the `detect` → `Build packages` "
+                   "edge has 50s" in line
                for line in report.splitlines() if line.startswith("> **Largest"))
+    assert "Full Git History Checkout on `detect`: up to **46s**" in report
+    assert "**Recipe:**" not in report
     assert report.index("on `detect`: up to **46s**") < report.index("## 🧹 Also noticed")
     verified = _verify(report_path, findings_path, env)
     assert verified.returncode == 0, verified.stdout + verified.stderr

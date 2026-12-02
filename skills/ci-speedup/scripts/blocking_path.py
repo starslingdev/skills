@@ -480,6 +480,18 @@ def _fence_safe(s: object) -> str:
     return _redact_secrets(_defuse_backtick_runs(s))
 
 
+def _predecessor_lever_name(lever: dict[str, Any], stage: dict[str, Any],
+                            finding: dict[str, Any]) -> str:
+    """Plain-English name of an upstream lever (#542): the pattern's title, then where
+    it sits. An OPT21 lever is the `needs:` edge out of the stage, not the stage."""
+    title = _clean_label(_flatten_cell(str(finding.get("title") or lever["pattern"])))
+    where = f"on `{_clean_label(str(stage['job']))}`"
+    if lever.get("edge_to"):
+        where = (f"on the `{_clean_label(str(stage['job']))}` → "
+                 f"`{_clean_label(str(lever['edge_to']))}` edge")
+    return f"{title} {where}"
+
+
 def _evidence_fence(ev: list[str]) -> list[str]:
     """Render a list of verbatim log-evidence lines as a self-contained ```text fence,
     with the untrusted-content trust boundary marked STRUCTURALLY in the text (#29), on
@@ -17380,8 +17392,8 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         label = ("Largest opportunity to benchmark"
                  if seconds > max(win, _cluster_s) else "Largest upstream opportunity")
         _upstream_block = [
-            f"> **{label}:** {lever['pattern']} on "
-            f"`{_clean_label(stage['job'])}` has {_clock(seconds)} of measured "
+            f"> **{label}:** {_predecessor_lever_name(lever, stage, _)} "
+            f"has {_clock(seconds)} of measured "
             "headroom on the pole's dependency path. This is a ceiling before "
             "competing checks and the replacement work are benchmarked."]
     _fold_bottom_line(
@@ -18295,7 +18307,7 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
             for lever, stage, finding in predecessor_levers.get(id(p), []):
                 pattern = lever["pattern"]
                 label = f"[{pattern}]({_catalog_anchor(catalog_url, [finding])})"
-                out += [f"- {label} on `{_clean_label(stage['job'])}`: "
+                out += [f"- {label} {_predecessor_lever_name(lever, stage, finding)}: "
                         f"up to **{_clock(lever['ceiling_s'])}** on the sampled dependency "
                         "path. Benchmark against competing checks and replacement work "
                         "before crediting a saving."]
@@ -18319,8 +18331,6 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                     runner_effect = f"runner-minute saving: unsized ({reason})"
                 out += [f"  **Runner minutes:** {runner_effect}.",
                         f"  **Where:** {_occ_loc(finding)}"]
-                if finding.get("fix_strategy"):
-                    out.append(f"  **Recipe:** {_flatten_cell(finding['fix_strategy'])}")
             if predecessor_levers.get(id(p)):
                 out.append("")
         out += _shard_floor_report_lines(p)

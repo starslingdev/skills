@@ -23029,10 +23029,12 @@ def _stamp_predecessor_levers(
                 if isinstance(leverage, (int, float)) and leverage > 0:
                     seconds = min(leverage, stage["median_path_margin_s"])
                     if seconds > 0:
-                        stage.setdefault("levers", []).append({
-                            "finding_id": finding["id"], "pattern": pattern,
-                            "ceiling_s": round(seconds, 1),
-                        })
+                        lever = {"finding_id": finding["id"], "pattern": pattern,
+                                 "ceiling_s": round(seconds, 1)}
+                        if pattern == "OPT21":
+                            # The lever is the edge, not the job it leaves.
+                            lever["edge_to"] = stages[earlier + 1]["job"]
+                        stage.setdefault("levers", []).append(lever)
 
 
 def _pole_mapping(check_name: str, crit_by_wf: dict[str, dict[str, Any]],
