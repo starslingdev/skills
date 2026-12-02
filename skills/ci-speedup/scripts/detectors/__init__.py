@@ -6,10 +6,12 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from importlib import import_module
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 from types import MappingProxyType
 from typing import Any
+
+from installed_skill import indexed_pattern_files, inventory_covers
 
 
 @dataclass(frozen=True)
@@ -37,13 +39,17 @@ class CollectedRuns:
 
 def _discover() -> dict[str, Pattern]:
     directory = Path(__file__).resolve().parent
-    manifest = directory.parents[1] / "install-manifest.json"
+    root = directory.parents[1]
+    manifest = root / "install-manifest.json"
     inventory = json.loads(manifest.read_text(encoding="utf-8"))["files"]
     installed = set(inventory)
+    patterns = indexed_pattern_files(root)
     entries: dict[str, Pattern] = {}
     for path in sorted(directory.glob("opt*.py")):
         match = re.fullmatch(r"opt([1-9]\d*)_[a-z0-9_]+", path.stem)
-        if match is None or f"scripts/detectors/{path.name}" not in installed:
+        relative = PurePosixPath("scripts", "detectors", path.name)
+        if match is None or not inventory_covers(
+                relative, installed, patterns, is_link=path.is_symlink()):
             continue
         if path.is_symlink():
             raise ValueError(f"detector module must be a regular file: {path.name}")
