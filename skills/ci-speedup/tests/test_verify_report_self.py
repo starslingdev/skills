@@ -12713,36 +12713,52 @@ _Bimodal: **~5m 50s** on ~40% of runs, **~30s** on the rest._
 # #542: the rendered start-delay stages re-derive from findings.json
 # --------------------------------------------------------------------------- #
 
+def _start_delay_pole(job: str, offset: float, ceilings: list[float]) -> dict:
+    return {"check": job, "job": job, "workflow_file": ".github/workflows/chained.yml",
+            "start_delay": {
+                "median_start_offset_s": offset, "median_post_needs_wait_s": 2.0,
+                "sample_count": 6, "candidate_count": 6,
+                "predecessors": [
+                    {"job": "detect", "median_duration_s": 50.0,
+                     "levers": [{"finding_id": f"f{n}", "pattern": "OPT28", "ceiling_s": c}
+                                for n, c in enumerate(ceilings)]},
+                    {"job": "Build packages", "median_duration_s": 160.0},
+                ]}}
+
+
 def _start_delay_findings(ceiling: float = 46.0) -> dict:
-    return {"pr_critical_path": {"poles": [{
-        "check": "unit (1)", "job": "unit (1)",
-        "workflow_file": ".github/workflows/chained.yml",
-        "start_delay": {
-            "median_start_offset_s": 212.0, "median_post_needs_wait_s": 2.0,
-            "sample_count": 6, "candidate_count": 6,
-            "predecessors": [
-                {"job": "detect", "median_duration_s": 50.0,
-                 "levers": [{"finding_id": "f9", "pattern": "OPT28", "ceiling_s": ceiling}]},
-                {"job": "Build packages", "median_duration_s": 160.0},
-            ]}}]}}
+    return {"pr_critical_path": {"poles": [
+        _start_delay_pole("unit (1)", 212.0, [ceiling, 20.0]),
+        _start_delay_pole("Build packages", 50.0, [ceiling]),
+    ]}}
+
+
+def _start_delay_section(n: int, job: str, offset: str, ceilings: list[str]) -> str:
+    return (
+        f"## 🟠 Long pole {n}: `chained.yml` ▸ `{job}` - 2m 30s\n\n"
+        f"Started **{offset}** after the first job began (median). This pole starts after "
+        "`Build packages` on the measured dependency path (6 of 6 sampled runs).\n\n"
+        + "".join("- [OPT28](x) Full Git History Checkout on `detect`: "
+                  f"up to **{c}** on the sampled dependency path.\n" for c in ceilings)
+        + "\n")
 
 
 def _start_delay_report(offset: str = "3m 32s", ceiling: str = "46s",
-                        headline: str = "46s") -> str:
+                        headline: str = "46s", second_offset: str = "50s") -> str:
     return (
         "> **Largest opportunity to benchmark:** Full Git History Checkout on `detect` "
         f"has {headline} of measured headroom on the pole's dependency path.\n\n"
-        f"Started **{offset}** after the first job began (median). This pole starts after "
-        "`Build packages` on the measured dependency path (6 of 6 sampled runs).\n\n"
-        "- [OPT28](x) Full Git History Checkout on `detect`: "
-        f"up to **{ceiling}** on the sampled dependency path.\n")
+        + _start_delay_section(1, "unit (1)", offset, [ceiling, "20s"])
+        + _start_delay_section(2, "Build packages", second_offset, [ceiling]))
 
 
 @pytest.mark.parametrize("report_kwargs, findings_kwargs, ok", [
     ({}, {}, True),
     ({"ceiling": "45s"}, {}, False),
     ({"headline": "50s"}, {}, False),
+    ({"headline": "20s"}, {}, False),       # a real but smaller ceiling is not the largest
     ({"offset": "3m 30s"}, {}, False),
+    ({"offset": "50s", "second_offset": "3m 32s"}, {}, False),   # offsets swapped across poles
     ({"ceiling": "1m 00s", "headline": "1m 00s"}, {"ceiling": 60.0}, True),
 ])
 def test_start_delay_stages_rederive_from_findings(tmp_path, report_kwargs,
