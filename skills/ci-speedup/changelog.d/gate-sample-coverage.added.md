@@ -1,1 +1,1 @@
-- **2026-12-02** — PR gate reports now warn about short sample windows and show each check’s sampled commit count alongside its finish-last frequency (#544).
+- **2026-12-02** — PR gate reports now warn when the sampled PR commits' newest runs were triggered under three days apart, and list each gating check's sampled commit count beside how often it finished last, capped at 12 rows with the rest counted (#544).

@@ -1886,6 +1886,11 @@ _VR_WITHHELD_PHRASES_BY_KEY = {
     _VR_OPT84_WITHHELD_DOC_KEY: _VR_OPT84_WITHHOLD_PHRASES,
 }
 _VR_WITHHELD_JOBS_SHOWN = 5
+# Mirrors `gate_frequency_contract.GATE_SHORT_SAMPLE_DAYS` and
+# `blocking_path._GATE_COVERAGE_ROWS_CAP`: the short-window cutoff and the per-check
+# coverage row cap are checked against these, never against the findings' own stamp.
+_VR_GATE_SHORT_SAMPLE_DAYS = 3
+_VR_GATE_COVERAGE_ROWS_CAP = 12
 # Prefixed to the reason when more than one gate held candidates back, and the
 # tie's own lead for when the top two held back the same number.
 _VR_WITHHELD_MODAL_LEAD = "most commonly, "
@@ -13813,34 +13818,59 @@ def check_gate_sample_coverage(report: str, findings_path: Path | None) -> Check
     elapsed = _num(coverage.get("elapsed_s"))
     cutoff = _num(coverage.get("short_window_days"))
     if (first is None or last is None or elapsed is None or elapsed < 0
-            or elapsed != (last - first).total_seconds() or not cutoff):
+            or elapsed != (last - first).total_seconds()):
         return Check(name, False, "recorded elapsed window disagrees with its timestamps")
+    if cutoff != _VR_GATE_SHORT_SAMPLE_DAYS:
+        return Check(name, False, f"recorded short-window cutoff {cutoff!r} is not the "
+                     f"{_VR_GATE_SHORT_SAMPLE_DAYS}-day report default")
     gate_row = next((line for line in report.splitlines()
                      if line.startswith("| **PR gate sample** |")), "")
-    days = (last - first).total_seconds() / (24 * 60 * 60)
+    seconds = (last - first).total_seconds()
+    days = seconds / (24 * 60 * 60)
     span = (f"{days * 24:.1f} hours" if days < 1
             else f"{math.floor(days * 10) / 10:.1f} days")
     warning = "**Short sample window:**"
-    if ((days < cutoff and f"{warning} the sampled PR commits span only {span}." not in gate_row)
-            or (days >= cutoff and warning in gate_row)):
+    unit = "day" if _VR_GATE_SHORT_SAMPLE_DAYS == 1 else "days"
+    sentence = (f"{warning} the newest PR runs on the sampled commits were triggered "
+                f"within {span} of one another, under {_VR_GATE_SHORT_SAMPLE_DAYS} {unit}. "
+                "The gate frequencies describe that window only.")
+    if ((days < _VR_GATE_SHORT_SAMPLE_DAYS and sentence not in gate_row)
+            or (days >= _VR_GATE_SHORT_SAMPLE_DAYS and warning in gate_row)):
         return Check(name, False, "PR data-basis line has a missing or incorrect window warning")
 
     total = cp.get("check_present_n_pr")
     minimum = cp.get("gate_min_count_for_ranking")
     if type(total) is not int or total <= 0 or type(minimum) is not int or minimum <= 0:
         return Check(name, True, "window verified; no eligible per-check samples")
+    eligible = []
     for row in _as_list(cp.get("checks")):
-        if row.get("required_reachable") is False:
+        if _as_dict(row).get("required_reachable") is False:
             continue
         present, count = row.get("present_on"), row.get("pole_n")
         if type(present) is not int or type(count) is not int:
             continue
+        if not 0 <= count <= present <= total:
+            return Check(name, False, f"check {row.get('name')!r} has impossible sample "
+                         f"counts ({count} last, {present} present, {total} total)")
+        eligible.append((row, present, count))
+    eligible.sort(key=lambda item: -item[2])
+    shown = eligible[:_VR_GATE_COVERAGE_ROWS_CAP]
+    for row, present, count in shown:
         label = _flatten_cell(_strip_scope(str(row.get("name") or "")))
-        confidence = f"low confidence (fewer than {minimum})" if present < minimum else ""
+        confidence = (f"low confidence: ran on fewer than {minimum} commits"
+                      if present < minimum else "")
         rendered = (f"> | `{label}` | {count / total:.0%} ({count}/{total}) "
                     f"| {present}/{total} | {confidence} |")
         if rendered not in report:
             return Check(name, False, f"missing or incorrect per-check coverage for {label!r}")
+    hidden = len(eligible) - len(shown)
+    if hidden:
+        noun = "more check" if hidden == 1 else "more checks"
+        if f"> _+{hidden} {noun} not shown;" not in report:
+            return Check(name, False, f"per-check coverage hides {hidden} row(s) without "
+                         "disclosing the count")
+    elif re.search(r"^> _\+\d+ more checks? not shown;", report, re.MULTILINE):
+        return Check(name, False, "per-check coverage claims hidden rows it does not have")
     return Check(name, True, "window and per-check coverage agree with the retained sample")
 
 

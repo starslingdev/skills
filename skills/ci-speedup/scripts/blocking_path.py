@@ -121,6 +121,7 @@ _TOP_WORKFLOWS = 5  # render the long pole of this many distinct workflows (matc
 _ALSO_NOTICED_CAP = 12  # max residual hygiene patterns shown in the "Also noticed" appendix
 _TIER2_CAP = 12  # max promoted runner-minute findings shown before the residual appendix
 _RUNNER_MINUTE_SPINE_CAP = 12  # max cost-spine rows rendered before a hidden-row disclosure
+_GATE_COVERAGE_ROWS_CAP = 12  # max per-check gate coverage rows before a hidden-row disclosure
 _UNEXPLAINED_SPEND_TOP_N = 5
 # One-line workflow/job/step hierarchy glossary, rendered ONCE under the Long pole
 # map heading (issue #96). Presentation-only; ASCII punctuation (no typographic dashes).
@@ -7670,30 +7671,42 @@ def _configured_empty_protection_line(doc: dict[str, Any]) -> str:
         "(observed), not a merge requirement.")
 
 
+def _gate_window_span(elapsed_s: float) -> str:
+    days = elapsed_s / (24 * 60 * 60)
+    return (f"{days * 24:.1f} hours" if days < 1
+            else f"{math.floor(days * 10) / 10:.1f} days")
+
+
 def _gate_sample_window_note(cp: dict[str, Any]) -> str:
+    """Warn on the data-basis row when the retained PR gate sample is short.
+
+    The window is the time between the earliest and latest trigger times of the
+    sampled PR commits' newest completed PR runs (`sample_span_first` to
+    `sample_span_last`), so the sentence names exactly those runs."""
     coverage = _as_dict(cp.get("gate_sample_coverage"))
     elapsed = _num(coverage.get("elapsed_s"))
     short_days = _num(coverage.get("short_window_days"))
     if elapsed is None or elapsed < 0 or not short_days:
         return ""
-    days = timedelta(seconds=elapsed) / timedelta(days=1)
-    if days < short_days:
-        span = (f"{days * 24:.1f} hours" if days < 1
-                else f"{math.floor(days * 10) / 10:.1f} days")
-        return (f" — ⚠️ **Short sample window:** the sampled PR commits span only {span}. "
-                f"Under {_count_noun(int(short_days), 'day')}, use the gate frequencies as "
-                "observations of this window")
-    return ""
+    if elapsed / (24 * 60 * 60) >= short_days:
+        return ""
+    return (" — ⚠️ **Short sample window:** the newest PR runs on the sampled commits "
+            f"were triggered within {_gate_window_span(elapsed)} of one another, under "
+            f"{_count_noun(int(short_days), 'day')}. The gate frequencies describe "
+            "that window only.")
 
 
 def _gate_check_sample_table(cp: dict[str, Any]) -> list[str]:
+    """Per-check coverage: how often each gating check finished last, and on how
+    many sampled PR commits it ran at all. Most-often-last first, capped at
+    `_GATE_COVERAGE_ROWS_CAP` rows with the hidden count disclosed."""
     if not cp.get("gate_sample_coverage"):
         return []
     total = cp.get("check_present_n_pr")
     minimum = cp.get("gate_min_count_for_ranking")
     if type(total) is not int or total <= 0 or type(minimum) is not int or minimum <= 0:
         return []
-    rows = []
+    eligible = []
     for check in cp.get("checks") or []:
         if check.get("required_reachable") is False:
             continue
@@ -7702,14 +7715,23 @@ def _gate_check_sample_table(cp: dict[str, Any]) -> list[str]:
         if (type(present) is not int or type(last) is not int
                 or not 0 <= last <= present <= total):
             continue
+        eligible.append((check, present, last))
+    if not eligible:
+        return []
+    eligible.sort(key=lambda row: -row[2])
+    rows = []
+    for check, present, last in eligible[:_GATE_COVERAGE_ROWS_CAP]:
         label = _flatten_cell(_clean_label(str(check.get("name") or "")))
-        confidence = f"low confidence (fewer than {minimum})" if present < minimum else ""
+        confidence = (f"low confidence: ran on fewer than {minimum} commits"
+                      if present < minimum else "")
         rows.append(f"> | `{label}` | {last / total:.0%} ({last}/{total}) "
                     f"| {present}/{total} | {confidence} |")
-    if not rows:
-        return []
+    hidden = len(eligible) - len(rows)
+    tail = ([f"> _+{_count_noun(hidden, 'more check')} not shown; "
+             "each finished last no more often than the rows above._"]
+            if hidden else [])
     return [">", "> | Check | Finishes last | Sampled PR commits that ran it | Coverage |",
-            "> | --- | ---: | ---: | --- |", *rows, ">"]
+            "> | --- | ---: | ---: | --- |", *rows, *([">"] + tail if tail else []), ">"]
 
 
 def _provenance_block(doc: dict[str, Any], repo: str, captured_at: str) -> list[str]:

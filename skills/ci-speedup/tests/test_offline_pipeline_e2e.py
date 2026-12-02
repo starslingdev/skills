@@ -1463,9 +1463,11 @@ def test_offline_pipeline_scan_collect_render_verify(tmp_path):
     report = report_path.read_text(encoding="utf-8")
     assert report.strip()
     gate_basis = next(line for line in report.splitlines() if line.startswith("| **PR gate sample** |"))
-    assert "**Short sample window:** the sampled PR commits span only 2.0 hours" in gate_basis
-    assert "| `verify` | 100% (3/3) | 3/3 | low confidence (fewer than 5) |" in report
-    assert "| `CI / test` | 0% (0/3) | 3/3 | low confidence (fewer than 5) |" in report
+    assert ("**Short sample window:** the newest PR runs on the sampled commits were "
+            "triggered within 2.0 hours of one another, under 3 days.") in gate_basis
+    low = "low confidence: ran on fewer than 5 commits"
+    assert f"| `verify` | 100% (3/3) | 3/3 | {low} |" in report
+    assert f"| `CI / test` | 0% (0/3) | 3/3 | {low} |" in report
     for source, replacement, diagnosis in (
         ("**Short sample window:**", "**Sample window:**", "incorrect window warning"),
         ("| `verify` | 100% (3/3) | 3/3 |", "| `verify` | 100% (3/3) | 1/3 |",
