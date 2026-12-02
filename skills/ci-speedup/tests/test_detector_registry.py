@@ -155,7 +155,7 @@ def test_opt13_measured_record_has_one_owner():
     assert record.kind == "measured"
     assert "OPT13" not in scan._LEGACY_PATTERN_IDS
     assert "OPT13" not in collect_runs._LEGACY_SIZING
-    assert collect_runs._SIZING["OPT13"] == {"model": "measured"}
+    assert collect_runs._SIZING["OPT13"] == {"model": "direct", "default_s": 90.0}
 
 
 def test_collect_cli_registers_itself_for_its_detector_modules(tmp_path):

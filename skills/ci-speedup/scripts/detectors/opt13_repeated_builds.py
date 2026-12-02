@@ -500,11 +500,13 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
         yield finding
 
 
+# Per-run placeholder for an OPT13 row that reaches the shared sizing pass
+# without measured axes; detector-issued rows keep their measured values.
+_OPT13_STATIC_FALLBACK_S = 90.0
+
 PATTERN = Pattern(
     id="OPT13",
     kind="measured",
     detect=detect,
-    # Every OPT13 finding is detector-issued with measured axes; none takes a
-    # modeled static fallback.
-    sizing={"model": "measured"},
+    sizing={"model": "direct", "default_s": _OPT13_STATIC_FALLBACK_S},
 )

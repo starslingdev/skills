@@ -70,6 +70,20 @@ the built path. For a cold reader, measure a warm run before deciding whether
 ordering it after the writer helps. Any additional serialization can consume
 the saving.
 
+An OPT13 row without measured axes takes the shared direct sizing model with
+a 90-second per-run placeholder:
+
+```json report-defaults-contract
+{
+  "opt13-static-fallback": {
+    "decision": "ten-percent-sizing-rules",
+    "sources": {
+      "detectors/opt13_repeated_builds.py:_OPT13_STATIC_FALLBACK_S": 90.0
+    }
+  }
+}
+```
+
 **Fix**: Safest first, add a runtime-only build target for the lint/test job and
 keep one full build for the same package in the artifact or validation job.
 Compare the same workload before and after. Remove a build only after the
