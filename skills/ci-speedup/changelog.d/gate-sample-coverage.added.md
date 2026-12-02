@@ -1,0 +1,1 @@
+- **2026-12-02** — PR gate reports now warn about short sample windows and show each check’s sampled commit count alongside its finish-last frequency (#544).
