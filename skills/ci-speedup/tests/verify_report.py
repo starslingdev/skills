@@ -4220,7 +4220,7 @@ def _headline_slowest_label(report: str) -> str | None:
 
 # Verbatim twin of `blocking_path._fence_safe` (+ `_defuse_backtick_runs` AND the credential
 # masking it applies — `_SECRET_PATTERNS` / `_ASSIGN_SECRET_RE` / `_ASSIGN_VAR_REF_RE` /
-# `_redact_secrets`, copied byte-for-byte from `blocking_path.py`). The renderer fence-safes every
+# `_redact_secrets`, mirrored from `scripts/secret_redaction.py`). The renderer fence-safes every
 # NAME through `_clean_label`, so `_strip_scope` (the comparator's identity basis) must apply the
 # IDENTICAL transform or a hostile name would normalize differently on the two sides and the
 # on-path / dropped-check / floor comparators would false-positive/negative. Redaction is part of

@@ -55,15 +55,21 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_REPO = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(_REPO / ".github" / "scripts"),
+                str(_REPO / "skills" / "ci-speedup" / "scripts")]
+from check_public_output import scan_text  # noqa: E402
+from secret_redaction import redact_secrets  # noqa: E402
 import eval_reading  # noqa: E402  (reading accounting lives in its own module)
 
-_REPO = Path(__file__).resolve().parents[2]
 _RESULTS = _REPO / "skill-eval-results"
 _LOGS = _REPO / "skill-eval-logs"
 _SHIM = Path(__file__).resolve().parent / "eval_gh_shim.py"
 _CHECK_TYPES = ("tool_used", "trace", "files", "last_message", "reading")
 _MAX_FILE = 4 * 1024 * 1024
+_FINAL_MESSAGE_LIMIT = 8192  # characters, after masking
+_PEM_KEY_BLOCK = re.compile(r"(?s)-----BEGIN ([A-Z ]*PRIVATE KEY)-----.*?(?:-----END \1-----|\Z)")
+_ENV_CREDENTIALS = ("ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN")
 _MAX_JOBS = 5  # sessions at once by default; each is one `claude -p` process
 # `gate` entries run by default (the per-PR regression check); `measure`
 # entries exist to measure (a before/after, the baseline) and run on request.
@@ -301,6 +307,21 @@ def run_session(prompt: str, cwd: Path, plugins: list[Path], env: dict,
     return r.stdout, evs
 
 
+def _public_final_message(text: str, env: dict, repos: frozenset[str]) -> str:
+    """Keep usable closing text without copying credentials into result artifacts."""
+    credentials = {env[key] for key in _ENV_CREDENTIALS if env.get(key)}
+    for value in sorted(credentials, key=len, reverse=True):
+        text = text.replace(value, "[REDACTED:credential]")
+    # Log evidence is usually one line. A final reply can contain the whole key.
+    text = redact_secrets(_PEM_KEY_BLOCK.sub("[REDACTED:private-key]", text))
+    findings = scan_text(text, source="final_message", target="starslingdev/skills", allowed=repos)
+    if findings:
+        blocked = {finding.line for finding in findings}
+        text = "".join("[REDACTED:repository-reference]\n" if i in blocked else line
+                       for i, line in enumerate(text.splitlines(keepends=True), 1))
+    return text[:_FINAL_MESSAGE_LIMIT]
+
+
 def run_entry(skill_dir: Path, entry: dict, run: int, args) -> dict:
     tmp = Path(tempfile.mkdtemp(prefix="skill-eval-"))
     sandbox, aux, tmpdir, mounts = (tmp / n for n in ("repo", "aux", "tmp", "plugins"))
@@ -324,7 +345,8 @@ def run_entry(skill_dir: Path, entry: dict, run: int, args) -> dict:
             extra.update(EVAL_GH_REAL=real, EVAL_GH_SCRIPTS=str(plugins[0] / "scripts"),
                          PATH=f"{shim_dir}{os.pathsep}{_env()['PATH']}")
         before, since = snapshot([sandbox, tmpdir]), time.time() - 1
-        stream, evs = run_session(entry["prompt"], sandbox, plugins, _env(extra),
+        env = _env(extra)
+        stream, evs = run_session(entry["prompt"], sandbox, plugins, env,
                                   entry.get("max_turns", args.max_turns),
                                   entry.get("timeout", args.timeout),
                                   args.model)
@@ -349,7 +371,10 @@ def run_entry(skill_dir: Path, entry: dict, run: int, args) -> dict:
             raise
         result =next((e for e in reversed(evs) if e.get("type") == "result"), {})
         usage = result.get("usage") or {}
+        repos = frozenset(repo.casefold() for repo in
+                          (entry.get("repo"), extra.get("EVAL_GH_SHIM_REPO")) if repo)
         out = {"id": entry.get("id"), "name": entry.get("name"), "run": run,
+               "final_message": _public_final_message(rec["last_message"], env, repos),
                "passed": all(ok for _, ok, _ in checks), "tool_calls": len(calls),
                "input_tokens": sum(usage.get(k) or 0 for k in (
                    "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")),
