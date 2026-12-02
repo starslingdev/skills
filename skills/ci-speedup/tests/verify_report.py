@@ -4126,10 +4126,30 @@ def check_gap_fill_evidence_grounded(report: str, findings_path: Path | None) ->
     entries = [e for e in _as_list(db.get("logs")) if isinstance(e, dict)]
     # Bind (check, workflow-basename) -> resolved log path, mirroring check_pole_drill_belongs_to_its_job.
     log_by_key: dict[tuple[str, str], str] = {}
+    steps_by_key: dict[tuple[str, str], str] = {}
     for e in entries:
+        key = (_cmp_name(str(e.get("check", ""))), Path(str(e.get("workflow_file", ""))).name)
         if e.get("file"):
-            log_by_key[(_cmp_name(str(e.get("check", ""))),
-                        Path(str(e.get("workflow_file", ""))).name)] = str(e["file"])
+            log_by_key[key] = str(e["file"])
+        if e.get("steps_file"):
+            steps_by_key[key] = str(e["steps_file"])
+
+    def _predecessor_logs(key: tuple[str, str]) -> list[str]:
+        # #542: the pole's timeline names the captured logs of the jobs it waits on;
+        # gap-fill may quote those, so they belong to the grounding corpus too.
+        sf = steps_by_key.get(key)
+        if not logs_dir or not sf:
+            return []
+        try:
+            timeline = json.loads((Path(str(logs_dir)) / sf).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        names = []
+        for stage in _as_list(_as_dict(timeline).get("predecessors")):
+            fn = _as_dict(stage).get("file")
+            if isinstance(fn, str) and fn and Path(fn).name == fn:
+                names.append(fn)
+        return names
     offenders: list[str] = []
     unverifiable: list[str] = []
     for wf, check, body in blocks:
@@ -4147,6 +4167,13 @@ def check_gap_fill_evidence_grounded(report: str, findings_path: Path | None) ->
         # Per-LINE corpus (see _ground_transform): a quoted evidence line must live
         # inside ONE log line — a splice across adjacent lines is a fabrication.
         corpus_lines = [_ground_transform(ln) for ln in raw_log.splitlines()]
+        for extra in _predecessor_logs((_cmp_name(check), Path(wf).name)):
+            try:
+                extra_log = (Path(str(logs_dir)) / extra).read_text(
+                    encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            corpus_lines += [_ground_transform(ln) for ln in extra_log.splitlines()]
         for fence in _LLM_EVIDENCE_FENCE_RE.findall(body):
             for line in fence.split("\n"):
                 if not line.strip() or _UNTRUSTED_MARKER_RE.match(line):
@@ -13212,6 +13239,49 @@ def _fmt_clock(seconds: float) -> str:
     return f"{s}s" if s < 60 else f"{s // 60}m {s % 60:02d}s"
 
 
+_START_DELAY_OFFSET_RE = re.compile(r"Started \*\*([^*]+)\*\* after the first job began \(median\)")
+_START_DELAY_LEVER_RE = re.compile(r"up to \*\*([^*]+)\*\* on the sampled dependency path")
+_START_DELAY_HEADLINE_RE = re.compile(
+    r"^> \*\*Largest (?:opportunity to benchmark|upstream opportunity):\*\* .* has "
+    r"(\d+m \d{2}s|\d+s) of measured headroom on the pole's dependency path", re.M)
+
+
+def check_start_delay_stages_match_findings(report: str, findings_path: Path | None) -> Check:
+    """#542: every rendered start offset, upstream lever ceiling and upstream headline
+    re-derives from a pole's `start_delay` in findings.json. A stage the findings do not
+    carry, or a figure that differs from them, fails."""
+    name = "long-pole start-delay stages re-derive from findings.json (#542)"
+    offsets = _START_DELAY_OFFSET_RE.findall(report)
+    levers = _START_DELAY_LEVER_RE.findall(report)
+    headlines = _START_DELAY_HEADLINE_RE.findall(report)
+    if not (offsets or levers or headlines):
+        return Check(name, True, "no start-delay stage rendered")
+    data, err = _load_findings_doc(findings_path)
+    if err:
+        return Check(name, True, f"{err} - cannot re-derive the start-delay stages",
+                     skipped=True)
+    want_offsets: set[str] = set()
+    want_levers: set[str] = set()
+    for pole in _as_list(_as_dict(data.get("pr_critical_path")).get("poles")):
+        delay = _as_dict(_as_dict(pole).get("start_delay"))
+        offset = delay.get("median_start_offset_s")
+        if isinstance(offset, (int, float)):
+            want_offsets.add(_fmt_clock(offset))
+        for stage in _as_list(delay.get("predecessors")):
+            for lever in _as_list(_as_dict(stage).get("levers")):
+                ceiling = _as_dict(lever).get("ceiling_s")
+                if isinstance(ceiling, (int, float)):
+                    want_levers.add(_fmt_clock(ceiling))
+    bad = [f"start offset {v!r}" for v in offsets if v.strip() not in want_offsets]
+    bad += [f"upstream lever ceiling {v!r}" for v in levers if v.strip() not in want_levers]
+    bad += [f"upstream headline {v!r}" for v in headlines if v.strip() not in want_levers]
+    if bad:
+        return Check(name, False, "rendered start-delay figure(s) absent from findings.json "
+                     "start_delay: " + "; ".join(bad))
+    return Check(name, True, f"{len(offsets)} start offset(s), {len(levers)} lever(s), "
+                 f"{len(headlines)} headline(s) re-derive")
+
+
 def _populations_per_pr(cp: dict) -> list[list[tuple[str, float]]]:
     """Each sampled PR's positive-duration checks, slowest-first — the per-PR ground truth the
     floor is re-derived from (re-derive, never proxy the renderer). [] when no populations."""
@@ -19071,6 +19141,7 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_pole_drill_belongs_to_its_job(report, findings_path),
         check_pole_audit_link_reference_resolves(report),
         check_gap_fill_evidence_grounded(report, findings_path),
+        check_start_delay_stages_match_findings(report, findings_path),
         check_no_root_cause_pole_is_gap_filled(report),
         check_dropped_check_not_framed_on_path(report, findings_path),
         check_demoted_pole_not_framed_typical_gate(report, findings_path),
