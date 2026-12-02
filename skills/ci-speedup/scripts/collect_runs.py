@@ -2162,6 +2162,20 @@ def _partial_kind(errors: int,
     return None
 
 
+_BUDGET_ABORT_CAUSE = "because the reserved REST request budget was reached"
+
+
+def _stamp_budget_exhaustion(ds: dict[str, Any], client: GhClient) -> None:
+    """Name the request budget, not API failures, as the cause of a budget stop."""
+    if getattr(client, "rest_budget_exhausted", False) is not True:
+        return
+    reason = str(ds.get("partial_reason") or "")
+    ds["partial_reason"] = (reason.replace(_GENERIC_ABORT_CAUSE, _BUDGET_ABORT_CAUSE)
+                            if _GENERIC_ABORT_CAUSE in reason else
+                            "the reserved REST request budget was reached before "
+                            "measurement completed" + ("; " + reason if reason else ""))
+
+
 def _stamp_auth_interruption(ds: dict[str, Any], client: GhClient) -> None:
     """Preserve the cause and logical job-fetch counts on every collector exit."""
     if getattr(client, "auth_interrupted", False) is not True:
@@ -35436,9 +35450,13 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         shallow_runs = min(shallow_runs, max_runs)
 
     def usage_fields() -> dict[str, Any]:
-        if rest_request_budget is None:
+        # A live pass always reports what it spent, budgeted or not; an offline
+        # replay spends nothing, so its recorded output stays unchanged.
+        usage = getattr(client, "api_usage", None)
+        if not callable(usage) or (
+                rest_request_budget is None and getattr(client, "_fixtures_dir", None)):
             return {}
-        return {"api_usage": client.api_usage()}
+        return {"api_usage": usage()}
     gh_ok = client.available()
     if not gh_ok:
         # `available()` fails for two OPPOSITE reasons that must not be conflated. If gh
@@ -35645,9 +35663,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                 client.errors, _sample_gaps(), gave_up=True),
             "partial_kind": _PARTIAL_COLLECTION_FAILED,
         }
-        if getattr(client, "rest_budget_exhausted", False):
-            findings_doc["data_sources"]["partial_reason"] = (
-                "the reserved REST request budget was reached before measurement completed")
+        _stamp_budget_exhaustion(findings_doc["data_sources"], client)
         _stamp_auth_interruption(findings_doc["data_sources"], client)
         return findings_doc
     # Fetch failures in job samples that feed `runner_minute_spine` rows. Keep this
@@ -40635,6 +40651,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         client.errors, _sample_gaps(), gave_up=getattr(client, "gave_up", False))
     findings_doc["data_sources"]["partial_kind"] = _partial_kind(
         client.errors, _sample_gaps(), gave_up=getattr(client, "gave_up", False))
+    _stamp_budget_exhaustion(findings_doc["data_sources"], client)
     _stamp_auth_interruption(findings_doc["data_sources"], client)
     # The OPT84 bound uses measured workflow volume even if its workflow had
     # no billable cost-spine row. Keep that source available to the verifier.

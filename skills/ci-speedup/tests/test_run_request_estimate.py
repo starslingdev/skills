@@ -429,3 +429,114 @@ def test_estimate_line_names_ceiling_quota_limit_and_separate_quotas():
     assert "4210 of 5000 requests remain" in line
     assert "up to 4 GraphQL queries, 4990 remain" in line
     assert "up to 1 search request(s)" in line
+
+
+def _replay_collect(tmp_path, monkeypatch, **kwargs):
+    """The real collector over the recorded offline corpus, in-process."""
+    import pytest
+    e2e = pytest.importorskip("test_offline_pipeline_e2e")
+    return e2e, e2e._collect_in_process(tmp_path, monkeypatch, **kwargs)
+
+
+def test_a_mid_collection_budget_stop_names_the_budget_not_api_failures(
+        tmp_path, monkeypatch):
+    """Reaching the reserved REST budget after the timing walk is a coverage gap
+    with its own cause. It must not read as rate-limit blocks or server errors."""
+    import collect_runs as cr
+
+    original = cr.GhClient._bump
+
+    def bump(self, query=False, error=False):
+        original(self, query=query, error=error)
+        # The recorded corpus makes 120 calls; stopping at 100 lands after the
+        # shallow and deepen walks, on the collector's final disclosure path.
+        if self.queries >= 100 and not self._gave_up:
+            self._gave_up = True
+            self.rest_budget_exhausted = True
+
+    monkeypatch.setattr(cr.GhClient, "_bump", bump)
+    _, doc = _replay_collect(tmp_path, monkeypatch)
+    ds = doc["data_sources"]
+    assert ds["tiers_run"], "the stop must land on the final disclosure path"
+    assert ds["partial_kind"] == cr._PARTIAL_COLLECTION_FAILED
+    assert cr._GENERIC_ABORT_CAUSE not in ds["partial_reason"]
+    assert "reserved REST request budget" in ds["partial_reason"]
+
+
+def test_an_unbudgeted_live_collection_still_reports_its_api_usage(monkeypatch):
+    """Quota unknown (no plan): the sample is the normal one, and the usage that
+    was spent is still counted and reported, with the balance marked unknown."""
+    import collect_runs as cr
+
+    monkeypatch.delenv("CI_SPEEDUP_GH_FIXTURES", raising=False)
+    monkeypatch.delenv("CI_SPEEDUP_GH_RECORD", raising=False)
+    monkeypatch.setattr(cr.GhClient, "available", lambda self: True)
+
+    def serve(cmd, **kwargs):
+        return subprocess.CompletedProcess(
+            cmd, 1, stdout="HTTP/2.0 404 Not Found\n\n{}", stderr="HTTP 404: Not Found")
+
+    monkeypatch.setattr(cr.subprocess, "run", serve)
+    doc = cr.collect({"findings": []}, "o/r", 20)
+    usage = doc["data_sources"].get("api_usage")
+    assert isinstance(usage, dict), doc["data_sources"]
+    assert usage["rest_core_requests"] >= 1
+    assert usage["rest_remaining"] is None
+
+
+def test_estimate_failure_says_the_quota_is_unknown(monkeypatch, tmp_path, capsys):
+    def failing_gh(endpoint):
+        raise RuntimeError("HTTP 404: Rate limiting is not enabled.")
+
+    monkeypatch.setattr(run_mod, "_gh_json", failing_gh)
+
+    def fake_step(cmd, *, capture_stdout):
+        if any(str(part).endswith("scan.py") for part in cmd):
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"findings": []}')
+        assert "--rest-request-budget" not in cmd and "--max-runs" not in cmd
+        return subprocess.CompletedProcess(cmd, 0, stdout="")
+
+    monkeypatch.setattr(run_mod, "_step", fake_step)
+    assert run_mod.main([
+        "--root", str(tmp_path), "--out", str(tmp_path / "findings.json"),
+        "--repo", "o/r", "--skill-commit-sha", "deadbee", "--commit-sha", "cafef00",
+    ]) == 0
+    assert "REST quota unknown" in capsys.readouterr().err
+
+
+# Issue #372 item 3: the data pass's REST calls per sampled commit on the recorded
+# corpus (119 REST calls over 35 distinct sampled commits today). One more REST
+# call per sampled commit takes the ratio past this bound.
+_REST_CALLS_PER_SAMPLED_COMMIT_MAX = 4.0
+
+
+def test_recorded_corpus_rest_calls_per_sampled_commit_stay_bounded(tmp_path, monkeypatch):
+    import re
+
+    import collect_runs as cr
+
+    graphql_calls = []
+    original = cr.GhClient.graphql
+
+    def graphql(self, query):
+        graphql_calls.append(query)
+        return original(self, query)
+
+    monkeypatch.setattr(cr.GhClient, "graphql", graphql)
+    access_log = tmp_path / "replay-access.log"
+    monkeypatch.setenv("CI_SPEEDUP_GH_FIXTURES_LOG", str(access_log))
+    e2e, doc = _replay_collect(tmp_path, monkeypatch)
+    rest_calls = doc["data_sources"]["gh_query_count"] - len(graphql_calls)
+    head_sha = {}
+    for page in e2e._FIXTURES_DIR.glob("*_runs_per_page_*.json"):
+        payload = json.loads(page.read_text(encoding="utf-8"))
+        for run in payload.get("workflow_runs") or [] if isinstance(payload, dict) else []:
+            head_sha[run["id"]] = run["head_sha"]
+    sampled_runs = {
+        int(match.group(1))
+        for line in access_log.read_text(encoding="utf-8").splitlines()
+        for match in [re.search(r"_actions_runs_(\d+)_jobs_", line)] if match}
+    commits = {head_sha[run_id] for run_id in sampled_runs}
+    assert len(commits) >= 30, len(commits)
+    assert rest_calls / len(commits) <= _REST_CALLS_PER_SAMPLED_COMMIT_MAX, (
+        f"{rest_calls} REST calls for {len(commits)} sampled commits")

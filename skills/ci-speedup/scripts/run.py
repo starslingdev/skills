@@ -229,9 +229,10 @@ def _estimate_data_pass(
     known_remaining = core.get("remaining")
     remaining = max(0, int(known_remaining or 0))
     # The existing confirmation threshold preserves half the quota by default.
-    # Explicit acceptance can use more, with one request still left in reserve.
-    allocation = ((max(0, remaining - 1) if accept_estimate else remaining // 2)
+    # Explicit acceptance can use more, with a request reserve still left.
+    allocation = (request_estimate.rest_allocation(remaining, accepted=accept_estimate)
                   if isinstance(known_remaining, int) else None)
+    # The three metadata probes below are paid out of the allocation.
     if allocation is not None and allocation < 3:
         return _RequestEstimate(
             0, 0, 0, 0, remaining, int(core.get("reset") or 0), probe.requests,
@@ -470,7 +471,8 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
             # A failed cheap probe must not turn an otherwise usable collector into a
             # static-only run. Collection keeps its existing loud partial-state path.
-            print(f"Data-pass request estimate unavailable ({e}).", file=sys.stderr)
+            print(f"Data-pass request estimate unavailable ({e}). REST quota unknown: "
+                  "collecting the normal sample without a request budget.", file=sys.stderr)
         else:
             print(_estimate_line(request_estimate), flush=True)
             if request_estimate.budget_unavailable:
@@ -481,7 +483,10 @@ def main(argv: list[str] | None = None) -> int:
             if plan is not None and plan.reduced:
                 print(
                     f"REST quota shortened the sample to {plan.max_runs} runs per workflow "
-                    f"and at most {plan.pr_job_list_read_cap} PR job-list reads.",
+                    f"and at most {plan.pr_job_list_read_cap} PR job-list reads."
+                    + ("" if args.accept_request_estimate else
+                       " With the user's yes, rerun with --accept-request-estimate to "
+                       "spend all but a reserve of the remaining quota."),
                     flush=True)
             if not _confirm_request_budget(
                     request_estimate,
@@ -659,12 +664,12 @@ def main(argv: list[str] | None = None) -> int:
                 "pr_job_list_read_cap": plan.pr_job_list_read_cap,
                 "reduced": plan.reduced,
             }
-            if isinstance(ds.get("api_usage"), dict):
-                usage = ds["api_usage"]
-                usage["preflight_rest_requests"] = request_probe.requests
-                if (usage.get("graphql_remaining") is None and
-                        usage.get("graphql_requests") == 0):
-                    usage["graphql_remaining"] = request_estimate.graphql_remaining
+        if isinstance(ds, dict) and isinstance(ds.get("api_usage"), dict):
+            usage = ds["api_usage"]
+            usage["preflight_rest_requests"] = request_probe.requests
+            if (request_estimate is not None and usage.get("graphql_remaining") is None
+                    and usage.get("graphql_requests") == 0):
+                usage["graphql_remaining"] = request_estimate.graphql_remaining
         if account_weekly is not None:
             data["account_weekly"] = account_weekly
         if skill_release is not None:

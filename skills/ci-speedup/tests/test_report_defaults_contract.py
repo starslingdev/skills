@@ -38,6 +38,7 @@ REQUIRED_DECISIONS = {
     "go-fixed-wait-thresholds", "account-weekly-paired-minimum",
     "opt25-universal-housekeeping",
     "runner-minute-budget",
+    "rest-quota-budget",
 }
 
 # Decisions the owner has approved, with the exact status line each section

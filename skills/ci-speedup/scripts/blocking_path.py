@@ -7854,12 +7854,6 @@ def _provenance_block(doc: dict[str, Any], repo: str, captured_at: str) -> list[
                  "full required suite, so it spans more PRs than the kept count alone "
                  "suggests")
     out.append(gate + ".")
-    budget = _as_dict(ds.get("request_budget"))
-    if budget.get("reduced"):
-        out.append(f"> - **REST quota reduced the sample:** at most "
-                   f"{budget.get('max_runs')} runs per workflow and "
-                   f"{budget.get('pr_job_list_read_cap')} PR job-list reads "
-                   f"within {budget.get('rest_request_budget')} reserved core requests.")
     if len(_pv_modal) >= 2:
         _pv_label = " → ".join(f"`{m}`" for m in _pv_modal)
         out.append(f"> - **Gate chain:** the headline gate is the {_pv_label} "
@@ -7877,6 +7871,12 @@ def _provenance_block(doc: dict[str, Any], repo: str, captured_at: str) -> list[
                    "(coverage gap — a gh error/timeout, more likely under the "
                    "concurrent per-run jobs sampling); those runs are excluded from "
                    "the level-1–2 P50 sample, not laundered into 'ran no jobs / clean'.")
+    budget = _as_dict(ds.get("request_budget"))
+    if budget.get("reduced"):
+        out.append(f"> - **REST quota reduced the sample:** at most "
+                   f"{budget.get('max_runs')} runs per workflow and "
+                   f"{budget.get('pr_job_list_read_cap')} PR job-list reads "
+                   f"within {budget.get('rest_request_budget')} reserved core requests.")
     out += _detectors_skipped_lines(doc)
     out += _yaml_skew_lines(doc)
     # `required_suite_scoped is False` has TWO causes, and they need different prose:

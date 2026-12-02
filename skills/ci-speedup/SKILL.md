@@ -178,7 +178,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    `collect_runs.py`'s internal flag, and passing it to `run.py` errors). `<OUT.json>`
    and its `.data` bundle hold raw third-party job logs, so write `--out` to a scratch
    path outside any tracked tree (or a gitignored dir); off-path hygiene figures are approximate (flagged). Before the bulk sample `run.py` prints a GitHub API
-   request estimate beside the remaining quota. The data pass fits its sample into half the remaining REST quota unless explicitly accepted, prints any smaller sample, and stops before collection if the minimum sample cannot fit. A failed estimate or a request-budget stop is a coverage gap.
+   request estimate beside the remaining quota. The data pass fits its sample into half the remaining REST quota unless explicitly accepted, prints any smaller sample, and stops before collection if the minimum sample cannot fit. When it shortens the sample, tell the user, and rerun with `--accept-request-estimate` only on their yes. If the quota cannot be read, the normal sample runs and the summary marks the remaining quota unavailable. A request-budget stop is a coverage gap.
    `run.py` then prints a **data-pass summary** to stdout — the gating resolution (required checks, **already resolved from rulesets
    + branch protection**: a fileless/managed check like `Claude Code Review` is flagged auto-demoted, an empty set means none are declared), the addressable long poles, the actual gh
    REST request count (probes included), GraphQL points if available, remaining balances, and the **exact `blocking_path.py` render command** with per-pole bindings pre-filled.
