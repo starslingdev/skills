@@ -1,0 +1,1 @@
+- **2026-12-02** — Detect a test file that dominates a parallel test step and model its potential saving (#548).
