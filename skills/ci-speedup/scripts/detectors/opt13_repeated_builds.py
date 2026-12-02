@@ -6,6 +6,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+import json
 from pathlib import PurePosixPath
 import re
 import shlex
@@ -25,6 +26,9 @@ class BuildStep:
     cache_mode: str
     # Declared env that can change build output; cache-control keys excluded.
     environment: tuple[tuple[str, str], ...] = ()
+    # Runner, container and the checkout/setup steps before the build; None
+    # when a matrix expression makes a leg's value unreadable from the file.
+    context: str | None = ""
 
 
 @dataclass(frozen=True)
@@ -38,11 +42,11 @@ class TimedBuild:
         return (self.finished - self.started).total_seconds()
 
 
-# Remote-cache control and credentials: a reader and its writer differ here by
-# design, and none of these change what the build produces.
+# Remote-cache access mode and credentials: a reader and its writer differ here
+# by design. The cache's location (team, API server) is compared like any
+# other env, since a different location is a different cache.
 _CACHE_CONTROL_ENV = frozenset({
-    "TURBO_CACHE", "TURBO_TOKEN", "TURBO_TEAM", "TURBO_TEAMID", "TURBO_API",
-    "TURBO_REMOTE_ONLY", "NX_CLOUD_ACCESS_TOKEN",
+    "TURBO_CACHE", "TURBO_TOKEN", "TURBO_REMOTE_ONLY", "NX_CLOUD_ACCESS_TOKEN",
 })  # report-defaults: internal
 
 
@@ -125,6 +129,20 @@ def _directory(*scopes: dict[str, Any]) -> str | None:
     return str(path)
 
 
+def _build_context(job: dict[str, Any], steps: list[dict[str, Any]]) -> str | None:
+    """Inputs outside the command that change what a build produces."""
+    setup = []
+    for step in steps:
+        uses = step.get("uses")
+        if isinstance(uses, str):
+            name = uses.split("@", 1)[0].lower()
+            if name == "actions/checkout" or "setup" in name.rsplit("/", 1)[-1]:
+                setup.append([uses, step.get("with") or {}])
+    signature = json.dumps([job.get("runs-on"), job.get("container"), setup],
+                           sort_keys=True, default=str)
+    return None if "${{" in signature and "matrix." in signature else signature
+
+
 def _run_defaults(scope: dict[str, Any]) -> dict[str, Any] | None:
     defaults = scope.get("defaults", {})
     if not isinstance(defaults, dict):
@@ -152,7 +170,7 @@ def _build_steps(workflow: dict[str, Any]) -> dict[str, BuildStep]:
         if job_defaults is None:
             continue
         matches = []
-        for step in steps:
+        for index, step in enumerate(steps):
             command = step.get("run")
             if not isinstance(command, str) or step.get("if"):
                 continue
@@ -177,7 +195,8 @@ def _build_steps(workflow: dict[str, Any]) -> dict[str, BuildStep]:
                                     if str(key) not in _CACHE_CONTROL_ENV))
             matches.append(BuildStep(str(node), str(job.get("name") or node),
                                      str(step.get("name") or f"Run {command.strip()}"),
-                                     directory, target, mode, declared))
+                                     directory, target, mode, declared,
+                                     _build_context(job, steps[:index])))
         if len(matches) == 1:
             builds[str(node)] = matches[0]
     return builds
@@ -226,6 +245,9 @@ _ENV_DIFFERS = (
 _READER_ENV_DIFFERS = (
     "the read-only build sets different environment variables than its "
     "writer's build, so its cache misses may not come from ordering")  # report-defaults: internal
+_CONTEXT_DIFFERS = (
+    "the two builds differ in runner, container, checkout or setup steps, or a matrix "
+    "expression hides them")  # report-defaults: internal
 _TRIGGERS_UNREADABLE = "the workflow trigger declarations could not be read"  # report-defaults: internal
 
 
@@ -291,12 +313,21 @@ def measure_builds(
                 repeated_by_run = {index: rows for index, rows in repeated_by_run.items() if rows}
                 if not repeated_by_run:
                     continue
+                if build.context is None or build.context != parent.context:
+                    withheld(wf, _CONTEXT_DIFFERS)
+                    continue
+                if parent.environment != build.environment:
+                    # Different env can mean different output. Count only the
+                    # executions whose own log shows every task restored.
+                    repeated_by_run = {
+                        index: proven for index, rows in repeated_by_run.items()
+                        if (proven := [row for row in rows
+                                       if _all_cached(job_log(row.job), parent.target)])}
+                    if not repeated_by_run:
+                        withheld(wf, _ENV_DIFFERS)
+                        continue
                 rows = [row for index in sorted(repeated_by_run) for row in repeated_by_run[index]]
                 fact = _fact("repeat_after_needs", rows, parent, wf, job_log)
-                if (parent.environment != build.environment
-                        and fact["cache_state"] != "cache-restore only"):
-                    withheld(wf, _ENV_DIFFERS)
-                    continue
                 gating = _gating_runs(repeated_by_run, list(runs.get(wf, [])))
                 fact["gating_runs"] = gating
                 fact["on_gating_path"] = gating == len(repeated_by_run)
@@ -327,6 +358,9 @@ def measure_builds(
                 ]
                 if not early:
                     continue
+                if build.context is None or build.context != producer.context:
+                    unknown = unknown or _CONTEXT_DIFFERS
+                    continue
                 if producer.environment != build.environment:
                     unknown = unknown or _READER_ENV_DIFFERS
                     continue
@@ -340,6 +374,11 @@ def measure_builds(
             else:
                 if unknown is not None:
                     withheld(wf, unknown)
+
+
+def _all_cached(log: str | None, target: tuple[str, ...]) -> bool:
+    counts = _cache_counts(log or "", target)
+    return counts is not None and counts[0] == counts[1]
 
 
 def _run_key(job: dict[str, Any]) -> tuple[str, str, str] | None:

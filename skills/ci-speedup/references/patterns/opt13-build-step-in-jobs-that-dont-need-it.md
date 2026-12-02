@@ -49,13 +49,16 @@ pattern. Collection also recognizes two measured forms:
   `needs:` job ran the same literal build in the same directory and workflow
   run. Filter order does not change the target set. When the repeated build's
   log reports all tasks cached, report it as cache-restore only. If the two
-  builds declare different environment variables (cache credentials aside),
-  the outputs may differ, so the finding is withheld unless that log reports
-  every task cached.
+  builds declare different environment variables (cache access mode and
+  credentials aside), the outputs may differ, so only executions whose own
+  log reports every task cached are counted, and the finding is withheld when
+  none do. A different runner, container, checkout or setup step (such as a
+  Node version), or a matrix expression in one of them, withholds it too.
 - **Cold build with a read-only remote cache.** A job began the same build
   before a writable-cache producer finished on the same PR or branch commit.
   The workflows have the same, readable trigger declaration, the builds
-  declare the same environment apart from cache settings, and the reader's own
+  share their runner, setup steps, cache location and environment apart from
+  cache access mode and credentials, and the reader's own
   build log must report cache misses. A CLI flag such as Turbo's
   `--remote-only` alone does not distinguish read-only from read-write.
 

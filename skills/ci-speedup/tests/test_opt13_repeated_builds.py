@@ -297,3 +297,77 @@ jobs:
                  _job("e2e", 1, 80, 40, 200, label, job_id=2)]]
         findings, _ = _detect({"ci.yml": doc}, {"ci.yml": runs})
         assert findings == []
+
+
+_PLATFORM = """
+on: pull_request
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm run build
+  e2e:
+    runs-on: {runner}
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: {node}
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache
+      - run: npm run build
+"""
+
+
+def _platform_findings(runner, node):
+    doc = yaml.safe_load(_PLATFORM.format(runner=runner, node=node))
+    label = "Run npm run build"
+    runs = [[_job("build", 1, 0, 60, 70, label, job_id=1),
+             _job("e2e", 1, 80, 40, 200, label, job_id=2)]]
+    return _detect({"ci.yml": doc}, {"ci.yml": runs})
+
+
+def test_a_rebuild_on_another_platform_or_toolchain_is_withheld():
+    """A Windows or other-Node rebuild produces different output; reuse would drop it."""
+    same, _ = _platform_findings("ubuntu-latest", 22)
+    assert len(same) == 1  # an unrelated extra action does not change the build
+    for runner, node in (("windows-latest", 22), ("ubuntu-latest", 20),
+                         ("${{ matrix.os }}", 22)):
+        findings, withheld = _platform_findings(runner, node)
+        assert findings == [], (runner, node)
+        assert any("runner, container, checkout or setup" in reason
+                   for _wf, _p, reason in withheld), (runner, node)
+
+
+def test_a_reader_on_another_cache_team_is_withheld():
+    """A different Turbo team or API server is a different cache; waiting cannot warm it."""
+    findings, withheld = _sibling(extra="      TURBO_TEAM: other-team\n")
+    assert findings == []
+    assert any("different environment variables" in reason for _wf, _p, reason in withheld)
+
+
+def test_env_difference_needs_cache_proof_from_every_counted_execution():
+    """One warm run must not admit a cold run whose output may differ."""
+    doc = yaml.safe_load(_REPEAT.format(
+        env="    env:\n      VITE_API_URL: http://localhost:4000\n"))
+    label = "Run pnpm turbo build"
+    runs = []
+    for run_id, seconds in ((1, 40), (2, 50)):
+        base = run_id * 10_000
+        runs.append([_job("build", run_id, base, 60, base + 70, label, job_id=run_id * 10 + 1),
+                     _job("e2e", run_id, base + 80, seconds, base + 200, label,
+                          job_id=run_id * 10 + 2)])
+    logs = {12: _log("pnpm turbo build", _TURBO_ALL_CACHED),
+            22: _log("pnpm turbo build", _TURBO_MISSES)}
+    findings, _ = _detect({"ci.yml": doc}, {"ci.yml": runs}, logs)
+    [finding] = findings
+    fact = finding["opt13_workflow_build"]
+    assert fact["sampled_steps"] == 1
+    assert fact["sampled_step_seconds"] == [40.0]
+    assert fact["cache_state"] == "cache-restore only"
