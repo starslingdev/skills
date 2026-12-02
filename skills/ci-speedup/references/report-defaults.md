@@ -155,6 +155,22 @@ sample cap.
 
 **Approval status:** awaiting owner approval.
 
+### `opt97-dense-lookback`
+
+**Current value:** Three hours before the earliest sampled job creation
+(`collect_runs._OPT97_DENSE_LOOKBACK`, 10,800 seconds in the contract).
+
+**Report statements:** OPT97's dense-load comparison can count earlier
+jobs that are still running when a sampled job enters the queue.
+
+**Reason:** A bounded lookback can include jobs already holding a slot
+without turning each queue cohort into an unbounded run-list walk.
+
+**Proposed decision:** **Keep three hours** and preserve the existing page
+and job-read caps.
+
+**Approval status:** awaiting owner approval.
+
 ## Pole selection and order
 
 ### `rendered-pole-count`
@@ -540,6 +556,40 @@ support a confident last-finisher ranking.
 **Proposed decision:** **Keep strictly more than 1/2.** The #315 value,
 relanded by #333, remains awaiting owner approval.
 
+### `raw-log-prefetch-window`
+
+**Current value:** 24 raw log payloads at the default fetch width of 12
+(`collect_runs._TEXT_WINDOW`). The runtime window is twice the resolved width
+and follows an operator's fetch-concurrency override. Refills start at one
+worker pool's worth of queued payloads or fewer (12 by default).
+
+**Report statements:** Which captured logs are available to support
+cross-run evidence, within a bounded read pass.
+
+**Reason:** Two prefetched payloads per worker let the collector keep workers occupied
+while bounding memory used by ready log payloads.
+
+**Proposed decision:** **Keep twice the resolved fetch width**, with 24
+payloads at the default width.
+
+**Approval status:** awaiting owner approval.
+
+### `default-cache-budget`
+
+**Current value:** 10 GiB (`collect_runs._CACHE_DEFAULT_BUDGET_BYTES`).
+
+**Report statements:** Cache-capacity and eviction guidance when the
+reported usage can be compared with GitHub's default budget.
+
+**Reason:** A consistent fallback prevents comparisons in mixed units.
+When the observed usage suggests a different quota, the report withholds
+the default-quota inference.
+
+**Proposed decision:** **Keep 10 GiB as the fallback**, subject to the existing
+quota-uncertainty guard.
+
+**Approval status:** awaiting owner approval.
+
 ## Finding thresholds and caps
 
 ### `default-branch-batching-window`
@@ -791,6 +841,25 @@ implementation lands.
 
 ```json report-defaults-contract
 {
+  "raw-log-prefetch-window": {
+    "decision": "raw-log-prefetch-window",
+    "sources": {
+      "collect_runs.py:_TEXT_WINDOW": 24,
+      "collect_runs.py:_TEXT_LOW_WATER": 12
+    }
+  },
+  "default-cache-budget": {
+    "decision": "default-cache-budget",
+    "sources": {
+      "collect_runs.py:_CACHE_DEFAULT_BUDGET_BYTES": {"GiB": 10}
+    }
+  },
+  "opt97-dense-lookback": {
+    "decision": "opt97-dense-lookback",
+    "sources": {
+      "collect_runs.py:_OPT97_DENSE_LOOKBACK": 10800
+    }
+  },
   "account-weekly-paired-minimum": {
     "decision": "account-weekly-paired-minimum",
     "sources": {

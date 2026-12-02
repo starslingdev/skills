@@ -37,7 +37,8 @@ REQUIRED_DECISIONS = {
     "ceiling-minimum-gates", "partial-majority-rule", "go-package-dominance",
     "go-fixed-wait-thresholds", "account-weekly-paired-minimum",
     "opt25-universal-housekeeping",
-    "runner-minute-budget",
+    "runner-minute-budget", "raw-log-prefetch-window",
+    "default-cache-budget", "opt97-dense-lookback",
 }
 
 # Decisions the owner has approved, with the exact status line each section
@@ -288,152 +289,169 @@ REQUIRED_CURRENT_SOURCES = {
 
 # Compatibility inventory from before automatic discovery. New constants are
 # checked from the engine source and must never be added here.
-LEGACY_UNDOCUMENTED_CONSTANTS = frozenset("""
-before_after.py:_VERIFY_LOG_JOB_CAP
-before_after.py:_VERIFY_LOG_TOTAL_CHAR_CAP
-blocking_path.py:_ANDROID_CONNECTED_WALL_FLOOR_S
-blocking_path.py:_ANDROID_MIN_MODULES
-blocking_path.py:_BARW
-blocking_path.py:_BENCH_RERUNS_FLOOR
-blocking_path.py:_BUILDX_COLD_WALL_FLOOR_S
-blocking_path.py:_BUILDX_MIN_WORK_STEPS
-blocking_path.py:_CARGO_MIN_BINARIES
-blocking_path.py:_CARGO_SERIAL_WALL_FLOOR_S
-blocking_path.py:_CORELEN
-blocking_path.py:_DURW
-blocking_path.py:_GRADLE_TEST_WALL_FLOOR_S
-blocking_path.py:_LBLW
-blocking_path.py:_LHCI_AUDITS_FLOOR
-blocking_path.py:_LHCI_MIN_AUDITS_PER_URL
-blocking_path.py:_LIFECYCLE_BUILD_FLOOR_S
-blocking_path.py:_MARKCOL
-blocking_path.py:_OPT97_ROW_ENTRIES
-blocking_path.py:_PCTW
-blocking_path.py:_PYTEST_MIN_ITEMS
-blocking_path.py:_PYTEST_SERIAL_WALL_FLOOR_S
-blocking_path.py:_RECONCILE_TOL_S
-blocking_path.py:_SEVERITY_ORDER
-blocking_path.py:_SHARD_FLOOR_VERSION
-blocking_path.py:_TIER2_SHORT_TITLE_MAX
-blocking_path.py:_TIMING_SPREAD_VERSION
-collect_runs.py:_BILL_GAP_TOP_JOBS
-collect_runs.py:_BILL_GAP_TOP_WORKFLOWS
-collect_runs.py:_CACHE_DEFAULT_BUDGET_BYTES
-collect_runs.py:_CACHE_LIMIT_UNKNOWN_ABOVE
-collect_runs.py:_CACHE_PUSH_PROBE_MAX
-collect_runs.py:_COLLISION_WORKFLOWS_NAMED
-collect_runs.py:_CONSOLIDATION_MIN_JOBS
-collect_runs.py:_CONSOLIDATION_MIN_SETUP_P50_S
-collect_runs.py:_CONSOLIDATION_MIN_SETUP_SHARE
-collect_runs.py:_COST_DEEPEN_TOP_WORKFLOWS
-collect_runs.py:_CURRENT_VERSION_ANCHOR_RUNS
-collect_runs.py:_DRILL_DISTINCT_MATRICES
-collect_runs.py:_FETCH_CONCURRENCY_DEFAULT
-collect_runs.py:_FETCH_CONCURRENCY_MAX
-collect_runs.py:_GH_JITTER_S
-collect_runs.py:_GH_MAX_ATTEMPTS
-collect_runs.py:_GH_MAX_BACKOFF_S
-collect_runs.py:_GH_MAX_GIVEUPS
-collect_runs.py:_GH_MAX_PAGES
-collect_runs.py:_GH_RATE_LIMIT_FLOOR_S
-collect_runs.py:_GH_TOTAL_BACKOFF_BUDGET_S
-collect_runs.py:_GH_TRANSIENT_BASE_S
-collect_runs.py:_GO_PARALLEL_MAX_FILES
-collect_runs.py:_GO_PARALLEL_MAX_FILE_BYTES
-collect_runs.py:_GO_PARALLEL_MIN_TEST_S
-collect_runs.py:_JOBS_PAGE_SIZE
-collect_runs.py:_LEGACY_SIZING
-collect_runs.py:_OPT105_YAML_MAX_DEPTH
-collect_runs.py:_OPT105_YAML_MAX_NODES
-collect_runs.py:_OPT106_MAX_EXPANSIONS
-collect_runs.py:_OPT112_FRESH_ARCHIVE_DAYS
-collect_runs.py:_OPT112_MAX_FRESH_LOGS
-collect_runs.py:_OPT112_MAX_OLD_LOGS
-collect_runs.py:_OPT112_MIN_RUNS_PER_WINDOW
-collect_runs.py:_OPT112_MIN_SLOWDOWN_S
-collect_runs.py:_OPT112_TRIM_CUTOFF_DAYS
-collect_runs.py:_OPT19_GO_MAX_FILES
-collect_runs.py:_OPT19_GO_MAX_FILE_BYTES
-collect_runs.py:_OPT19_GO_UNITS
-collect_runs.py:_OPT32_CHANGED_FILES_MAX_PAGES
-collect_runs.py:_OPT43_CANCELLED_RUN_PROBE_MAX
-collect_runs.py:_OPT79_BUILDKIT_EXPORT_FLOOR_S
-collect_runs.py:_OPT79_BUILDKIT_MIN_RUNS
-collect_runs.py:_OPT79_LOG_PROBE_MAX
-collect_runs.py:_OPT79_MAX_CANDIDATE_JOBS
-collect_runs.py:_OPT79_REPO_LOG_BUDGET
-collect_runs.py:_OPT79_SETUP_CACHE_INPUTS
-collect_runs.py:_OPT79_SETUP_NODE_AUTO_CACHE_FROM_MAJOR
-collect_runs.py:_OPT80_MAX_UNTIMESTAMPED_FRACTION
-collect_runs.py:_OPT82_ESLINT_PER_FILE_LOOKUP_MAJOR
-collect_runs.py:_OPT82_MAX_SCRIPT_DEPTH
-collect_runs.py:_OPT84_MAX_LEAF_EXPANSIONS
-collect_runs.py:_OPT84_MAX_UNWRAP
-collect_runs.py:_OPT84_TABLE
-collect_runs.py:_OPT97_DENSE_JOB_RUNS
-collect_runs.py:_OPT97_DENSE_LOOKBACK
-collect_runs.py:_OPT97_DENSE_RUN_PAGES
-collect_runs.py:_REST_BURST
-collect_runs.py:_REST_RATE_PER_MIN
-collect_runs.py:_ROUNDING_MIN_MATRIX_LEGS
-collect_runs.py:_ROUNDING_TINY_JOB_MAX_S
-collect_runs.py:_SHARD_FLOOR_VERSION
-collect_runs.py:_STEP_JOB_START_SLACK_S
-collect_runs.py:_STEP_START_SENTINEL_MAX_YEAR
-collect_runs.py:_STRUCTURAL_TOP_N
-collect_runs.py:_STRUCT_TEST_SCOPE_FRACTION
-collect_runs.py:_STRUCT_WARM_FLOOR_S
-collect_runs.py:_TEXT_WINDOW
-collect_runs.py:_TIMING_SPREAD_MAX_SAMPLE_IDS
-collect_runs.py:_TIMING_SPREAD_VERSION
-joint_scenario.py:CONCURRENCY_TOLERANCE_S
-joint_scenario.py:DISPLAY_DECIMALS
-joint_scenario.py:SCENARIO_CONTRACT_VERSION
-pr_lifecycle.py:PAGE_SIZE
-request_estimate.py:COLLECT_MAX_RUNS
-request_estimate.py:FAMILIES
-request_estimate.py:LIFECYCLE_GRAPHQL_PAGES
-request_estimate.py:RULESET_DETAIL_ALLOWANCE
-request_estimate.py:_CACHE_EVIDENCE_CAP
-request_estimate.py:_MAGNITUDE_SAMPLE_MAX
-run.py:_STEP_TIMEOUT_S
-scan.py:_IF_DNF_CAP
-scan.py:_LEGACY_PATTERN_IDS
-scan.py:_MAX_LOCAL_ACTION_DEPTH
-scan.py:_MAX_STATUS_SOURCES
-scan.py:_OPT113_FILE_CAP
-scan.py:_OPT113_MAX_BYTES
-scan.py:_OPT19_FILE_CAP
-scan.py:_OPT19_PATTERNS
-scan.py:_OPT28_JUSTIFY_LOOKBACK
-scan.py:_OPT32_PATH_SCAN_DIR_CAP
-scan.py:_OPT32_SOURCE_BYTES
-scan.py:_OPT32_SOURCE_READ_CAP
-scan.py:_OPT91_REPO_FILE_BYTES
-scan.py:_OPT91_REPO_FILE_CAP
-scan.py:_SCRIPT_MAX_BYTES
-scan.py:_STATUS_SOURCE_MAX_CHARS
-scan.py:_TAL_MAX_FOLLOW
-scan.py:_TAL_RULES_PATH
-scan.py:_VITEST_CONFIG_MAX_DEPTH
-scan.py:_VITEST_CONFIG_MAX_FILES
-scan.py:_VITEST_CONFIG_MAX_FOLLOW
-summary.py:_ACTIVE_30D_RUNS
-tsconfig.py:_MAX_CONFIG_BYTES
-tsconfig.py:_MAX_CONFIG_FILES
-untrusted_wrap.py:_ISSUED_BLOCKS_MAX
-untrusted_wrap.py:_MAX_PASSES
-verify_report.py:_CEILING_ABS_TOL_S
-verify_report.py:_CEILING_REL_TOL
-verify_report.py:_RECOVERABLE_WAIT_TOL_S
-verify_report.py:_VR_JOB_RUN_MAX_S
-verify_report.py:_VR_OPT84_TS_NATIVE_MAJOR
-verify_report.py:_VR_POLE_LABEL_WIDTH
-verify_report.py:_VR_PUSH_LABEL_WIDTH
-verify_report.py:_VR_STEP_ROUNDING_S
-workflow_steps.py:WALK_MAX_DEPTH
-workflow_steps.py:WALK_MAX_NODES
-""".split())
+# Each still-unreviewed entry inherits the written reason for its group.
+_LEGACY_EXEMPTIONS_BY_REASON = {
+    "Historical before-and-after log-read limits bound retained comparison evidence.": """
+        before_after.py:_VERIFY_LOG_JOB_CAP
+        before_after.py:_VERIFY_LOG_TOTAL_CHAR_CAP
+    """,
+    "Existing waterfall and table layout constants preserve report structure.": """
+        blocking_path.py:_BARW
+        blocking_path.py:_CORELEN
+        blocking_path.py:_DURW
+        blocking_path.py:_LBLW
+        blocking_path.py:_MARKCOL
+        blocking_path.py:_PCTW
+        blocking_path.py:_SEVERITY_ORDER
+        blocking_path.py:_TIER2_SHORT_TITLE_MAX
+    """,
+    "Existing log-pattern thresholds await a separate detector review.": """
+        blocking_path.py:_ANDROID_CONNECTED_WALL_FLOOR_S
+        blocking_path.py:_ANDROID_MIN_MODULES
+        blocking_path.py:_BENCH_RERUNS_FLOOR
+        blocking_path.py:_BUILDX_COLD_WALL_FLOOR_S
+        blocking_path.py:_BUILDX_MIN_WORK_STEPS
+        blocking_path.py:_CARGO_MIN_BINARIES
+        blocking_path.py:_CARGO_SERIAL_WALL_FLOOR_S
+        blocking_path.py:_GRADLE_TEST_WALL_FLOOR_S
+        blocking_path.py:_LHCI_AUDITS_FLOOR
+        blocking_path.py:_LHCI_MIN_AUDITS_PER_URL
+        blocking_path.py:_LIFECYCLE_BUILD_FLOOR_S
+        blocking_path.py:_OPT97_ROW_ENTRIES
+        blocking_path.py:_PYTEST_MIN_ITEMS
+        blocking_path.py:_PYTEST_SERIAL_WALL_FLOOR_S
+        blocking_path.py:_RECONCILE_TOL_S
+    """,
+    "Current collection limits bound requests, retries and memory use.": """
+        collect_runs.py:_FETCH_CONCURRENCY_DEFAULT
+        collect_runs.py:_FETCH_CONCURRENCY_MAX
+        collect_runs.py:_GH_JITTER_S
+        collect_runs.py:_GH_MAX_ATTEMPTS
+        collect_runs.py:_GH_MAX_BACKOFF_S
+        collect_runs.py:_GH_MAX_GIVEUPS
+        collect_runs.py:_GH_MAX_PAGES
+        collect_runs.py:_GH_RATE_LIMIT_FLOOR_S
+        collect_runs.py:_GH_TOTAL_BACKOFF_BUDGET_S
+        collect_runs.py:_GH_TRANSIENT_BASE_S
+        collect_runs.py:_JOBS_PAGE_SIZE
+        collect_runs.py:_REST_BURST
+        collect_runs.py:_REST_RATE_PER_MIN
+        pr_lifecycle.py:PAGE_SIZE
+        request_estimate.py:COLLECT_MAX_RUNS
+        request_estimate.py:LIFECYCLE_GRAPHQL_PAGES
+        request_estimate.py:RULESET_DETAIL_ALLOWANCE
+        request_estimate.py:_CACHE_EVIDENCE_CAP
+        request_estimate.py:_MAGNITUDE_SAMPLE_MAX
+        run.py:_STEP_TIMEOUT_S
+    """,
+    "Existing probe and sample ceilings bound API load and partial evidence.": """
+        collect_runs.py:_CACHE_PUSH_PROBE_MAX
+        collect_runs.py:_COST_DEEPEN_TOP_WORKFLOWS
+        collect_runs.py:_DRILL_DISTINCT_MATRICES
+        collect_runs.py:_GO_PARALLEL_MAX_FILES
+        collect_runs.py:_GO_PARALLEL_MAX_FILE_BYTES
+        collect_runs.py:_OPT105_YAML_MAX_DEPTH
+        collect_runs.py:_OPT105_YAML_MAX_NODES
+        collect_runs.py:_OPT106_MAX_EXPANSIONS
+        collect_runs.py:_OPT112_MAX_FRESH_LOGS
+        collect_runs.py:_OPT112_MAX_OLD_LOGS
+        collect_runs.py:_OPT19_GO_MAX_FILES
+        collect_runs.py:_OPT19_GO_MAX_FILE_BYTES
+        collect_runs.py:_OPT32_CHANGED_FILES_MAX_PAGES
+        collect_runs.py:_OPT43_CANCELLED_RUN_PROBE_MAX
+        collect_runs.py:_OPT79_LOG_PROBE_MAX
+        collect_runs.py:_OPT79_MAX_CANDIDATE_JOBS
+        collect_runs.py:_OPT79_REPO_LOG_BUDGET
+        collect_runs.py:_OPT80_MAX_UNTIMESTAMPED_FRACTION
+        collect_runs.py:_OPT82_MAX_SCRIPT_DEPTH
+        collect_runs.py:_OPT84_MAX_LEAF_EXPANSIONS
+        collect_runs.py:_OPT84_MAX_UNWRAP
+        collect_runs.py:_OPT97_DENSE_JOB_RUNS
+        collect_runs.py:_OPT97_DENSE_RUN_PAGES
+        collect_runs.py:_ROUNDING_TINY_JOB_MAX_S
+        collect_runs.py:_STEP_START_SENTINEL_MAX_YEAR
+        collect_runs.py:_TIMING_SPREAD_MAX_SAMPLE_IDS
+    """,
+    "Established detector thresholds or sizing tables await a separate calibration review.": """
+        collect_runs.py:_BILL_GAP_TOP_JOBS
+        collect_runs.py:_BILL_GAP_TOP_WORKFLOWS
+        collect_runs.py:_CACHE_LIMIT_UNKNOWN_ABOVE
+        collect_runs.py:_COLLISION_WORKFLOWS_NAMED
+        collect_runs.py:_CONSOLIDATION_MIN_JOBS
+        collect_runs.py:_CONSOLIDATION_MIN_SETUP_P50_S
+        collect_runs.py:_CONSOLIDATION_MIN_SETUP_SHARE
+        collect_runs.py:_GO_PARALLEL_MIN_TEST_S
+        collect_runs.py:_LEGACY_SIZING
+        collect_runs.py:_OPT112_FRESH_ARCHIVE_DAYS
+        collect_runs.py:_OPT112_MIN_RUNS_PER_WINDOW
+        collect_runs.py:_OPT112_MIN_SLOWDOWN_S
+        collect_runs.py:_OPT112_TRIM_CUTOFF_DAYS
+        collect_runs.py:_OPT19_GO_UNITS
+        collect_runs.py:_OPT79_BUILDKIT_EXPORT_FLOOR_S
+        collect_runs.py:_OPT79_BUILDKIT_MIN_RUNS
+        collect_runs.py:_OPT79_SETUP_CACHE_INPUTS
+        collect_runs.py:_OPT79_SETUP_NODE_AUTO_CACHE_FROM_MAJOR
+        collect_runs.py:_OPT82_ESLINT_PER_FILE_LOOKUP_MAJOR
+        collect_runs.py:_OPT84_TABLE
+        collect_runs.py:_ROUNDING_MIN_MATRIX_LEGS
+        collect_runs.py:_STEP_JOB_START_SLACK_S
+        collect_runs.py:_STRUCTURAL_TOP_N
+        collect_runs.py:_STRUCT_TEST_SCOPE_FRACTION
+        collect_runs.py:_STRUCT_WARM_FLOOR_S
+        joint_scenario.py:CONCURRENCY_TOLERANCE_S
+        joint_scenario.py:DISPLAY_DECIMALS
+        summary.py:_ACTIVE_30D_RUNS
+    """,
+    "Existing schema values keep readers compatible with published reports.": """
+        blocking_path.py:_SHARD_FLOOR_VERSION
+        blocking_path.py:_TIMING_SPREAD_VERSION
+        collect_runs.py:_CURRENT_VERSION_ANCHOR_RUNS
+        collect_runs.py:_SHARD_FLOOR_VERSION
+        collect_runs.py:_TIMING_SPREAD_VERSION
+        joint_scenario.py:SCENARIO_CONTRACT_VERSION
+    """,
+    "Existing reader bounds limit discovery depth, inputs or parser work.": """
+        scan.py:_IF_DNF_CAP
+        scan.py:_MAX_LOCAL_ACTION_DEPTH
+        scan.py:_MAX_STATUS_SOURCES
+        scan.py:_OPT113_FILE_CAP
+        scan.py:_OPT113_MAX_BYTES
+        scan.py:_OPT19_FILE_CAP
+        scan.py:_OPT28_JUSTIFY_LOOKBACK
+        scan.py:_OPT32_PATH_SCAN_DIR_CAP
+        scan.py:_OPT32_SOURCE_BYTES
+        scan.py:_OPT32_SOURCE_READ_CAP
+        scan.py:_OPT91_REPO_FILE_BYTES
+        scan.py:_OPT91_REPO_FILE_CAP
+        scan.py:_SCRIPT_MAX_BYTES
+        scan.py:_STATUS_SOURCE_MAX_CHARS
+        scan.py:_TAL_MAX_FOLLOW
+        scan.py:_VITEST_CONFIG_MAX_DEPTH
+        scan.py:_VITEST_CONFIG_MAX_FILES
+        scan.py:_VITEST_CONFIG_MAX_FOLLOW
+        tsconfig.py:_MAX_CONFIG_BYTES
+        tsconfig.py:_MAX_CONFIG_FILES
+        untrusted_wrap.py:_ISSUED_BLOCKS_MAX
+        untrusted_wrap.py:_MAX_PASSES
+        workflow_steps.py:WALK_MAX_DEPTH
+        workflow_steps.py:WALK_MAX_NODES
+    """,
+    "Existing verifier tolerances or display allowances are calibrated to recorded fixtures.": """
+        verify_report.py:_CEILING_ABS_TOL_S
+        verify_report.py:_CEILING_REL_TOL
+        verify_report.py:_RECOVERABLE_WAIT_TOL_S
+        verify_report.py:_VR_JOB_RUN_MAX_S
+        verify_report.py:_VR_OPT84_TS_NATIVE_MAJOR
+        verify_report.py:_VR_POLE_LABEL_WIDTH
+        verify_report.py:_VR_PUSH_LABEL_WIDTH
+        verify_report.py:_VR_STEP_ROUNDING_S
+    """,
+}
+LEGACY_UNDOCUMENTED_CONSTANTS = {
+    source: reason
+    for reason, sources in _LEGACY_EXEMPTIONS_BY_REASON.items()
+    for source in sources.split()
+}
 
 @functools.cache
 def _syntax_tree(path: Path) -> ast.Module:
@@ -475,6 +493,20 @@ def _assignments(path: Path) -> dict[str, object]:
             return ast.literal_eval(node)
         except (ValueError, TypeError):
             pass
+        if path.name == "collect_runs.py" and isinstance(node, ast.Call) and not node.args:
+            # Evaluate the log window at the default worker width without
+            # importing the collector or reading an operator's env override.
+            if ("_FETCH_CONCURRENCY" in stack and "_FETCH_CONCURRENCY_DEFAULT" in nodes
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "_resolve_fetch_concurrency" and not node.keywords):
+                return evaluate(nodes["_FETCH_CONCURRENCY_DEFAULT"],
+                                stack | {"_FETCH_CONCURRENCY_DEFAULT"})
+            # Express this one duration in seconds in the contract.
+            if ("_OPT97_DENSE_LOOKBACK" in stack
+                    and isinstance(node.func, ast.Attribute) and node.func.attr == "timedelta"
+                    and isinstance(node.func.value, ast.Name) and node.func.value.id == "_dt"
+                    and len(node.keywords) == 1 and node.keywords[0].arg == "hours"):
+                return 3600 * evaluate(node.keywords[0].value, stack)
         if isinstance(node, ast.Name):
             if node.id in stack or node.id not in nodes:
                 raise ValueError(node.id)
@@ -524,7 +556,16 @@ def _assert_value(source: str, expected: object) -> None:
 def _contract(text: str) -> dict[str, dict[str, object]]:
     match = _CONTRACT_FENCE.search(text)
     assert match, "report-defaults.md must carry the machine-readable contract"
-    return json.loads(match.group(1))
+    rows = json.loads(match.group(1))
+    for row in rows.values():
+        sources = row.get("sources", {})
+        for source, value in sources.items():
+            # The docs state storage defaults in GiB. Their engine constants
+            # are in bytes, so compare after an exact binary-unit conversion.
+            if source.endswith("_BYTES") and isinstance(value, dict) and set(value) == {"GiB"}:
+                assert type(value["GiB"]) is int and value["GiB"] > 0, source
+                sources[source] = value["GiB"] * 1024 ** 3
+    return rows
 
 
 def _pattern_contract_rows():
@@ -814,8 +855,30 @@ def _stale_legacy_constants() -> list[str]:
 
 def test_legacy_inventory_only_names_live_constants():
     assert _stale_legacy_constants() == []
+    assert all(reason.strip() for reason in LEGACY_UNDOCUMENTED_CONSTANTS.values())
+    assert len(LEGACY_UNDOCUMENTED_CONSTANTS) == sum(
+        len(group.split()) for group in _LEGACY_EXEMPTIONS_BY_REASON.values())
 
 
 def test_removed_legacy_constant_is_reported_stale(tmp_path, monkeypatch):
     _mutated_scripts(tmp_path, monkeypatch, "run.py", "_STEP_TIMEOUT_S =", "_RENAMED")
     assert _stale_legacy_constants() == ["run.py:_STEP_TIMEOUT_S"]
+
+
+@pytest.mark.parametrize(("symbol", "replacement"), [
+    ("_TEXT_WINDOW", "3 * _FETCH_CONCURRENCY"),
+    ("_CACHE_DEFAULT_BUDGET_BYTES", "11 * 1024 ** 3"),
+    ("_OPT97_DENSE_LOOKBACK", "_dt.timedelta(hours=4)"),
+])
+def test_reviewed_default_drift_is_rejected(tmp_path, monkeypatch, symbol, replacement):
+    scripts = tmp_path / "scripts"
+    shutil.copytree(SCRIPTS, scripts, ignore=shutil.ignore_patterns("__pycache__"))
+    collector = scripts / "collect_runs.py"
+    before = collector.read_text(encoding="utf-8")
+    after, count = re.subn(
+        rf"^{symbol} = [^\n]+$", f"{symbol} = {replacement}", before, flags=re.MULTILINE)
+    assert count == 1
+    collector.write_text(after, encoding="utf-8")
+    monkeypatch.setitem(globals(), "SCRIPTS", scripts)
+    with pytest.raises(AssertionError, match=rf"collect_runs.py:{symbol}"):
+        test_report_defaults_machine_contract_matches_the_engine()

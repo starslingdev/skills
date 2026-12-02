@@ -220,7 +220,7 @@ FAMILIES: tuple[Family, ...] = (
     Family("search/issues", "search", "json", _const(0), _const(1), _const(1)),
     Family("graphql", "graphql", "json", _const(1),
            _const(LIFECYCLE_GRAPHQL_PAGES), _const(LIFECYCLE_GRAPHQL_PAGES)),
-)
+)  # report-defaults: internal
 
 
 @dataclass(frozen=True)

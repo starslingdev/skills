@@ -233,7 +233,7 @@ def _resolve_fetch_concurrency() -> int:
     return clamped
 
 
-_FETCH_CONCURRENCY = _resolve_fetch_concurrency()
+_FETCH_CONCURRENCY = _resolve_fetch_concurrency()  # report-defaults: internal
 
 # PEAK-MEMORY bound on the raw-log (text) prefetch — see `GhClient.prefetch_text`.
 #
