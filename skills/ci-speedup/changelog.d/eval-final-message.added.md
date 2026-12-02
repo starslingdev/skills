@@ -1,1 +1,1 @@
-- **2026-12-02** — Retain a capped, masked final assistant message in skill eval results (#555).
+- **2026-12-02** — Retain a capped final assistant message in skill eval results, with credentials, home-directory paths and unapproved repository references masked (#555).

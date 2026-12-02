@@ -58,7 +58,7 @@ from pathlib import Path
 _REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(_REPO / ".github" / "scripts"),
                 str(_REPO / "skills" / "ci-speedup" / "scripts")]
-from check_public_output import scan_text  # noqa: E402
+from check_public_output import _NAME, _canonical, scan_text  # noqa: E402
 from secret_redaction import redact_secrets  # noqa: E402
 import eval_reading  # noqa: E402  (reading accounting lives in its own module)
 
@@ -70,6 +70,24 @@ _MAX_FILE = 4 * 1024 * 1024
 _FINAL_MESSAGE_LIMIT = 8192  # characters, after masking
 _PEM_KEY_BLOCK = re.compile(r"(?s)-----BEGIN ([A-Z ]*PRIVATE KEY)-----.*?(?:-----END \1-----|\Z)")
 _ENV_CREDENTIALS = ("ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN")
+# Credential shapes the shared report masking (secret_redaction) has no entry for,
+# or masks only in part (an Anthropic key's tail after its first `-` or `_`). Kept here
+# so the report-side table, twinned byte-for-byte in verify_report.py, is unchanged.
+_FINAL_MESSAGE_SECRETS = (
+    ("llm-api-key", re.compile(r"\bsk-[A-Za-z0-9][A-Za-z0-9_-]{19,}")),
+    ("gitlab-token",
+     re.compile(r"\bgl(?:pat|ptt|dt|rt|cbt|imt|oas|soat|ft|agent)-[A-Za-z0-9_-]{20,}")),
+    ("stripe-key", re.compile(r"\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}")),
+    ("huggingface-token", re.compile(r"\bhf_[A-Za-z0-9]{30,}")),
+)
+_URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@")
+# Home directories name the person and usually the checkout. Any path under one goes.
+_HOME_PATH = re.compile(r"(?<![\w.-])(?:/(?:Users|home|root)(?=[/\\\s]|$)|[A-Za-z]:\\Users\\)"
+                        r"[^\s`'\"<>()\[\]]*")
+# Repository references outside the public-output gate's URL and `#N` shapes, in the
+# forms a session types: `gh api repos/<o>/<r>/...`, `-R <o>/<r>`, `--repo[=]<o>/<r>`.
+_COMMAND_REPO = re.compile(rf"(?i)(?:(?<![\w.-])repos/|(?<![\w-])(?:-R|--repo)(?:\s+|=))"
+                           rf"(?P<repo>{_NAME}/{_NAME})")
 _MAX_JOBS = 5  # sessions at once by default; each is one `claude -p` process
 # `gate` entries run by default (the per-PR regression check); `measure`
 # entries exist to measure (a before/after, the baseline) and run on request.
@@ -313,10 +331,21 @@ def _public_final_message(text: str, env: dict, repos: frozenset[str]) -> str:
     for value in sorted(credentials, key=len, reverse=True):
         text = text.replace(value, "[REDACTED:credential]")
     # Log evidence is usually one line. A final reply can contain the whole key.
-    text = redact_secrets(_PEM_KEY_BLOCK.sub("[REDACTED:private-key]", text))
-    findings = scan_text(text, source="final_message", target="starslingdev/skills", allowed=repos)
-    if findings:
-        blocked = {finding.line for finding in findings}
+    text = _PEM_KEY_BLOCK.sub("[REDACTED:private-key]", text)
+    for kind, pattern in _FINAL_MESSAGE_SECRETS:
+        text = pattern.sub(f"[REDACTED:{kind}]", text)
+    text = redact_secrets(_URL_USERINFO.sub(r"\1[REDACTED:credential]@", text))
+    home = env.get("HOME", "").rstrip("/")
+    if home.count("/") >= 2:  # a bare `/srv` would mangle every path that starts there
+        text = text.replace(home, "[REDACTED:path]")
+    text = _HOME_PATH.sub("[REDACTED:path]", text)
+    allowed = {"starslingdev/skills", *repos}
+    blocked = {finding.line for finding in scan_text(
+        text, source="final_message", target="starslingdev/skills", allowed=repos)}
+    blocked.update(i for i, line in enumerate(text.splitlines(), 1)
+                   if any(_canonical(m.group("repo")) not in allowed
+                          for m in _COMMAND_REPO.finditer(line)))
+    if blocked:
         text = "".join("[REDACTED:repository-reference]\n" if i in blocked else line
                        for i, line in enumerate(text.splitlines(keepends=True), 1))
     return text[:_FINAL_MESSAGE_LIMIT]

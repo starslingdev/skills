@@ -136,9 +136,10 @@ $2.10 locally. In that CI run the gate tier (6, 10, 12, 13) cost $1.76 of
 the five entries' $5.53.
 Tokens, duration and cost per run are printed and written to
 `skill-eval-results/` at the repo root (gitignored). Every graded run, pass or
-fail, also stores the last assistant text as `final_message`. Credential
-masking and the public-output repository check run before the text is capped
-at 8,192 characters. Failing sessions are kept
+fail, also stores the last assistant text as `final_message`. Credentials,
+home-directory paths and repository references outside the eval's own repo
+(including `gh api repos/...`, `-R` and `--repo` forms) are masked before the
+text is capped at 8,192 characters. Failing sessions are kept
 in `skill-eval-logs/`.
 
 ## Not covered
