@@ -217,10 +217,10 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    - **4a. LLM gap-fill for coverage-gap poles (mandatory when present).**
      A drilled pole whose log matched **no catalog detector** (or only generic OPT75/71)
      renders the marker "no drill-down available" and would otherwise dead-end — a
-     *product failure*. So **you (the agent running the skill) fill the gap**: for
-     each such pole read its captured log (`data_bundle.logs[].file` under
-     `logs_dir`) + the step timeline, work out what eats the dominant step's time,
-     and write an analysis JSON `{cause, breakdown:[[label,detail],…],
+     *product failure*. **For a status update, say "Looking at the CI / test check's log
+     to see where its time goes."** Use the actual check's name. Read its captured log
+     (`data_bundle.logs[].file` under `logs_dir`) and timeline. Identify what takes the most time
+     in the dominant step and write analysis JSON `{cause, breakdown:[[label,detail],…],
      evidence:[verbatim log lines], prompt}`; re-render passing it as
      `--analysis KEY=PATH` (KEY keyed like `--log`). It renders as a
      clearly-labelled **🤖 LLM root-cause analysis** + a tailored agent prompt.
@@ -289,11 +289,11 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
      answer plainly and completely: nothing about these steps is secret.
    - **Intermediate/progress lines: short, plain, and about their CI.** The status
      text you emit *between* tool calls is user-facing too, so write it in the
-     user's words, not the skill's internal vocabulary. No "No dead-end poles.", no
-     "The data pass resolved a single gating check.", no "Let me read the report /
-     re-render with the exact command it printed" — those use internal gate and
-     phase names the user doesn't have. Plain lines such as "analyzing your CI…"
-     or "checking the report against your run data…" are fine.
+     user's words. Name the check when known. Use plain English for every
+     progress update. When looking at a captured log, use the phase 4a example.
+     For broader updates, say
+     "Analyzing your CI…" or
+     "Checking the report against your run data…".
 6. **Present & hand off — lead with the result, not the machinery.** The
    closing message is short and is *about their CI*, never about the skill.
    **Write it in plain English for a non-engineer.** NEVER surface an internal

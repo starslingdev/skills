@@ -222,3 +222,18 @@ def test_experimental_question_tool_is_mirrored_in_the_plain_message():
         "the >=2-option floor (with its named-exception carve-out) is not pinned"
     assert ("phase 6's save option still last and verbatim "
             "(`None, just save the report (.md)`)") in contract
+
+
+def _assert_plain_gap_progress(skill_text: str) -> None:
+    start = skill_text.index("**4a. LLM gap-fill")
+    end = skill_text.index("**4b/4c.", start)
+    phase = re.sub(r"\s+", " ", skill_text[start:end])
+    example = re.search(r'For a status update, say "([^"]+)"', phase)
+    assert example, "phase 4a needs a plain-English progress example"
+    assert not re.search(r"\bpoles?\b|\bOPT\d+\b", example[1], re.IGNORECASE), (
+        "phase 4a progress speaks in internal terms")
+    assert "check's log" in example[1], "name the check whose log is being examined"
+
+
+def test_gap_fill_progress_names_the_check_in_plain_words():
+    _assert_plain_gap_progress(_SKILL_MD)

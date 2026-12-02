@@ -13,6 +13,10 @@ maintainer-side capture/promotion detail.
 
 ## 4a. LLM gap-fill (mandatory when present)
 
+For a progress update, name the check and say what you are reading. Use
+"Looking at the CI / test check's log to see where its time goes." Substitute
+the actual check name.
+
 A drilled pole whose log matched **no catalog detector** (or only OPT75/OPT71) renders a
 coverage-gap note (the unfilled marker is "no drill-down available") and would
 otherwise dead-end — a *product failure*: the user came for a breakdown + a fix,
