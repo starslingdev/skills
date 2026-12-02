@@ -84,8 +84,7 @@ def test_estimate_uses_the_collectors_own_run_sample_default():
     src = (_SCRIPTS / "collect_runs.py").read_text(encoding="utf-8")
     m = re.search(r'add_argument\("--max-runs", type=int, default=(\d+)\)', src)
     assert m and int(m.group(1)) == est.COLLECT_MAX_RUNS
-    # run.py never forwards a --max-runs of its own to the collector.
-    assert not re.search(r"'--max-runs'|\"--max-runs\",", (_SCRIPTS / "run.py").read_text(encoding="utf-8"))
+
 
 
 def test_lifecycle_graphql_pages_match_the_collector():

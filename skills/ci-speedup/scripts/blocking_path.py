@@ -4841,13 +4841,23 @@ def _parse_log(text: str,
         }
     if vendored_build_leaf is not None:
         return vendored_build_leaf
-    # A registered detector's guarded leaf ranks below every built-in leaf.
-    for pattern in (() if dependency_hit_leaf is not None else _REGISTERED_PATTERNS.values()):
+    # A registered detector's withheld leaf ranks just below the dependency-hit leaf.
+    if dependency_hit_leaf is None and (guard := _registered_log_guard(lines, text)):
+        return guard
+    return dependency_hit_leaf
+
+
+def _registered_log_guard(lines: list[str], text: str | None = None) -> dict[str, Any] | None:
+    """The first withheld leaf a registered detector's log guard reports, if any.
+
+    `raw_log_guard` reads the uncleaned log, which keeps per-line timestamps."""
+    for pattern in _REGISTERED_PATTERNS.values():
         if pattern.log_guard is not None and (guard := pattern.log_guard(lines)):
             return guard
-        if pattern.raw_log_guard is not None and (guard := pattern.raw_log_guard(text)):
+        if (text is not None and pattern.raw_log_guard is not None
+                and (guard := pattern.raw_log_guard(text))):
             return guard
-    return dependency_hit_leaf
+    return None
 
 
 # --------------------------------------------------------------------------- #
@@ -7877,6 +7887,12 @@ def _provenance_block(doc: dict[str, Any], repo: str, captured_at: str) -> list[
                    "(coverage gap — a gh error/timeout, more likely under the "
                    "concurrent per-run jobs sampling); those runs are excluded from "
                    "the level-1–2 P50 sample, not laundered into 'ran no jobs / clean'.")
+    budget = _as_dict(ds.get("request_budget"))
+    if budget.get("reduced"):
+        out.append(f"> - **REST quota reduced the sample:** at most "
+                   f"{budget.get('max_runs')} runs per workflow and "
+                   f"{budget.get('pr_job_list_read_cap')} PR job-list reads "
+                   f"within {budget.get('rest_request_budget')} reserved core requests.")
     out += _detectors_skipped_lines(doc)
     out += _yaml_skew_lines(doc)
     # `required_suite_scoped is False` has TWO causes, and they need different prose:
