@@ -39702,7 +39702,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     append_collected_findings(findings, CollectedRuns(
         root=root, workflows=_wf_docs, runs=sampled_runs_by_wf,
         jobs=jobs_per_run_by_wf, volumes=vol_by_wf,
-        poles=tuple(drill_poles or poles), pole_logs=tuple(pole_logs),
+        poles=tuple(drill_poles or poles), pole_logs=tuple(pole_logs), log_dir=data_dir,
+        package_state=findings_doc.get("type_aware_lint") or {},
     ))
     _opt96_check_default_branch(findings_doc, default_branch)
     _ground_opt96(findings, drill_poles or poles, _wf_docs,
@@ -40677,6 +40678,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # Registered detectors reuse the finding helpers in this running module.
+    sys.modules.setdefault("collect_runs", sys.modules[__name__])
     from log_level import configure_logging  # STARSLING_LOG_LEVEL opt-in
     configure_logging()
     sys.exit(main())

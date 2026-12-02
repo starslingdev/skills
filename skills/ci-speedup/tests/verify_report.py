@@ -13472,6 +13472,10 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
         return Check(name, False,
                      "an unmeasured path-filter finding vanished instead of appearing "
                      "in 'Also noticed'")
+    if any(_as_dict(f).get("pattern") == "OPT116" for f in findings):
+        schema_evidence = check_test_schema_build(report, findings_path)
+        if not schema_evidence.ok:
+            return schema_evidence
     if not pole_jobs:
         return Check(name, True, "no drilled poles", skipped=True)
     offenders = []
@@ -13486,6 +13490,9 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
             # as non-PR-only is a separate lane disclosure even when its static
             # job name matches, and the lane-isolation check independently
             # requires zero merge-gate wall-clock credit and a rendered tag.
+            continue
+        if pat == "OPT116":
+            # The separate schema-build check requires the explicitly uncredited estimate.
             continue
         if pat in {"OPT13", "OPT82", "OPT106"}:
             # Numberless BY DESIGN, not valueless: the engine's `_on_pole_job`
@@ -13546,6 +13553,61 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
                      "framed in 'Also noticed' as valueless off-path minor cleanup — a "
                      "self-contradiction: " + "; ".join(sorted(set(offenders))))
     return Check(name, True, "no valueless all-pole-job finding framed as off-path cleanup")
+
+
+def check_test_schema_build(report: str, findings_path: Path | None = None) -> Check:
+    """Bind the schema-build ceiling and quoted boundaries to the captured job."""
+    name = "test schema-build evidence matches the captured job"
+    if not findings_path:
+        return Check(name, True, "no findings", skipped=True)
+    try:
+        data = _as_dict(json.loads(findings_path.read_text(encoding="utf-8")))
+    except (OSError, json.JSONDecodeError):
+        return Check(name, True, "findings unreadable", skipped=True)
+    findings = [f for f in _as_list(data.get("findings"))
+                if _as_dict(f).get("pattern") == "OPT116"]
+    if not findings:
+        return Check(name, True, "no test schema-build findings", skipped=True)
+    appendix = _section(report, "Also noticed")
+    for f in findings:
+        fact = _as_dict(f.get("test_schema_build"))
+        seconds = _num(fact.get("seconds"))
+        migrations = fact.get("migrations")
+        workers = fact.get("worker_databases")
+        if (not seconds or seconds <= 0 or type(migrations) is not int or migrations < 0
+                or type(workers) is not int or workers < 0
+                or _num(f.get("modeled_step_saving_ceiling_s")) != seconds
+                or f.get("runner_min_saving") is not None
+                or f.get("wall_clock_p50_s") is not None):
+            return Check(name, False, "OPT116 credits or misstates its schema-build ceiling")
+        block = next((part for part in appendix.split("<details>")
+                      if "<summary><strong>OPT116 " in part), "")
+        evidence = f"{migrations} migration applications observed"
+        if workers:
+            evidence += f" across {workers} worker databases"
+        if f"Measured schema build: {seconds:.1f}s. {evidence}" not in block:
+            return Check(name, False, "OPT116 omits its schema-build duration or counts")
+        bounds = [fact.get("start_line"), fact.get("end_line")]
+        matching_fences = re.findall(
+            '\\*\\*Schema-build boundaries \\(captured log\\):\\*\\*\\s+```text\\n(.*?)\\n```',
+            block, flags=re.DOTALL)
+        if (not all(isinstance(bound, str) and bound.strip() for bound in bounds)
+                or not any(all(bound in fence.splitlines() for bound in bounds)
+                           for fence in matching_fences)):
+            return Check(name, False, "OPT116's quoted boundaries differ from its recorded log evidence")
+        bundle = _as_dict(data.get("data_bundle"))
+        entries = [entry for entry in _as_list(bundle.get("logs"))
+                   if _as_dict(entry).get("job_id") == fact.get("job_id")]
+        if len(entries) == 1 and bundle.get("logs_dir") and entries[0].get("file"):
+            log_path = Path(str(bundle["logs_dir"])) / Path(str(entries[0]["file"])).name
+            if log_path.is_file():
+                from hashlib import sha256
+                observed = {sha256(line.encode()).hexdigest() for line in
+                            log_path.read_text(encoding="utf-8").splitlines()}
+                expected = {fact.get("start_line_sha256"), fact.get("end_line_sha256")}
+                if len(expected) != 2 or not expected <= observed:
+                    return Check(name, False, "OPT116's boundaries are missing from the captured job log")
+    return Check(name, True, "schema-build ceilings and log statements agree")
 
 
 # --- #2: rendered per-workflow gate frequency must match the populations re-derivation -----------

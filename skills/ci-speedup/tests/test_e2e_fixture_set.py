@@ -5023,3 +5023,106 @@ def test_all_short_unscoped_sample_keeps_its_most_frequent_last_finisher(
     assert "`gate`" in report
     failures = [check for check in checks if not check.skipped and not check.ok]
     assert failures == [], [(check.name, check.detail) for check in failures]
+
+
+@pytest.mark.parametrize(("mode", "duration", "fires"), [
+    ("dedicated", 80, True), ("package", 80, True),
+    ("inline", 80, True), ("workers", 130, True),
+    ("snapshot", 80, True), ("runtime-sql", 80, True),
+    ("dedicated", 18, False), ("inline", 45, False),
+    ("untimed", 130, False), ("opaque", 80, False),
+])
+def test_test_database_rebuild_is_timed_or_withheld(
+        monkeypatch, tmp_path, mode, duration, fires):
+    fixture = tmp_path / "test-database"
+    shutil.copytree(FIXTURE_ROOT / "serial-chain", fixture)
+    responses_path = fixture / "responses.json"
+    recorded = json.loads(responses_path.read_text(encoding="utf-8"))
+    sql_input = mode in {"snapshot", "runtime-sql"}
+    dedicated = sql_input or mode in {"dedicated", "package", "opaque"}
+    command = {"dedicated": "python manage.py migrate",
+               "package": "npm run prepare-db",
+               "opaque": "./scripts/prepare-test-db.sh"}.get(mode, "pytest")
+    if sql_input:
+        command = "psql -f schema.sql"
+        schema = ("CREATE TABLE accounts (id INTEGER);\n" if mode == "snapshot"
+                  else "\\i generated.sql\n")
+        (fixture / "schema.sql").write_text(schema, encoding="utf-8")
+    if mode == "package":
+        (fixture / "package.json").write_text(json.dumps({
+            "scripts": {"prepare-db": "alembic upgrade head"},
+        }), encoding="utf-8")
+    workflow_path = fixture / "workflows" / "ci.yml"
+    workflow_path.write_text(workflow_path.read_text(encoding="utf-8").replace(
+        "make test-32", command), encoding="utf-8")
+    for jobs in recorded["jobs"].values():
+        for job in jobs:
+            if job["name"] != "t32":
+                continue
+            start = datetime.fromisoformat(job["started_at"].replace("Z", "+00:00"))
+
+            def stamp(seconds):
+                return (start + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
+
+            if duration == 18:
+                job["completed_at"] = stamp(100)
+            name = f"Run {command}"
+            if dedicated:
+                job["steps"] = [{
+                    "name": name, "started_at": stamp(0), "completed_at": stamp(duration),
+                }, {"name": "Run pytest", "started_at": stamp(duration),
+                    "completed_at": job["completed_at"]}]
+                result = "CREATE TABLE" if sql_input else "  Applying app.0001_initial... OK"
+                lines = [f"{stamp(0)} ##[group]{name}", f"{stamp(0)} {command}",
+                         f"{stamp(0)} ##[endgroup]", f"{stamp(duration)} {result}",
+                         f"{stamp(duration + 1)} ##[group]Run pytest"]
+            else:
+                job["steps"][0]["name"] = name
+                lines = [f"{stamp(0)} ##[group]{name}", f"{stamp(0)} {command}",
+                         f"{stamp(0)} ##[endgroup]"]
+
+                def line(seconds, content):
+                    return (f"{stamp(seconds)} {content}" if mode != "untimed" else content)
+
+                lines += [
+                    line(10, "Creating test database for alias 'default' ('test_app_gw0')..."),
+                    line(10 + duration // 2, "  Applying app.0001_initial... OK"),
+                ]
+                if mode == "workers":
+                    lines.append(line(11 + duration // 2,
+                                      "Creating test database for alias 'default' ('test_app_gw1')..."))
+                lines.append(line(10 + duration, "  Applying app.0002_account... OK"))
+            recorded["logs"][str(job["id"])] = "\n".join(lines)
+    responses_path.write_text(json.dumps(recorded), encoding="utf-8")
+    run_root = tmp_path / "run"
+    run_root.mkdir()
+
+    doc, report, checks = run_fixture(fixture, monkeypatch, run_root)
+    hits = [row for row in doc["findings"] if row.get("pattern") == "OPT116"]
+    assert bool(hits) is fires, "expected a measured test schema build"
+    if fires:
+        fact = hits[0]["test_schema_build"]
+        assert fact["seconds"] == duration
+        assert fact["migrations"] == (0 if sql_input else 1 if dedicated else 2)
+        assert fact["worker_databases"] == (2 if mode == "workers" else 0)
+        assert hits[0]["runner_min_saving"] is None
+        assert fact["start_line"].strip() in report
+        assert fact["end_line"].strip() in report
+        assert ("Consider a dump or service image" in report) is (mode == "snapshot")
+        assert "Keep a full from-empty migration run" in report
+        findings_path = run_root / fixture.name / "findings.json"
+        tampered = report.replace(fact["end_line"], "missing completion line", 1)
+        assert not vr.check_test_schema_build(tampered, findings_path).ok
+        captured = doc["data_bundle"]
+        entry = next(entry for entry in captured["logs"] if entry["job_id"] == fact["job_id"])
+        captured_log = Path(captured["logs_dir"]) / entry["file"]
+        log_text = captured_log.read_text(encoding="utf-8")
+        captured_log.write_text(
+            log_text.replace(fact["end_line"], "missing completion line", 1), encoding="utf-8")
+        assert not vr.check_test_schema_build(report, findings_path).ok
+    if mode in {"untimed", "opaque"}:
+        assert any(entry.get("leaf_fix_key") == "test-schema-build-withheld"
+                   for entry in doc["data_bundle"]["logs"])
+        assert f"**Guarded check:** `Run {command}`." in report
+        assert "Schema-build estimate withheld because" in report
+    assert [check for check in checks if not check.skipped and not check.ok] == []
