@@ -218,9 +218,9 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
      A drilled pole whose log matched **no catalog detector** (or only generic OPT75/71)
      renders the marker "no drill-down available" and would otherwise dead-end — a
      *product failure*. **For a status update, say "Looking at the CI / test check's log
-     to see where its time goes."** Use the actual check's name. Read its captured log
-     (`data_bundle.logs[].file` under `logs_dir`) and timeline. Identify what takes the most time
-     in the dominant step and write analysis JSON `{cause, breakdown:[[label,detail],…],
+     to see where its time goes."** Use the actual check's name. For each such pole, read
+     its captured log (`data_bundle.logs[].file` under `logs_dir`) and timeline, find what takes
+     the most time in the dominant step and write analysis JSON `{cause, breakdown:[[label,detail],…],
      evidence:[verbatim log lines], prompt}`; re-render passing it as
      `--analysis KEY=PATH` (KEY keyed like `--log`). It renders as a
      clearly-labelled **🤖 LLM root-cause analysis** + a tailored agent prompt.
@@ -289,8 +289,8 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
      answer plainly and completely: nothing about these steps is secret.
    - **Intermediate/progress lines: short, plain, and about their CI.** The status
      text you emit *between* tool calls is user-facing too, so write it in the
-     user's words. Name the check when known. Use plain English for every
-     progress update. When looking at a captured log, use the phase 4a example.
+     user's words, not internal terms such as pole, gate or phase names. Name the
+     check when known. When looking at a captured log, use the phase 4a example.
      For broader updates, say
      "Analyzing your CI…" or
      "Checking the report against your run data…".

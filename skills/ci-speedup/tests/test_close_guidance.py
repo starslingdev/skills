@@ -237,3 +237,23 @@ def _assert_plain_gap_progress(skill_text: str) -> None:
 
 def test_gap_fill_progress_names_the_check_in_plain_words():
     _assert_plain_gap_progress(_SKILL_MD)
+
+
+def test_gap_fill_still_covers_every_coverage_gap_pole():
+    start = _SKILL_MD.index("**4a. LLM gap-fill")
+    end = _SKILL_MD.index("**4b/4c.", start)
+    phase = re.sub(r"\s+", " ", _SKILL_MD[start:end])
+    assert "for each such pole" in phase.lower(), (
+        "phase 4a must fill the gap for every coverage-gap pole, not just one")
+
+
+def test_progress_line_guidance_bans_internal_terms():
+    start = _SKILL_MD.index("**Intermediate/progress lines")
+    end = _SKILL_MD.index("6. **Present & hand off", start)
+    bullet = re.sub(r"\s+", " ", _SKILL_MD[start:end])
+    assert re.search(r"not internal terms such as \"?pole", bullet), (
+        "the progress-line rule must say to avoid internal terms like \"pole\"")
+    examples = re.findall(r'"([^"]+)"', bullet)
+    assert examples, "the progress-line rule needs plain examples"
+    for example in examples:
+        assert not re.search(r"\bpoles?\b|\bOPT\d+\b", example, re.IGNORECASE), example
