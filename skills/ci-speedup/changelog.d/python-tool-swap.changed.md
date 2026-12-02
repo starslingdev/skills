@@ -1,1 +1,1 @@
-- **2026-12-02** — Extend OPT84 with conservative Python install, lint, format, and type-check recipes (#551).
+- **2026-12-02** — Extend OPT84 with conservative Python install, lint, format, and type-check recipes, each with a timed before/after benchmark pair; the Flake8 plugin inventory also reads `setup.cfg`, `tox.ini` and the job's literal installs, and short Black options run both (#551).

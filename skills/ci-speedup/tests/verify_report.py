@@ -12110,6 +12110,10 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                         or t.get("published_range") != "benchmark this repository"
                         or t.get("leaf_command") not in _as_list(ts.get("resolved_leaves"))):
                     bad.append(f"{fid}: {row} loses its Python command, config or docs evidence")
+                bench = [str(x) for x in _as_list(t.get("benchmark_commands"))]
+                if len(bench) != 2 or not all(re.fullmatch(r"\((?:cd \S.* && )?time \S.*\)", x)
+                                              for x in bench):
+                    bad.append(f"{fid}: {row} has no timed before/after benchmark pair")
                 expected = "drop-in"
                 if row == "uv-sync":
                     expected = "recipe-only"

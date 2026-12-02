@@ -25101,7 +25101,8 @@ def _detect_opt84_tool_swap(
         logger.debug("OPT84 %s %s %s: withheld by %s%s", wf, job, step or "", gate,
                      (" " + " ".join(f"{k}={v!r}" for k, v in ctx.items())) if ctx else "")
 
-    from python_tool_swap import NO_PUBLISHED_RANGE, PYTHON_INSTALL_ROWS, PYTHON_ROWS, fit_for
+    from python_tool_swap import (NO_PUBLISHED_RANGE, PYTHON_INSTALL_ROWS, PYTHON_ROWS,
+                                  benchmark_commands as python_benchmark_commands, fit_for)
 
     import shlex
 
@@ -25411,7 +25412,10 @@ def _detect_opt84_tool_swap(
                     if row in PYTHON_INSTALL_ROWS and p50 < _OPT84_INSTALL_MIN_SHARE * job_p50:
                         continue
                     group = lf.get("group") or [lf]
-                    fits = [fit_for(row, leaf["tokens"], root, str(leaf["wd"] or ""))
+                    job_runs = [str(j.step["run"]) for j in walk.leaves
+                                if isinstance(j.step.get("run"), str)]
+                    fits = [fit_for(row, leaf["tokens"], root, str(leaf["wd"] or ""),
+                                    job_runs=job_runs)
                             for leaf in group]
                     if any(fit == "held" for fit, _, _ in fits):
                         held = held or "python_config_unreadable"
@@ -25426,7 +25430,9 @@ def _detect_opt84_tool_swap(
                         "fit_reasons": notes if fit == "dual-run" else [],
                         "python_notes": notes if fit != "dual-run" else [],
                         "python_facts": [facts for _, _, facts in fits],
-                        "benchmark_commands": [], "published_range": NO_PUBLISHED_RANGE,
+                        "benchmark_commands": python_benchmark_commands(
+                            row, lf["tokens"], str(lf["wd"] or "")),
+                        "published_range": NO_PUBLISHED_RANGE,
                         "docs_url": docs, "migration_docs_url": None,
                     })
                     continue

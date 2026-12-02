@@ -1626,3 +1626,79 @@ def test_opt84_python_opaque_or_existing_targets_stay_quiet(
     doc, _report = _collect_configured_typecheck(monkeypatch, tmp_path, command, files)
     assert not any(f.get("pattern") == "OPT84" for f in doc["findings"])
     assert doc["opt84_withheld_by_gate"].get(reason)
+
+
+@pytest.mark.parametrize(("command", "files", "row", "fit", "after"), [
+    ("python -m pip install -r requirements.txt", {"requirements.txt": "requests==2.32.4\n"},
+     "pip", "drop-in", "uv pip install --system -r requirements.txt"),
+    ("poetry install", {}, "uv-sync", "recipe-only", "uv sync"),
+    ("python -m flake8 src", {"requirements.txt": "flake8==7.3.0\n"},
+     "ruff-lint", "drop-in", "uvx ruff check src"),
+    ("black --check .", {}, "ruff-format", "drop-in", "uvx ruff format --check ."),
+    ("pylint pkg", {}, "pylint", "dual-run", "uvx ruff check pkg"),
+    ("uv run mypy --strict .", {}, "python-typecheck", "dual-run", "uvx ty check ."),
+])
+def test_opt84_python_rows_stamp_and_render_a_benchmark_pair(
+        monkeypatch, tmp_path, command, files, row, fit, after):
+    doc, report = _collect_configured_typecheck(monkeypatch, tmp_path, command, files)
+    finding = next(f for f in doc["findings"] if f.get("pattern") == "OPT84"
+                   and row in _rows(f))
+    tool = _tool(finding, row)
+    assert tool["fit"] == fit
+    assert tool["benchmark_commands"] == [f"(time {command})", f"(time {after})"]
+    assert f"`(time {command})` vs `(time {after})`" in report
+
+
+@pytest.mark.parametrize("command", ["black --check -S .", "black --check -l 100 .",
+                                     "black --check -C src"])
+def test_opt84_short_black_options_run_both(monkeypatch, tmp_path, command):
+    doc, report = _collect_configured_typecheck(monkeypatch, tmp_path, command, {})
+    finding = next(f for f in doc["findings"] if f.get("pattern") == "OPT84"
+                   and "ruff-format" in _rows(f))
+    assert _tool(finding, "ruff-format")["fit"] == "dual-run"
+    assert "review unsupported or unmapped options: " + command.split()[2] in report
+
+
+def test_opt84_flake8_plugin_declared_in_setup_cfg_runs_both(monkeypatch, tmp_path):
+    doc, report = _collect_configured_typecheck(monkeypatch, tmp_path, "flake8", {
+        "pyproject.toml": '[project]\nname = "x"\nversion = "0"\n'
+                          'optional-dependencies = {lint = ["flake8==7.3.0"]}\n',
+        "setup.cfg": "[options.extras_require]\nlint =\n    flake8-local-extension==1.0.0\n",
+    })
+    finding = next(f for f in doc["findings"] if f.get("pattern") == "OPT84"
+                   and "ruff-lint" in _rows(f))
+    assert _tool(finding, "ruff-lint")["fit"] == "dual-run"
+    assert "flake8-local-extension" in report
+
+
+@pytest.mark.parametrize(("files", "job_runs", "gap"), [
+    ({"requirements.txt": "flake8==7.3.0\n"},
+     ["pip install flake8-local-extension==1.0.0"], "flake8-local-extension"),
+    ({"requirements.txt": "flake8==7.3.0\n"},
+     ["python -m pip install darglint"], "darglint"),
+    ({"setup.cfg": "[options]\ninstall_requires =\n    flake8==7.3.0\n"
+                   "    flake8-local-extension\n"}, [], "flake8-local-extension"),
+    ({"tox.ini": "[testenv:lint]\ndeps =\n    flake8==7.3.0\n    flake8-local-extension\n"},
+     [], "flake8-local-extension"),
+    ({"requirements.txt": "flake8==7.3.0\n"}, ['pip install "$PLUGINS"'],
+     "could not be established"),
+    ({"tox.ini": "[testenv:lint]\ndeps =\n    flake8==7.3.0\n    -r{toxinidir}/lint.txt\n"},
+     [], "could not be established"),
+])
+def test_opt84_flake8_inventory_reads_every_declared_install(tmp_path, files, job_runs, gap):
+    from python_tool_swap import fit_for
+
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    fit, reasons, _facts = fit_for("ruff-lint", ["flake8"], tmp_path, "", job_runs=job_runs)
+    assert fit == "dual-run" and gap in " ".join(reasons), reasons
+
+
+def test_opt84_flake8_with_only_supported_plugins_stays_drop_in(tmp_path):
+    from python_tool_swap import fit_for
+
+    (tmp_path / "requirements.txt").write_text("flake8==7.3.0\n", encoding="utf-8")
+    fit, _reasons, _facts = fit_for("ruff-lint", ["flake8"], tmp_path, "",
+                                    job_runs=["pip install -r requirements.txt pep8-naming",
+                                              "pip install flake8-bugbear"])
+    assert fit == "drop-in"

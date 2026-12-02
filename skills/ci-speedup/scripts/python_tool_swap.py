@@ -28,6 +28,11 @@ _SUPPORTED_FLAKE8 = frozenset({
     "flake8-quotes", "flake8-simplify", "flake8-tidy-imports", "flake8-unused-arguments",
     "flake8-print", "flake8-return", "flake8-bandit",
 })
+# Flake8 plugins whose package name does not start with `flake8-` and that have
+# no Ruff rule-set equivalent.
+_UNSUPPORTED_UNPREFIXED_FLAKE8 = frozenset({"darglint", "dlint", "wemake-python-styleguide"})
+_BOOLEAN_FLAGS = frozenset({"--check", "--check-only", "-c", "--diff", "--quiet", "-q"})
+_SHELL_SEPARATORS = frozenset({"&&", "||", ";", "|"})
 # Pylint checks whose behavior depends on its inference or import graph and must
 # remain enforced by pylint. Compare the remaining enabled IDs on the checkout.
 _PYLINT_GAPS = {
@@ -164,12 +169,76 @@ def _requirements(root: Path, folder: Path, args: list[str]) -> tuple[list[str],
     return content, pinned
 
 
-def _plugin_facts(root: Path, folder: Path, configs: dict[str, Any]) -> tuple[bool, list[str]]:
+def _declared_lines(value: Any) -> tuple[list[str], bool]:
+    """Dependency lines from a setup.cfg or tox.ini value, and whether one could
+    not be read as a literal requirement (an include, a file: or a substitution)."""
+    lines = [line.partition("#")[0].strip() for line in str(value or "").splitlines()]
+    lines = [line for line in lines if line]
+    return lines, any(line.startswith(("-", "file:")) or "{" in line for line in lines)
+
+
+def _job_installs(root: Path, folder: Path, job_runs: list[str]) -> tuple[list[str], bool]:
+    """Packages that literal `pip install` / `uv pip install` commands in the job
+    name, and whether an install argument could not be read."""
+    deps: list[str] = []
+    incomplete = False
+    for run in job_runs:
+        for line in run.replace("\\\n", " ").splitlines():
+            try:
+                words = shlex.split(line, comments=True)
+            except ValueError:
+                incomplete = True
+                continue
+            command: list[str] = []
+            for word in [*words, ";"]:
+                if word not in _SHELL_SEPARATORS:
+                    command.append(word)
+                    continue
+                inner = unwrap(command)
+                command = []
+                binary = inner[0].rsplit("/", 1)[-1] if inner else ""
+                if binary in {"pip", "pip3"} and inner[1:2] == ["install"]:
+                    args = inner[2:]
+                elif binary == "uv" and inner[1:3] == ["pip", "install"]:
+                    args = inner[3:]
+                else:
+                    continue
+                if any("$" in arg for arg in args):
+                    incomplete = True
+                    continue
+                try:
+                    content, _pinned = _requirements(root, folder, args)
+                except (OSError, ValueError):
+                    incomplete = True
+                    continue
+                deps += [dep for dep in content if not dep.startswith("-")]
+    return deps, incomplete
+
+
+def _plugin_facts(root: Path, folder: Path, configs: dict[str, Any],
+                  job_runs: list[str]) -> tuple[bool, list[str]]:
     files = sorted({*folder.glob("requirements*.txt"), *folder.glob("requirements/*.in")})
     reqs, _pinned = _requirements(root, folder, [arg for file in files
                                                 for arg in ("-r", file.relative_to(folder).as_posix())])
-    deps = list(reqs)
-    for doc in configs.values():
+    deps, incomplete = _job_installs(root, folder, job_runs)
+    deps += list(reqs)
+    for path, doc in configs.items():
+        name = path.rsplit("/", 1)[-1]
+        if name in {"setup.cfg", "tox.ini"}:
+            values = []
+            if name == "setup.cfg":
+                options = doc.get("options") or {}
+                values += [options.get(key) for key in
+                           ("install_requires", "tests_require", "setup_requires")]
+                values += list((doc.get("options.extras_require") or {}).values())
+            else:
+                values += [section.get("deps") for key, section in doc.items()
+                           if key == "testenv" or key.startswith("testenv:")]
+            for value in values:
+                lines, unread = _declared_lines(value)
+                deps += lines
+                incomplete = incomplete or unread
+            continue
         deps += list((doc.get("project") or {}).get("dependencies") or [])
         for group in ((doc.get("project") or {}).get("optional-dependencies") or {}).values():
             deps += list(group)
@@ -181,14 +250,16 @@ def _plugin_facts(root: Path, folder: Path, configs: dict[str, Any]) -> tuple[bo
             deps += list(group.get("dependencies") or {})
     names = {m.group(0).lower().replace("_", "-") for raw in deps
              if isinstance(raw, str) and (m := re.match(r"[A-Za-z0-9_.-]+", raw))}
-    gaps = sorted(name for name in names if name.startswith("flake8-")
-                  and name not in _SUPPORTED_FLAKE8)
+    gaps = sorted(name for name in names if (name.startswith("flake8-")
+                                             and name not in _SUPPORTED_FLAKE8)
+                  or name in _UNSUPPORTED_UNPREFIXED_FLAKE8)
     if any("flake8:local-plugins" in doc for doc in configs.values()):
         gaps.append("a locally configured Flake8 plugin")
-    return "flake8" in names, gaps
+    return "flake8" in names and not incomplete, gaps
 
 
-def fit_for(row: str, tokens: list[str], root: Path | None, wd: str) -> tuple[str, list[str], dict]:
+def fit_for(row: str, tokens: list[str], root: Path | None, wd: str,
+            job_runs: list[str] | None = None) -> tuple[str, list[str], dict]:
     """Fit and auditable facts for a single resolved Python invocation."""
     inner = unwrap(tokens)
     binary = inner[0].rsplit("/", 1)[-1]
@@ -218,7 +289,7 @@ def fit_for(row: str, tokens: list[str], root: Path | None, wd: str) -> tuple[st
                     + ([] if pinned else ["open or unreadable version constraints can resolve differently"]),
                     facts)
         if row == "ruff-lint" and binary == "flake8":
-            known, gaps = _plugin_facts(root, folder, files)
+            known, gaps = _plugin_facts(root, folder, files, list(job_runs or []))
             facts.update(plugins_known=known, plugin_gaps=gaps)
             if gaps or not known:
                 return "dual-run", [
@@ -228,8 +299,8 @@ def fit_for(row: str, tokens: list[str], root: Path | None, wd: str) -> tuple[st
             black = [key for doc in files.values()
                      for key in ((doc.get("tool") or {}).get("black") or {})]
             unknown = sorted(set(black) - {"line-length", "exclude", "extend-exclude", "force-exclude"})
-            unknown += sorted(arg for arg in args if arg.startswith("--")
-                              and arg not in {"--check", "--diff", "--quiet"})
+            unknown += sorted(arg for arg in args if arg.startswith("-")
+                              and arg not in {"--check", "--diff", "--quiet", "-q"})
             facts["unsupported_options"] = unknown
             return ("dual-run" if unknown else "drop-in",
                     ["Black compatibility differs for some formatting and comment layouts"]
@@ -255,3 +326,25 @@ def fit_for(row: str, tokens: list[str], root: Path | None, wd: str) -> tuple[st
         return "drop-in", ["compare rule IDs and the complete file set"], facts
     except (OSError, ValueError, ImportError, AttributeError, TypeError, configparser.Error):
         return "held", [], facts
+
+
+def benchmark_commands(row: str, tokens: list[str], wd: str) -> list[str]:
+    """[the leaf as CI runs it, the target] — both timed from the leaf's directory.
+    Paths carry over only when every flag is a known boolean or `--flag=value`."""
+    pre = f"cd {shlex.quote(wd)} && " if wd else ""
+    args = unwrap(tokens)[1:]
+    if row == "pip":
+        after = shlex.join(["uv", "pip", "install", "--system", *args[1:]])
+    elif row == "uv-sync":
+        after = "uv sync"
+    else:
+        paths = [arg for arg in args if not arg.startswith("-")]
+        if not paths or any(arg.startswith("-") and "=" not in arg and arg not in _BOOLEAN_FLAGS
+                            for arg in args):
+            paths = ["."]
+        after = shlex.join({
+            "ruff-lint": ["uvx", "ruff", "check"], "pylint": ["uvx", "ruff", "check"],
+            "ruff-format": ["uvx", "ruff", "format", "--check"],
+            "python-typecheck": ["uvx", "ty", "check"],
+        }[row] + paths)
+    return [f"({pre}time {shlex.join(tokens)})", f"({pre}time {after})"]
