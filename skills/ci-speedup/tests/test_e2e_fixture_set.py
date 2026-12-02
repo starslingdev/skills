@@ -1713,7 +1713,7 @@ def test_one_file_controls_a_parallel_test_step(
 
 
 def _run_opt115_step(monkeypatch, tmp_path, *, run, output, name=None, step_s=510,
-                     extra_steps=()):
+                     extra_steps=(), extra_jobs=""):
     """Run one captured `t32` step through collect: GitHub's real log layout (header,
     echoed script, `shell:` line, endgroup, then the runner's own output), the
     workflow step with or without a `name:`, and the timeline's display name."""
@@ -1725,7 +1725,7 @@ def _run_opt115_step(monkeypatch, tmp_path, *, run, output, name=None, step_s=51
                  else "      - run: |\n") + "".join(f"          {line}\n" for line in script)
     workflow = fixture / "workflows" / "ci.yml"
     workflow.write_text(workflow.read_text(encoding="utf-8").replace(
-        "      - run: make test-32\n", yaml_step), encoding="utf-8")
+        "      - run: make test-32\n", yaml_step) + extra_jobs, encoding="utf-8")
     responses_path = fixture / "responses.json"
     recorded = json.loads(responses_path.read_text(encoding="utf-8"))
     for jobs in recorded["jobs"].values():
@@ -1782,6 +1782,20 @@ def test_named_step_with_an_ambiguous_join_is_withheld(monkeypatch, tmp_path):
         extra_steps=["Run tests"],
         output=["PASS src/a.test.ts (480 s)", "PASS src/b.test.ts (180 s)", *_JEST_TAIL])
     assert fixture_hits == []
+
+
+def test_another_jobs_templated_step_name_does_not_hide_the_finding(
+        monkeypatch, tmp_path):
+    """Greptile P1 (#548): the name lookup read every job, so a templated `name:`
+    on the same command in ANOTHER job emptied the captured job's match."""
+    hits, _doc, _checks = _run_opt115_step(
+        monkeypatch, tmp_path, run="pnpm jest --maxWorkers=3",
+        output=["PASS src/a.test.ts (480 s)", "PASS src/b.test.ts (180 s)", *_JEST_TAIL],
+        extra_jobs=("  node-matrix:\n    runs-on: ubuntu-latest\n"
+                    "    strategy:\n      matrix:\n        node: [20, 22]\n"
+                    "    steps:\n      - name: Tests ${{ matrix.node }}\n"
+                    "        run: pnpm jest --maxWorkers=3\n"))
+    assert len(hits) == 1, "another job's step name suppressed this job's finding"
 
 
 @pytest.mark.parametrize("rows", [

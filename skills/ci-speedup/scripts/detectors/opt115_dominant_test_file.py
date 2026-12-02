@@ -179,29 +179,31 @@ def _guard(lines: list[str]) -> dict[str, Any] | None:
     return None
 
 
-def _timeline_names(workflow: Any, header: str) -> set[str]:
+def _timeline_names(workflow: Any, job_name: str, header: str) -> set[str]:
     """The timeline display names the step under `##[group]Run <header>` can carry.
 
     GitHub names an unnamed `run:` step `Run <first script line>`, and a named one
-    by its `name:`. The workflow's steps whose script starts with the header give
-    the candidates; a templated name cannot be matched and yields none, so the
-    step is not joined. Without a workflow step to read, the default name stands."""
+    by its `name:`. The captured job's steps whose script starts with the header
+    give the candidates; a templated name cannot be matched and yields none, so
+    the step is not joined. Without a job step to read, the default name stands."""
+    from collect_runs import _opt83_match_yaml_job
+
     wanted = " ".join(header.split())
-    names: set[str] = set()
     jobs = workflow.get("jobs") if isinstance(workflow, dict) else None
-    for job in (jobs.values() if isinstance(jobs, dict) else ()):
-        for step in (job.get("steps") or []) if isinstance(job, dict) else ():
-            run = step.get("run") if isinstance(step, dict) else None
-            first = next((line for line in str(run or "").splitlines() if line.strip()), "")
-            if not isinstance(run, str) or " ".join(first.split()) != wanted:
-                continue
-            name = step.get("name")
-            if name is None:
-                names.add(f"Run {wanted}")
-            elif not isinstance(name, str) or "${{" in name:
-                return set()
-            else:
-                names.add(" ".join(name.split()))
+    job = _opt83_match_yaml_job(jobs, job_name) if isinstance(jobs, dict) else None
+    names: set[str] = set()
+    for step in (job[1].get("steps") or []) if job else ():
+        run = step.get("run") if isinstance(step, dict) else None
+        first = next((line for line in str(run or "").splitlines() if line.strip()), "")
+        if not isinstance(run, str) or " ".join(first.split()) != wanted:
+            continue
+        name = step.get("name")
+        if name is None:
+            names.add(f"Run {wanted}")
+        elif not isinstance(name, str) or "${{" in name:
+            return set()
+        else:
+            names.add(" ".join(name.split()))
     return names or {f"Run {wanted}"}
 
 
@@ -257,7 +259,8 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
             if len(ordered) < MIN_TIMED_FILES or any(
                     not (0 < seconds < float("inf")) for _, seconds in ordered):
                 continue
-            names = _timeline_names(context.workflows.get(entry.get("workflow_file")), header)
+            names = _timeline_names(context.workflows.get(entry.get("workflow_file")),
+                                    str(entry.get("job") or ""), header)
             matching = [step for step in steps if step.get("name") in names]
             if len(matching) != 1 or sum(head == header for head, *_ in sessions) != 1:
                 continue
