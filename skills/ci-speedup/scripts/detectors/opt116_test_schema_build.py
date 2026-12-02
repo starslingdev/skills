@@ -29,6 +29,23 @@ _DDL = re.compile(
     r"(?:\s*,\s*[a-z_][a-z0-9_]*\s+(?:INTEGER|BIGINT|TEXT|BOOLEAN))*\s*\)\s*;)+\s*",
     re.I,
 )  # report-defaults: internal
+# A later step that runs a test suite: the migrated database is a test fixture,
+# not the job's deliverable (a migration-validation or deploy job stays quiet).
+_TEST_RUN = re.compile(
+    r"(?:^|[\s;&|/(])(?:pytest|py\.test|tox|nox|rspec|jest|vitest|mocha|phpunit|"
+    r"(?:go|cargo|mix|dotnet|make) test|manage\.py test|(?:rails|rake) (?:test|spec)|"
+    r"(?:npm|pnpm|yarn|bun)(?: run)? test)(?![\w-])",
+    re.M,
+)  # report-defaults: internal
+# A database service container is created empty for each job, so migrating it
+# replays the history from an empty schema.
+_DB_IMAGE = re.compile(
+    r"^(?:[\w.-]+/)*(?:postgres|postgis|mysql|mariadb|percona|mongo|mssql|sqlserver|"
+    r"cockroach|timescaledb)[\w.-]*(?::[\w.-]+)?$",
+    re.I,
+)  # report-defaults: internal
+# A guarded leaf needs a setup step long enough to matter (OPT84's absolute floor).
+_GUARD_MIN_S = 20.0
 _RECIPE = (
     "First, load the framework schema or squash settled migrations. Then consider "
     "database reuse on persistent runners with a schema-sensitive key. For parallel "
@@ -81,6 +98,11 @@ def _guard(text: str) -> dict[str, Any] | None:
         return None
     clean, rows = _stamped(text)
     for command, first, last in _log_step_sections(clean):
+        section = [row for row in rows[first:last] if row[1]]
+        stamps = [row[2] for row in section]
+        if len(stamps) > 1 and None not in stamps and (
+                max(stamps) - min(stamps)).total_seconds() < _GUARD_MIN_S:
+            continue  # a short, fully timed step: nothing worth withholding
         _fact, reason = _inline(rows[first:last])
         if not reason and _DB_HINT.search(command) and command.startswith(
                 ("./", "bash ", "sh ")):
@@ -95,6 +117,26 @@ def _guard(text: str) -> dict[str, Any] | None:
             "deeper": [],
         }
     return None
+
+
+def _from_empty(tokens: list[str]) -> bool:
+    """A schema command that itself creates or resets the database it builds."""
+    tool, *args = tokens
+    tool = tool.rsplit("/", 1)[-1]
+    if tool in {"rails", "rake"}:
+        return bool({"db:create", "db:setup", "db:reset", "db:schema:load"} & set(args))
+    return tool == "prisma" and args[:2] == ["migrate", "reset"]
+
+
+def _unwrapped(tokens: list[str]) -> list[str]:
+    """The command under `bundle exec`, `npx` and similar wrappers, as `_schema_command` reads it."""
+    from collect_runs import _opt84_wrapped
+
+    while tokens and (wrapped := _opt84_wrapped(tokens)) is not None:
+        if wrapped[0] != "expand" or len(wrapped[1]) >= len(tokens):
+            return []
+        tokens = wrapped[1]
+    return tokens
 
 
 def _schema_command(tokens: list[str]) -> tuple[bool, str | None]:
@@ -153,22 +195,44 @@ def _snapshot_input(root: Path | None, wd: str, sql: str | None) -> str:
     return relative
 
 
-def _dedicated(context: CollectedRuns, workflow: str, job: str, name: str,
-               rows: list, seconds: float) -> dict[str, Any] | None:
-    from collect_runs import (
-        _opt79_yaml_step_display, _opt83_match_yaml_job, _resolve_run_leaves,
-    )
+def _db_service(spec: dict[str, Any]) -> bool:
+    services = spec.get("services")
+    if not isinstance(services, dict):
+        return False
+    for service in services.values():
+        image = service.get("image") if isinstance(service, dict) else service
+        if isinstance(image, str) and "${{" not in image and _DB_IMAGE.match(image.strip()):
+            return True
+    return False
 
-    doc = context.workflows.get(workflow) or {}
-    hit = _opt83_match_yaml_job(doc.get("jobs") or {}, job)
-    if hit is None:
+
+def _yaml_step(steps: list, command: str) -> tuple[int | None, bool]:
+    """The YAML step whose `run:` opened the log group `Run <command>`.
+
+    `(index, ambiguous)`: GitHub captions a script step's log group with its
+    first `run:` line even when the step has a `name:`, which is what the
+    timeline shows."""
+    from collect_runs import _opt79_yaml_step_command
+
+    caption = "Run " + " ".join(command.split())
+    hits = [index for index, step in enumerate(steps)
+            if isinstance(step, dict) and step.get("run")
+            and _opt79_yaml_step_command(step) == caption]
+    return (hits[0] if len(hits) == 1 else None), len(hits) > 1
+
+
+def _dedicated(context: CollectedRuns, doc: dict[str, Any], spec: dict[str, Any],
+               index: int, rows: list, seconds: float) -> dict[str, Any] | None:
+    from collect_runs import _resolve_run_leaves
+
+    steps = spec.get("steps") or []
+    step = steps[index]
+    if len(rows) < 2:
         return None
-    spec = hit[1]
-    matching = [step for step in spec.get("steps") or []
-                if _opt79_yaml_step_display(step) == name and step.get("run")]
-    if len(matching) != 1 or len(rows) < 2:
+    # The rebuild claim needs a test suite after the build in this job.
+    if not any(isinstance(later, dict) and _TEST_RUN.search(str(later.get("run") or ""))
+               for later in steps[index + 1:]):
         return None
-    step = matching[0]
     raw_wd = step.get("working-directory")
     if raw_wd is None:
         for container in (spec, doc):
@@ -186,8 +250,15 @@ def _dedicated(context: CollectedRuns, workflow: str, job: str, name: str,
     )
     if resolved.unresolved or len(resolved.leaves) != 1:
         return None
-    matches, sql = _schema_command(resolved.leaves[0]["tokens"])
+    tokens = resolved.leaves[0]["tokens"]
+    matches, sql = _schema_command(tokens)
     if not matches:
+        return None
+    # Positive evidence that the build starts from empty: the job's own database
+    # service, or a command that creates or resets the database. A migration
+    # against a database the job did not create is ordinary migration work.
+    unwrapped = _unwrapped(tokens)
+    if not (_db_service(spec) or (unwrapped and _from_empty(unwrapped))):
         return None
     applies = [row for row in rows if _APPLY.search(row[1])]
     last = applies[-1] if applies else rows[-1]
@@ -220,7 +291,10 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
     from blocking_path import (
         _fence_safe, _log_step_sections, _strip_emdashes, _test_result_replay_share,
     )
-    from collect_runs import _new_finding, _OPT84_MIN_STEP_S, _OPT84_TEST_MIN_SHARE
+    from collect_runs import (
+        _new_finding, _opt79_yaml_step_display, _opt83_match_yaml_job,
+        _OPT84_MIN_STEP_S, _OPT84_TEST_MIN_SHARE,
+    )
 
     for entry in context.pole_logs:
         if not entry.get("file") or not entry.get("steps_file"):
@@ -236,17 +310,26 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
         clean, rows = _stamped(text)
         pole_seconds = float(entry["duration_s"])
         floor = max(_OPT84_MIN_STEP_S, _OPT84_TEST_MIN_SHARE * pole_seconds)
+        doc = context.workflows.get(entry["workflow_file"]) or {}
+        hit = _opt83_match_yaml_job(doc.get("jobs") or {}, entry["job"])
+        spec = hit[1] if hit is not None else {}
+        yaml_steps = spec.get("steps") if isinstance(spec.get("steps"), list) else []
         for command, first, last in _log_step_sections(clean):
-            # The stage belongs to a uniquely timed step in this job.
-            name = f"Run {command}"
+            # Join the log group to its timed step through the workflow step:
+            # the timeline shows a step's `name:`, the log group its command.
+            index, ambiguous = _yaml_step(yaml_steps, command)
+            if ambiguous:
+                continue
+            name = (_opt79_yaml_step_display(yaml_steps[index]) if index is not None
+                    else "Run " + " ".join(command.split()))
             steps = [step for step in timeline.get("steps", []) if step.get("name") == name]
             if len(steps) != 1:
                 continue
             step_seconds = float(steps[0]["dur_s"])
             if step_seconds < floor:
                 continue
-            fact = _dedicated(context, entry["workflow_file"], entry["job"], name,
-                              rows[first:last], step_seconds)
+            fact = (_dedicated(context, doc, spec, index, rows[first:last], step_seconds)
+                    if index is not None else None)
             if fact is None:
                 fact, _reason = _inline(rows[first:last])
             if fact is None or not floor <= fact["seconds"] <= step_seconds:

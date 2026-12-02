@@ -6397,7 +6397,10 @@ title_template: "The Test Database Is Rebuilt From an Empty Schema on Every Run"
 
 **Detection:** A measured test-database build accounts for at least 20 seconds
 and at least 15% of the drilled job. A dedicated schema step is matched to its
-workflow command, including resolvable package scripts. Inside a Django or
+workflow command, including resolvable package scripts, and counts only when
+the job builds its own database (a database service container, or a command
+that creates or resets it) and runs a test suite afterwards. A step with a
+`name:` is joined to its timed step through the workflow. Inside a Django or
 pytest-django test step, the interval starts with the first creation line and
 ends with the last completed migration. Count application lines and distinct
 worker databases. Report elapsed wall time for the interval so concurrent

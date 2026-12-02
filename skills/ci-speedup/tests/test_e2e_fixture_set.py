@@ -5029,7 +5029,10 @@ def test_all_short_unscoped_sample_keeps_its_most_frequent_last_finisher(
     ("dedicated", 80, True), ("package", 80, True),
     ("inline", 80, True), ("workers", 130, True),
     ("snapshot", 80, True), ("runtime-sql", 80, True),
+    ("named", 80, True), ("named-inline", 80, True), ("other-job-template", 80, True),
     ("dedicated", 18, False), ("inline", 45, False),
+    ("existing-db", 80, False), ("migration-job", 80, False),
+    ("keepdb", 80, False), ("opaque-fast", 10, False),
     ("untimed", 130, False), ("opaque", 80, False),
 ])
 def test_test_database_rebuild_is_timed_or_withheld(
@@ -5039,22 +5042,46 @@ def test_test_database_rebuild_is_timed_or_withheld(
     responses_path = fixture / "responses.json"
     recorded = json.loads(responses_path.read_text(encoding="utf-8"))
     sql_input = mode in {"snapshot", "runtime-sql"}
-    dedicated = sql_input or mode in {"dedicated", "package", "opaque"}
+    dedicated = sql_input or mode in {
+        "dedicated", "package", "opaque", "opaque-fast", "named", "existing-db",
+        "migration-job", "other-job-template"}
     command = {"dedicated": "python manage.py migrate",
+               "other-job-template": "python manage.py migrate",
+               "named": "python manage.py migrate",
+               "migration-job": "python manage.py migrate",
+               "existing-db": "alembic upgrade head",
                "package": "npm run prepare-db",
-               "opaque": "./scripts/prepare-test-db.sh"}.get(mode, "pytest")
+               "opaque": "./scripts/prepare-test-db.sh",
+               "opaque-fast": "./scripts/prepare-test-db.sh"}.get(mode, "pytest")
     if sql_input:
         command = "psql -f schema.sql"
         schema = ("CREATE TABLE accounts (id INTEGER);\n" if mode == "snapshot"
                   else "\\i generated.sql\n")
         (fixture / "schema.sql").write_text(schema, encoding="utf-8")
+    # GitHub shows a step's `name:` in the timeline; its log group keeps `Run <command>`.
+    display = {"named": "Prepare database", "named-inline": "Django tests"}.get(
+        mode, f"Run {command}")
+    after = "echo migrations-ok" if mode == "migration-job" else "pytest"
     if mode == "package":
         (fixture / "package.json").write_text(json.dumps({
             "scripts": {"prepare-db": "alembic upgrade head"},
         }), encoding="utf-8")
     workflow_path = fixture / "workflows" / "ci.yml"
+    named = f"      - name: {display}\n        run: {command}\n" if mode.startswith(
+        "named") else f"      - run: {command}\n"
+    # A job-scoped database service is created empty for every job.
+    services = ("    services:\n      postgres:\n        image: postgres:16\n"
+                if dedicated and mode != "existing-db" else "")
+    later = f"      - run: {after}\n" if dedicated else ""
+    if mode == "other-job-template":
+        # Another job runs the same command under a templated name. The join is
+        # scoped to the captured job, so it must not make this step ambiguous.
+        later += ("  other:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n"
+                  "        node: [18, 20]\n    steps:\n"
+                  f"      - name: Tests ${{{{ matrix.node }}}}\n        run: {command}\n")
     workflow_path.write_text(workflow_path.read_text(encoding="utf-8").replace(
-        "make test-32", command), encoding="utf-8")
+        "    steps:\n      - run: make test-32\n", services + "    steps:\n" + named + later),
+        encoding="utf-8")
     for jobs in recorded["jobs"].values():
         for job in jobs:
             if job["name"] != "t32":
@@ -5069,23 +5096,28 @@ def test_test_database_rebuild_is_timed_or_withheld(
             name = f"Run {command}"
             if dedicated:
                 job["steps"] = [{
-                    "name": name, "started_at": stamp(0), "completed_at": stamp(duration),
-                }, {"name": "Run pytest", "started_at": stamp(duration),
+                    "name": display, "started_at": stamp(0), "completed_at": stamp(duration),
+                }, {"name": f"Run {after}", "started_at": stamp(duration),
                     "completed_at": job["completed_at"]}]
-                result = "CREATE TABLE" if sql_input else "  Applying app.0001_initial... OK"
+                result = ("CREATE TABLE" if sql_input else
+                          "INFO  [alembic.runtime.migration] Running upgrade  -> 0001, init"
+                          if mode == "existing-db" else "  Applying app.0001_initial... OK")
                 lines = [f"{stamp(0)} ##[group]{name}", f"{stamp(0)} {command}",
                          f"{stamp(0)} ##[endgroup]", f"{stamp(duration)} {result}",
-                         f"{stamp(duration + 1)} ##[group]Run pytest"]
+                         f"{stamp(duration + 1)} ##[group]Run {after}"]
             else:
-                job["steps"][0]["name"] = name
+                job["steps"][0]["name"] = display
                 lines = [f"{stamp(0)} ##[group]{name}", f"{stamp(0)} {command}",
                          f"{stamp(0)} ##[endgroup]"]
 
                 def line(seconds, content):
                     return (f"{stamp(seconds)} {content}" if mode != "untimed" else content)
 
+                created = ("Using existing test database for alias 'default' ('test_app_gw0')..."
+                           if mode == "keepdb" else
+                           "Creating test database for alias 'default' ('test_app_gw0')...")
                 lines += [
-                    line(10, "Creating test database for alias 'default' ('test_app_gw0')..."),
+                    line(10, created),
                     line(10 + duration // 2, "  Applying app.0001_initial... OK"),
                 ]
                 if mode == "workers":
@@ -5103,6 +5135,7 @@ def test_test_database_rebuild_is_timed_or_withheld(
     if fires:
         fact = hits[0]["test_schema_build"]
         assert fact["seconds"] == duration
+        assert fact["step"] == display
         assert fact["migrations"] == (0 if sql_input else 1 if dedicated else 2)
         assert fact["worker_databases"] == (2 if mode == "workers" else 0)
         assert hits[0]["runner_min_saving"] is None
@@ -5120,9 +5153,11 @@ def test_test_database_rebuild_is_timed_or_withheld(
         captured_log.write_text(
             log_text.replace(fact["end_line"], "missing completion line", 1), encoding="utf-8")
         assert not vr.check_test_schema_build(report, findings_path).ok
-    if mode in {"untimed", "opaque"}:
-        assert any(entry.get("leaf_fix_key") == "test-schema-build-withheld"
+    withheld = any(entry.get("leaf_fix_key") == "test-schema-build-withheld"
                    for entry in doc["data_bundle"]["logs"])
+    # A short setup step is quiet: no finding and no withheld leaf.
+    assert withheld is (mode in {"untimed", "opaque"})
+    if mode in {"untimed", "opaque"}:
         assert f"**Guarded check:** `Run {command}`." in report
         assert "Schema-build estimate withheld because" in report
     assert [check for check in checks if not check.skipped and not check.ok] == []
