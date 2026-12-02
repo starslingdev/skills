@@ -22845,6 +22845,9 @@ class _PredecessorStage:
     duration_s: float
     margin_s: float
     wait_s: float
+    # The other prerequisites at this join: (graph node, completed_at).
+    rivals: tuple[tuple[str, Any], ...] = ()
+    end: Any = None
 
 
 @dataclass(frozen=True)
@@ -22867,6 +22870,28 @@ def _pole_start_delay(
     """Follow the last measured completion at each join, within the same run."""
     if not any(node.get("needs") for node in graph.values()):
         return None
+
+    ancestors: dict[str, set[str]] = {}
+
+    def _ancestors(key: str) -> set[str]:
+        # Transitive `needs:` of a node, so a rival that waits on the shortened job is
+        # known to move with it. The seen-set bounds a malformed (cyclic) graph.
+        if key not in ancestors:
+            ancestors[key] = set()
+            for parent in graph.get(key, {}).get("needs") or []:
+                ancestors[key] |= {parent, *_ancestors(parent)}
+        return ancestors[key]
+
+    def _path_margin(row: "_StartDelayObservation", index: int) -> float:
+        # Making stage `index` finish earlier moves every job that waits on it. A join
+        # caps the gain only through rivals that do not wait on it; none means no cap.
+        moved = row.stages[index].node
+        caps = [(stage.end - end).total_seconds()
+                for stage in row.stages[:index + 1]
+                for rival, end in stage.rivals
+                if rival != moved and moved not in _ancestors(rival)]
+        return min(caps, default=math.inf)
+
     observations: list[_StartDelayObservation] = []
     possible = 0
     for jobs in runs:
@@ -22934,7 +22959,9 @@ def _pole_start_delay(
                 if margin == 0:
                     break  # simultaneous completions cannot identify one last releaser
                 stages.append(_PredecessorStage(
-                    parent, job, (end - begin).total_seconds(), margin, stage_wait))
+                    parent, job, (end - begin).total_seconds(), margin, stage_wait,
+                    tuple((row[1], row[0]) for row in candidates[1:]
+                          if row[1] != parent), end))
                 node, cursor = parent, begin
                 pending = graph[node].get("needs")
                 continue
@@ -22970,9 +22997,9 @@ def _pole_start_delay(
                 row.stages[index].duration_s for row in same_path), 1),
             "median_wait_after_s": round(statistics.median(
                 row.stages[index].wait_s for row in same_path), 1),
-            "median_path_margin_s": round(statistics.median(
-                min(member.margin_s for member in row.stages[:index + 1])
-                for row in same_path), 1),
+            # None: no rival that ignores this job caps how far it can move the pole.
+            "median_path_margin_s": _finite_round(statistics.median(
+                _path_margin(row, index) for row in same_path)),
             "median_checkout_s": (round(statistics.median(checkout_times), 1)
                                   if len(checkout_times) == count else None),
             "timeline": _step_timeline(stage.job, name, stage.duration_s),
@@ -22985,6 +23012,10 @@ def _pole_start_delay(
         "candidate_count": possible,
         "predecessors": predecessors,
     }
+
+
+def _finite_round(value: float) -> float | None:
+    return round(value, 1) if math.isfinite(value) else None
 
 
 def _stamp_predecessor_levers(
@@ -23021,13 +23052,17 @@ def _stamp_predecessor_levers(
                         leverage = stage["median_checkout_s"]
                 elif matched and pattern == "OPT13":
                     leverage = finding.get("opt13_wall_clock_ceiling_s")
-                elif pattern == "OPT21" and earlier + 1 < len(stages):
+                margin = stage["median_path_margin_s"]
+                if pattern == "OPT21" and earlier + 1 < len(stages):
                     edge = finding.get("opt21_edge_sizing") or {}
                     if (edge.get("dependency") == stage["node"]
                             and edge.get("dependent") == stages[earlier + 1]["node"]):
                         leverage = edge["chain_before_s"] - edge["chain_after_s"]
+                        # Dropping the edge moves the dependent, not this job's other
+                        # dependents, so the dependent's margin bounds it.
+                        margin = stages[earlier + 1]["median_path_margin_s"]
                 if isinstance(leverage, (int, float)) and leverage > 0:
-                    seconds = min(leverage, stage["median_path_margin_s"])
+                    seconds = leverage if margin is None else min(leverage, margin)
                     if seconds > 0:
                         lever = {"finding_id": finding["id"], "pattern": pattern,
                                  "ceiling_s": round(seconds, 1)}
