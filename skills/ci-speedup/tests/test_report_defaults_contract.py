@@ -38,6 +38,7 @@ REQUIRED_DECISIONS = {
     "go-fixed-wait-thresholds", "account-weekly-paired-minimum",
     "opt25-universal-housekeeping",
     "runner-minute-budget",
+    "rest-quota-budget",
 }
 
 # Decisions the owner has approved, with the exact status line each section
@@ -751,8 +752,9 @@ def test_undocumented_report_cap_fails_the_contract(tmp_path, monkeypatch):
     with pytest.raises(AssertionError, match="blocking_path.py:_UNEXPLAINED_SPEND_DISPLAY_CAP"):
         test_report_defaults_machine_contract_matches_the_engine()
 
+    # Keep the real pattern-local rows; only the new row is added beside them.
     pattern_docs = tmp_path / "patterns"
-    pattern_docs.mkdir()
+    shutil.copytree(PATTERN_DOCS, pattern_docs)
     source = "blocking_path.py:_UNEXPLAINED_SPEND_DISPLAY_CAP"
     row = {"display-cap": {"decision": "rendered-row-caps", "sources": {source: 4}}}
     (pattern_docs / "opt900-spend.md").write_text(

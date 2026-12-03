@@ -4198,14 +4198,22 @@ Static and per-file detectors return scanner hits and are assigned IDs by
 the scanner. Log and measured detectors consume the collected workflow,
 run, job, and pole data and return finding payloads. The collector assigns
 their IDs after the legacy findings and before shared sizing. Log detectors
-run only when the capture pass returned logs.
+run only when the capture pass returned logs. `CollectedRuns` also carries
+the scanner's job graph, a fetcher for one sampled job's log (absent when
+log collection is off), a hook that records a withheld check with its
+reason, whether the audited workflow tree differs from the sampled
+commit, and each workflow's config-era boundary with its content-era map, so
+a detector that reads today's YAML can count only runs that executed it. `collect_runs.py` registers itself under its module name, so a
+detector's dispatch-time `from collect_runs import ...` shares the running
+collector's state when it runs as a script.
 
 The ownership test checks every catalog ID against the legacy owners and
 the module records. Remove the legacy entries when migrating a pattern.
 A static or per-file record must be catalogued as `class: static`,
 because the per-file pass dispatches only those entries; a second test
 fails otherwise.
-OPT23 is the first migration.
+OPT23 is the first migration. OPT13's repeated and cold read-only build
+check (`opt13_repeated_builds`) is the first measured record.
 
 ## 13. Cross-references
 

@@ -1365,8 +1365,63 @@ production build may be deleted.
 
 The catalog metadata stays static because the broad "does this job need its
 build?" judgment remains manual and is still disclosed as an uncovered scanner
-pattern. Only the fully proven exception above becomes a data-driven finding
-during collection.
+pattern. Collection also recognizes two measured forms:
+
+- **Repeated build behind a dependency.** A completed job and an upstream
+  `needs:` job ran the same literal build in the same directory and workflow
+  run. Filter order does not change the target set. When the repeated build's
+  log reports all tasks cached, report it as cache-restore only. If the two
+  builds declare different environment variables (cache access mode and
+  credentials aside), the outputs may differ, so only executions whose own
+  log reports every task cached are counted, and the finding is withheld when
+  none do. At most eight executions are checked; later ones are not counted
+  and the evidence says how many were left out. A different runner, container, checkout or setup step (such as a
+  Node version), or a matrix expression in one of them, withholds it too.
+- **Cold build with a read-only remote cache.** A job began the same build
+  before a writable-cache producer finished on the same PR or branch commit.
+  The workflows have the same, readable trigger declaration, the builds
+  share their runner, setup steps, cache location and environment apart from
+  cache access mode and credentials, and the reader's own
+  build log must report cache misses. A CLI flag such as Turbo's
+  `--remote-only` alone does not distinguish read-only from read-write.
+
+Both forms read the build inputs from the current workflow file, so they
+count only runs that executed that file: the run's head commit carries the
+current workflow content, or the run started after the file's last change.
+When no sampled build qualifies, or the last change cannot be read, the check
+is withheld and disclosed.
+
+For both forms, the observed step median is a ceiling. The runner-minute
+ceiling sums every repeating leg in a run, so a four-shard matrix counts four
+builds. A repeated build bounds the wall-clock saving only when its job
+finished last in every sampled run. A cold reader claims no wall-clock
+saving, because ordering it after the writer can lengthen its workflow.
+Check whether the jobs can share an artifact before removing repeated work. Always keep tests
+that exercise bundles, CJS imports, generated declarations, or built CLIs on
+the built path. For a cold reader, measure a warm run before deciding whether
+ordering it after the writer helps. Any additional serialization can consume
+the saving.
+
+An OPT13 row without measured axes takes the shared direct sizing model with
+a 90-second per-run placeholder, and the cache-proof check reads at most eight
+job logs:
+
+```json report-defaults-contract
+{
+  "opt13-cache-proof-log-cap": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt13_repeated_builds.py:_OPT13_CACHE_PROOF_LOG_CAP": 8
+    }
+  },
+  "opt13-static-fallback": {
+    "decision": "ten-percent-sizing-rules",
+    "sources": {
+      "detectors/opt13_repeated_builds.py:_OPT13_STATIC_FALLBACK_S": 90.0
+    }
+  }
+}
+```
 
 **Fix**: Safest first, add a runtime-only build target for the lint/test job and
 keep one full build for the same package in the artifact or validation job.
@@ -2751,6 +2806,61 @@ The table carries no seconds and no modeled saving. Time the settings on the rep
 - openclaw/crabbox [#2455](https://github.com/openclaw/crabbox/pull/2455) opted independent subtests into parallel execution in its slow checkpoint and installer tests.
 
 **Risk**: **MEDIUM**. More workers can expose tests that share state, which shows up as new flakes; the serial lane and the guardrail contain that.
+
+---
+
+### OPT115 — One Test File Sets a Parallel Test Step's Wall Time
+
+<!-- METADATA
+pattern: OPT115
+impact: MEDIUM
+class: data-driven
+detector: parallel-test-file-dominance
+affected_files: ".github/workflows/*.yml,.github/workflows/*.yaml,**/*.test.*,**/*.spec.*"
+fix_strategy: split-dominant-test-file
+title_template: "One Test File Sets a Parallel Test Step's Wall Time"
+-->
+
+A worker takes one test file at a time. If one file finishes long after the
+others, the step makes the other workers wait even though the runner is still
+allocated.
+
+**Detection**: Read Vitest or Jest file timings from the same captured step as
+a literal multi-worker invocation, including one continued over several script
+lines. The step's timing comes from the timeline entry named by the workflow
+step's `name:`, or `Run <command>` when it has none. The longest file must
+account for at least 70% of the measured step wall and take at least twice the
+next timed file's time. Jest leaves files under its slow-test threshold
+untimed; those count as shorter than every timed file. Withhold for unknown
+worker counts, a file row that cannot be read, duplicate rows, and a step that
+cannot be matched to one timeline entry.
+
+**Modeled sizing**: Keep time outside the longest file's active window in the
+estimate. Redistributed tests take at least the larger of total file time
+divided by workers and the longest single case. File-only logs cannot size
+the case floor, so the resulting per-run runner-second saving is a ceiling.
+No extra workers or runners are added. Rebench before claiming a measured
+saving or projecting it across the month.
+
+**Review options**: Split the slow file and move common case bodies into a
+helper, or distribute generated cases into more files than workers. Keep the
+worker count unchanged. Verify each case owns its schema, key prefix, or
+temporary directory. If moving cases out of one file changes module sharing,
+enable per-file isolation and compare timing and results.
+
+```json report-defaults-contract
+{
+  "parallel-file-dominance": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt115_dominant_test_file.py:MIN_STEP_SHARE": 0.7,
+      "detectors/opt115_dominant_test_file.py:MIN_NEXT_FILE_RATIO": 2,
+      "detectors/opt115_dominant_test_file.py:MIN_PARALLEL_WORKERS": 2,
+      "detectors/opt115_dominant_test_file.py:MIN_TIMED_FILES": 2
+    }
+  }
+}
+```
 
 ---
 
@@ -6997,7 +7107,11 @@ title_template: "Per-file test isolation rebuilds the shared module graph for ev
 
 **TL;DR**: Your slowest test job spends more time re-importing the app for each test file than running the tests — because the runner isolates every file and each one rebuilds the same expensive module graph from scratch.
 
-**Scope: vitest only.** The mechanism is vitest's `isolate` option, which defaults to `true` and gives every test file a fresh module registry. Other runners are deliberately out of scope here rather than guessed at: jest's per-file module registry is not configurable the same way (`--runInBand` and `maxWorkers` change *where* files run, not whether the registry is rebuilt), and the pytest equivalents (`pytest-forked`, `pytest-xdist --dist` modes) have different semantics again. Startup paid per test case (a subprocess per case) or per test binary, on any runner, is a different mechanism and is [OPT85](#opt85--tests-run-in-many-processes-instead-of-one). A narrower, correct pattern beats a broad, wrong one; widen this entry only with verified config facts for the runner being added. The vm pools (`vmThreads`, `vmForks`) cannot turn isolation off at all, so a suite on one of them never gets this lever.
+**Scope: Vitest and pytest.** Vitest's default per-file isolation gives each file
+a fresh module registry. Pytest startup and collection use different semantics and
+are described separately below. Jest runs each file in its own module registry
+regardless of worker count. Per-case or per-binary process startup is [OPT85](#opt85--tests-run-in-many-processes-instead-of-one). Vitest VM pools
+cannot turn isolation off and never receive that lever.
 
 **Anti-pattern**: A vitest suite on the measured critical path whose `import` phase exceeds its `tests` phase. Every test file re-resolves, re-transforms and re-executes the same shared graph — an ORM entity registry, a GraphQL schema build, decorator registration, a DI container — and with hundreds of files in a shard that setup is paid hundreds of times. The tests themselves are not the cost; re-reaching the starting line is.
 
@@ -7044,6 +7158,50 @@ Three deliberate limits follow from reading a config as text rather than executi
 **Risk**: **HIGH** — correctness exposure. NEVER list as a quick win.
 
 ---
+
+#### Pytest startup and collection
+
+Read the per-line timestamps from the slowest session in the captured log.
+Startup runs from the session banner to `collected N items` or xdist's
+`N workers [M items]`. Tests run from there to the session summary. Startup
+must exceed 30 seconds and exceed the test segment. The observed startup
+time is a saving ceiling until a benchmark validates the actual change.
+Missing boundaries, quiet output or a truncated session withhold sizing.
+When the dominant measured step is outside test work, the result is a
+secondary observation with no pole credit.
+
+Read source-attributed xdist and plugin options from `pyproject.toml`,
+`pytest.ini`, `setup.cfg` and `tox.ini`. Report module-level app-factory or
+`create_all` calls in root `conftest.py` as leads to inspect. pytest imports
+the root `conftest.py` and installed plugins while configuring, before the
+session banner, so that work is outside the measured startup segment. These
+facts do not control the log timing gate.
+
+1. Profile imports first with [`python -X importtime`](https://docs.python.org/3/using/cmdline.html#cmdoption-X).
+2. Defer expensive initialization until a test actually uses it.
+3. Disable unneeded plugins with [`-p no:<name>`](https://docs.pytest.org/en/stable/how-to/plugins.html#deactivating-unregistering-a-plugin-by-name)
+   and turn off unused telemetry or tracing exporters.
+4. Consider a warm parent and [`gc.freeze()`](https://docs.python.org/3/library/gc.html#gc.freeze)
+   only after measuring. Forking after threads start can deadlock. Re-create
+   DB and HTTP clients and verify thread, handle and random-state isolation.
+   Run tests in random order over representative PR traffic before rollout.
+5. Narrow discovery through `testpaths` and `norecursedirs`, or use
+   `--import-mode=importlib` when the package layout supports it.
+
+[xdist workers collect independently](https://pytest-xdist.readthedocs.io/en/latest/how-it-works.html).
+Keep setup that tests depend on and compare the collected and executed test
+counts before and after every change.
+
+```json report-defaults-contract
+{
+  "test-startup-floor": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "pytest_startup.py:OPT78_STARTUP_FLOOR_S": 30.0
+    }
+  }
+}
+```
 
 ---
 

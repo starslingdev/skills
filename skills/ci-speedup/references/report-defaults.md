@@ -91,6 +91,17 @@ room for incomplete or ineligible commits before reaching the target.
 centralizes the cap in `pr_sample_contract.py`. Approve the API cost ceiling
 together with the sample target; the value remains awaiting owner approval.
 
+**Elapsed sampling window (#533, #547):** off by default. With
+`--min-sample-days N`, the early stop also waits until the first and last
+sampled PR commits are at least N elapsed days apart, within the same 12 pages
+and job-list read cap (1,200, or the smaller cap a REST quota budget sets). The
+"PR gate sample" data-basis row then names the requested window and the limit
+that stopped the sample. The request estimate prices that whole job-list cap
+for such a run. Proposed: **keep it off by
+default, with no default day count.**
+
+**Approval status:** awaiting owner approval.
+
 ### `config-era-boundary`
 
 **Current value:** a post-change era needs 6 observations to stand alone
@@ -312,6 +323,32 @@ on checks most likely to shape the report.
 
 **Proposed decision:** **Keep 10 shallow runs and 12 deepened checks.** Both
 values remain awaiting owner approval.
+
+### `rest-quota-budget`
+
+**Current value:** before collecting, the data pass reads the remaining REST
+core quota and plans its sample within half of it
+(`request_estimate.REST_BUDGET_DEFAULT_DIVISOR`). With
+`--accept-request-estimate` it may plan for all but 1 request
+(`request_estimate.REST_BUDGET_ACCEPTED_RESERVE`). When the planned sample does
+not fit, the per-workflow run sample and the PR job-list read cap shrink
+together, and the collector stops at the planned request count. When the quota
+cannot be read, the normal sample runs without a request budget.
+
+**Report statements:** the provenance line "REST quota reduced the sample",
+the PR-sample job-list read cap, every per-workflow P50/P90 drawn from the
+shortened run sample, and the coverage disclosure when the budget stops
+collection.
+
+**Reason:** The REST quota is shared with every other tool the user runs. Half
+of it leaves the user room to keep working; the explicit acceptance spends more
+only on the user's yes.
+
+**Proposed decision:** **Keep half of the remaining quota by default and a
+1-request reserve after acceptance.** #545 introduced both values; they remain
+awaiting owner approval.
+
+**Approval status:** awaiting owner approval.
 
 ### `required-suite-eligibility`
 
@@ -629,7 +666,9 @@ seconds;
 OPT84: 0% minimum share and 20 seconds, and 15% of the pole for its
 install row (npm, pnpm or Yarn install to `bun install`); OPT106: OPT83's
 15% and 20 seconds for a runtime-loader step on the default (unsized) path, and
-30 seconds and 20% of the job wall for a profiled loader; OPT108: a successful
+30 seconds and 20% of the job wall for a profiled loader; OPT13: at most 8
+execution logs checked for a cache proof when a repeated build's environment
+differs from its dependency's, with later executions not counted; OPT108: a successful
 comment-triggered run under 30 seconds counts as a rejected comment (the drill's
 self-skip floor, `_NOOP_FLOOR_S`), and at least 3 such runs must be priced
 before its runner-minute saving is credited.
@@ -1125,6 +1164,13 @@ implementation lands.
       "collect_runs.py:_RARE_PRESENCE_MIN_PR": 6,
       "verify_report.py:_VR_RARE_PRESENCE_FRAC": 0.5,
       "verify_report.py:_VR_RARE_PRESENCE_MIN_PR": 6
+    }
+  },
+  "rest-quota-budget": {
+    "decision": "rest-quota-budget",
+    "sources": {
+      "request_estimate.py:REST_BUDGET_ACCEPTED_RESERVE": 1,
+      "request_estimate.py:REST_BUDGET_DEFAULT_DIVISOR": 2
     }
   },
   "runner-minute-budget": {

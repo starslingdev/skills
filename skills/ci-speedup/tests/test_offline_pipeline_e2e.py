@@ -2116,6 +2116,243 @@ def _collect_in_process(tmp_path, monkeypatch, edit_fixtures=None):
     return cr.collect(json.loads(scan.stdout), _REPO, 20, root=repo_root)
 
 
+@pytest.mark.parametrize("shape", ["same", "different_targets", "writable", "unrecognized_log",
+                                   "stale_config", "content_current"])
+def test_opt13_collects_repeat_and_cold_sibling_builds(tmp_path, monkeypatch, shape):
+    from datetime import datetime, timedelta
+
+    root = tmp_path / "repo"
+    _init_repo(root)
+    fixtures = _replay_dir(tmp_path)
+    command = "pnpm turbo build --filter=app --filter=shared"
+    same_build = ("pnpm turbo build --filter=unrelated" if shape == "different_targets" else
+                  "pnpm turbo build --filter=shared --filter app")
+    cache_mode = "remote:rw" if shape == "writable" else "remote:r"
+    (root / _CHAINED).write_text(f"""name: Chained
+on: pull_request
+jobs:
+  prep:
+    runs-on: ubuntu-latest
+    env:
+      TURBO_CACHE: remote:rw
+    steps:
+      - run: {command}
+  verify:
+    runs-on: ubuntu-latest
+    needs: prep
+    steps:
+      - run: {same_build}
+      - run: pnpm vitest run
+""")
+    (root / ".github/workflows/ci.yml").write_text(f"""name: CI
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      TURBO_CACHE: {cache_mode}
+    steps:
+      - run: {same_build}
+      - run: pnpm test:bundle
+""")
+    subprocess.run(["git", "add", "--", _CHAINED, ".github/workflows/ci.yml"],
+                   cwd=root, check=True)
+    subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                    "commit", "-qm", "configure build commands"], cwd=root, check=True)
+
+    def build_step(job, run, duration):
+        start = job["started_at"]
+        end = (datetime.fromisoformat(start.replace("Z", "+00:00")) + timedelta(seconds=duration)
+               ).isoformat().replace("+00:00", "Z")
+        job["steps"] = [{
+            "name": f"Run {run}", "number": 1,
+            "started_at": start, "completed_at": end,
+            "status": "completed", "conclusion": "success",
+        }]
+
+    for pattern, names in (("700*", {"prep": (command, 70), "verify": (same_build, 34)}),
+                           ("500*", {"test": (same_build, 52)})):
+        for path in fixtures.glob(f"repos_synthetic_repo_actions_runs_{pattern}_jobs_per_page_100.json"):
+            data = json.loads(path.read_text())
+            for job in data["jobs"]:
+                if job["name"] not in names:
+                    continue
+                run, duration = names[job["name"]]
+                build_step(job, run, duration)
+                log_name = cr._fixture_name(
+                    f"repos/{_REPO}/actions/jobs/{job['id']}/logs", "txt")
+                cached = 0 if job["name"] == "test" else 3
+                counts = ("" if job["name"] == "test" and shape == "unrecognized_log"
+                          else f"Cached:    {cached} cached, 3 total\n")
+                (fixtures / log_name).write_text(
+                    f"##[group]Run {run}\n{run}\n##[endgroup]\n"
+                    f"Tasks:    3 successful, 3 total\n{counts}")
+            path.write_text(json.dumps(data))
+
+    for path in fixtures.glob("repos_synthetic_repo_actions_workflows_1003_runs_*.json"):
+        data = json.loads(path.read_text())
+        for run in data.get("workflow_runs", []):
+            number = {"aa": 1, "b2": 2, "b3": 3}[run["head_sha"][-2:]]
+            run["pull_requests"] = [{"number": number}]
+        path.write_text(json.dumps(data))
+
+    skill_sha = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=_SCRIPTS, text=True).strip()
+    scan = subprocess.run(
+        [sys.executable, str(_SCRIPTS / "scan.py"), "--root", str(root), "--repo", _REPO,
+         "--skill-commit-sha", skill_sha], capture_output=True, text=True, timeout=60)
+    assert scan.returncode == 0, scan.stderr
+    monkeypatch.setenv("CI_SPEEDUP_GH_FIXTURES", str(fixtures))
+    monkeypatch.delenv("CI_SPEEDUP_GH_RECORD", raising=False)
+    # Each workflow's last change: before every sampled run (June), or after
+    # them all for the stale shape, whose runs executed an older file.
+    boundary = "2026-12-01T00:00:00Z" if shape == "stale_config" else "2026-01-01T00:00:00Z"
+    # content_current: the chained workflow changed mid-sample. Its three earlier
+    # runs predate the merge date, but their head commits already carried the file.
+    chained_boundary = "2026-06-25T12:30:00Z" if shape == "content_current" else boundary
+    if shape == "content_current":
+        monkeypatch.setattr(cr, "_resolve_content_eras", lambda client, repo, wf, runs, *_: (
+            {str(run.get("head_sha")): "post" for run in runs}, {"basis": "content"}))
+    replayed = cr.GhClient.json
+
+    def with_history(self, endpoint, *args, **kwargs):
+        if endpoint.startswith(f"repos/{_REPO}/commits?path=.github/workflows/") and any(
+                f"path={path}&" in endpoint for path in (_CHAINED, ".github/workflows/ci.yml")):
+            date = chained_boundary if f"path={_CHAINED}&" in endpoint else boundary
+            return [{"sha": "c" * 40, "commit": {"committer": {"date": date}}}]
+        return replayed(self, endpoint, *args, **kwargs)
+
+    monkeypatch.setattr(cr.GhClient, "json", with_history)
+    doc = cr.collect(json.loads(scan.stdout), _REPO, 20, root=root, with_logs=True,
+                     data_dir=tmp_path / "logs")
+    builds = {fact["kind"]: fact for finding in doc["findings"]
+              if finding["pattern"] == "OPT13"
+              and (fact := finding.get("opt13_workflow_build"))}
+    if shape == "different_targets":
+        assert builds == {}
+        return
+    if shape == "stale_config":
+        assert builds == {}
+        skipped = doc["data_sources"]["detectors_skipped"]
+        assert any("current workflow configuration" in row["reason"]
+                   and "OPT13" in row["detectors"] for row in skipped)
+        return
+    if shape in {"writable", "unrecognized_log"}:
+        assert set(builds) == {"repeat_after_needs"}
+        skipped = doc["data_sources"]["detectors_skipped"]
+        assert any("no recognizable task-cache counts" in row["reason"]
+                   and "OPT13" in row["detectors"] for row in skipped) == (
+                       shape == "unrecognized_log")
+        return
+    assert set(builds) == {"repeat_after_needs", "cold_read_only_sibling"}
+    # Content-proven current runs count even when they predate the merge date.
+    assert builds["repeat_after_needs"]["sampled_steps"] == 6
+    assert builds["repeat_after_needs"]["step_p50_s"] == 34
+    assert builds["repeat_after_needs"]["cache_state"] == "cache-restore only"
+    assert builds["cold_read_only_sibling"]["step_p50_s"] == 52
+    assert builds["cold_read_only_sibling"]["cache_misses"] == 3
+    findings_path = tmp_path / "findings.json"
+    findings_path.write_text(json.dumps(doc))
+    report_path = tmp_path / "report.md"
+    env = dict(os.environ)
+    report = _render(_SCRIPTS, findings_path, report_path, env)
+    assert "keep built-output tests on the built path" in report.lower()
+    verified = _verify(report_path, findings_path, env)
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+
+
+def test_bulk_graphql_preserves_the_replayed_gate_with_fewer_rest_reads(tmp_path, monkeypatch):
+    class CheckTransport(cr.GhClient):
+        use_bulk_graphql = False
+        rest_commits = []
+        rest_calls = []
+        batch_size = []
+        truncate_first = False
+
+        def _json_live(self, endpoint, allow_missing=False):
+            self.rest_calls.append(endpoint)
+            if "/check-runs?" in endpoint:
+                self.rest_commits.append(endpoint)
+            return super()._json_live(endpoint, allow_missing)
+
+        def _text_live(self, endpoint, allow_missing=False):
+            self.rest_calls.append(endpoint)
+            return super()._text_live(endpoint, allow_missing)
+
+        def graphql(self, query, variables=None):
+            requested = [(alias, (variables or {})[alias]) for alias in
+                         re.findall(r'(commit\d+): object\(oid: \$\1\)', query)]
+            if not requested:
+                return super().graphql(query, variables)
+            assert query.count("{") == query.count("}")
+            self.batch_size.append(len(requested))
+            self._bump(query=True)
+            owner = {}
+            for alias, sha in requested:
+                endpoint = f"repos/{_REPO}/commits/{sha}/check-runs?per_page=100"
+                fixture = Path(self._fixtures_dir) / cr._fixture_name(endpoint, "json")
+                if not fixture.is_file():
+                    owner[alias] = None
+                    continue
+                raw = json.loads(fixture.read_text())
+                nodes = [{
+                    "databaseId": row.get("id"), "name": row["name"],
+                    "status": row["status"].upper(),
+                    "conclusion": row["conclusion"].upper() if row.get("conclusion") else None,
+                    "startedAt": row.get("started_at"), "completedAt": row.get("completed_at"),
+                    "detailsUrl": row.get("details_url"),
+                } for row in raw["check_runs"]]
+                owner[alias] = {"oid": sha, "checkSuites": {
+                    "pageInfo": {"hasNextPage": self.truncate_first and alias == "commit0"},
+                    "nodes": [{"repository": {"id": "R_audited"}, "checkRuns": {
+                        "pageInfo": {"hasNextPage": False},
+                        "nodes": nodes,
+                    }}],
+                }}
+            return {"data": {"repository": {"id": "R_audited", **owner}}}
+
+    monkeypatch.setattr(cr, "GhClient", CheckTransport)
+    baseline = _collect_in_process(tmp_path / "rest", monkeypatch)
+    unbatched = len(CheckTransport.rest_commits)
+    baseline_rest_calls = len(CheckTransport.rest_calls)
+    assert unbatched == 3
+    CheckTransport.rest_commits.clear()
+    CheckTransport.rest_calls.clear()
+    CheckTransport.use_bulk_graphql = True
+    batched = _collect_in_process(tmp_path / "graphql", monkeypatch)
+    assert len(CheckTransport.rest_commits) == 0
+    assert len(CheckTransport.rest_calls) == baseline_rest_calls - unbatched
+    sampled_commits = batched["pr_critical_path"]["sampled_pr_count"]
+    assert len(CheckTransport.rest_calls) / sampled_commits <= 39
+    assert max(CheckTransport.batch_size) >= 2
+    assert batched["pr_critical_path"] == baseline["pr_critical_path"]
+    assert batched["findings"] == baseline["findings"]
+    CheckTransport.truncate_first = True
+    fallback = _collect_in_process(tmp_path / "truncated", monkeypatch)
+    assert len(CheckTransport.rest_commits) == 1
+    assert fallback["pr_critical_path"] == baseline["pr_critical_path"]
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=_SCRIPTS, text=True).strip()
+    # Freeze the checkout/run provenance and API count. The audit conclusions
+    # and every other rendered byte must be independent of the transport.
+    for doc in (baseline, batched):
+        doc["skill_commit_sha"] = sha
+        doc["scanned_at"] = baseline["scanned_at"]
+        for key in ("commit_sha", "timings"):
+            if key in baseline:
+                doc[key] = baseline[key]
+        doc["data_sources"]["gh_query_count"] = baseline["data_sources"]["gh_query_count"]
+    reports = []
+    for name, doc in (("rest", baseline), ("graphql", batched)):
+        findings_path = tmp_path / f"{name}-findings.json"
+        findings_path.write_text(json.dumps(doc))
+        report_path = tmp_path / f"{name}-report.md"
+        env = dict(os.environ)
+        reports.append(_render(_SCRIPTS, findings_path, report_path, env))
+        verified = _verify(report_path, findings_path, env)
+        assert verified.returncode == 0, verified.stdout + verified.stderr
+    assert reports[0] == reports[1]
+
+
 def _opt79_poles(doc):
     return [f for f in doc["findings"] if f.get("pattern") == "OPT79"
             and (f.get("cache_net_negative") or {}).get("kind")

@@ -219,7 +219,8 @@ def run_fixture(path: Path, monkeypatch, tmp_path: Path, *,
         scanned, recorded["repo"], max_runs=max_runs,
         shallow_runs=recorded.get("shallow_runs", 20),
         with_logs=True, data_dir=tmp_path / f"{path.name}-data",
-        created_before=recorded["captured_at"], root=repo_root)
+        created_before=recorded["captured_at"], root=repo_root,
+        min_sample_days=recorded.get("min_sample_days"))
     logs: dict[str, str] = {}
     steps: dict[str, dict] = {}
     mags: dict[str, dict] = {}
@@ -1653,6 +1654,212 @@ def test_script_step_resolves_only_a_plain_go_test_line(tmp_path, script, fires)
 def test_unrelated_step_with_package_lines_stays_quiet():
     assert cr._go_slow_test_results(
         _GO_PLAIN_LOG.format(command="python -m pytest")) == []
+
+
+@pytest.mark.parametrize(("workers", "file_seconds", "reporter", "fires"), [
+    (3, (480, 180, 60), "vitest", True),
+    (3, (480, 180, 60), "jest", True),
+    (3, (280, 260, 220), "vitest", False),
+    (3, (360, 190, 60), "vitest", False),
+    (3, (340, 100, 60), "vitest", False),
+    (1, (480, 180, 60), "vitest", False),
+    ("${{ inputs.workers }}", (480, 180, 60), "vitest", False),
+])
+def test_one_file_controls_a_parallel_test_step(
+        monkeypatch, tmp_path, workers, file_seconds, reporter, fires):
+    fixture = tmp_path / "parallel-test-files"
+    shutil.copytree(FIXTURE_ROOT / "serial-chain", fixture)
+    responses_path = fixture / "responses.json"
+    recorded = json.loads(responses_path.read_text(encoding="utf-8"))
+    command = (f"pnpm vitest run --file-parallelism --max-workers={workers}"
+               if reporter == "vitest" else f"pnpm jest --maxWorkers={workers}")
+    file_lines = [
+        (f"✓ src/{letter}.test.ts (12 tests) {seconds}s" if reporter == "vitest"
+         else f"PASS src/{letter}.test.ts ({seconds} s)")
+        for letter, seconds in zip("abc", file_seconds)
+    ]
+    for jobs in recorded["jobs"].values():
+        for job in jobs:
+            if job["name"] != "t32":
+                continue
+            start = datetime.fromisoformat(job["started_at"].replace("Z", "+00:00"))
+            end = (start + timedelta(seconds=510)).isoformat().replace("+00:00", "Z")
+            job["completed_at"] = end
+            job["steps"][0].update(name=f"Run {command}", completed_at=end)
+            recorded["logs"][str(job["id"])] = "\n".join([
+                f"{job['started_at']} ##[group]Run {command}",
+                f"{job['started_at']} {command}", f"{job['started_at']} ##[endgroup]",
+                *(f"{end} {line}" for line in file_lines),
+            ])
+    responses_path.write_text(json.dumps(recorded), encoding="utf-8")
+    run_root = tmp_path / "run"
+    run_root.mkdir()
+    doc, report, checks = run_fixture(fixture, monkeypatch, run_root)
+
+    hits = [row for row in doc["findings"] if row.get("pattern") == "OPT115"]
+    assert bool(hits) is fires, "expected one test file to control the parallel step"
+    if fires:
+        assert hits[0]["sizing_basis"] == "modeled"
+        assert hits[0]["modeled_step_saving_ceiling_s"] == 240.0
+        assert hits[0]["runner_min_saving"] is None
+        assert "runner-second saving: at most 240.0s per matching run, zero added" in report
+        assert "OPT115" in report
+        findings_path = run_root / fixture.name / "findings.json"
+        changed_cost = report.replace("zero added with 3", "2 added with 3", 1)
+        assert not vr.check_pole_not_reframed_as_hygiene(changed_cost, findings_path).ok
+    if isinstance(workers, str):
+        assert any(entry.get("leaf_fix_key") == "dominant-test-file-withheld"
+                   for entry in doc["data_bundle"]["logs"])
+    assert [check for check in checks if not check.skipped and not check.ok] == []
+
+
+def _run_opt115_step(monkeypatch, tmp_path, *, run, output, name=None, step_s=510,
+                     extra_steps=(), extra_jobs=""):
+    """Run one captured `t32` step through collect: GitHub's real log layout (header,
+    echoed script, `shell:` line, endgroup, then the runner's own output), the
+    workflow step with or without a `name:`, and the timeline's display name."""
+    fixture = tmp_path / "parallel-test-files"
+    shutil.copytree(FIXTURE_ROOT / "serial-chain", fixture)
+    script = run.splitlines()
+    header = f"Run {script[0].strip()}"
+    yaml_step = (f"      - name: {name}\n        run: |\n" if name
+                 else "      - run: |\n") + "".join(f"          {line}\n" for line in script)
+    workflow = fixture / "workflows" / "ci.yml"
+    workflow.write_text(workflow.read_text(encoding="utf-8").replace(
+        "      - run: make test-32\n", yaml_step) + extra_jobs, encoding="utf-8")
+    responses_path = fixture / "responses.json"
+    recorded = json.loads(responses_path.read_text(encoding="utf-8"))
+    for jobs in recorded["jobs"].values():
+        for job in jobs:
+            if job["name"] != "t32":
+                continue
+            start = datetime.fromisoformat(job["started_at"].replace("Z", "+00:00"))
+            end = (start + timedelta(seconds=step_s)).isoformat().replace("+00:00", "Z")
+            job["completed_at"] = end
+            job["steps"][0].update(name=name or header, completed_at=end)
+            job["steps"] += [dict(job["steps"][0], name=extra) for extra in extra_steps]
+            recorded["logs"][str(job["id"])] = "\n".join([
+                f"{job['started_at']} ##[group]{header}",
+                *(f"{job['started_at']} {line}" for line in script),
+                f"{job['started_at']} shell: /usr/bin/bash -e {{0}}",
+                f"{job['started_at']} ##[endgroup]",
+                *(f"{end} {line}" for line in output),
+            ])
+    responses_path.write_text(json.dumps(recorded), encoding="utf-8")
+    run_root = tmp_path / "run"
+    run_root.mkdir()
+    doc, report, checks = run_fixture(fixture, monkeypatch, run_root)
+    return [row for row in doc["findings"] if row.get("pattern") == "OPT115"], doc, checks
+
+
+_JEST_TAIL = [
+    "Test Suites: 23 passed, 23 total",
+    "Tests:       402 passed, 402 total",
+    "Snapshots:   0 total",
+    "Time:        509.874 s",
+    "Ran all test suites.",
+]
+
+
+def test_named_jest_step_with_a_dominant_file_fires(monkeypatch, tmp_path):
+    """Greptile P1 (#548): a `run:` step with a `name:` is timed under that name, not
+    under `Run <command>`. Real Jest output prints a time only for files over the slow
+    threshold, so the fast files are untimed rows."""
+    hits, _doc, checks = _run_opt115_step(
+        monkeypatch, tmp_path, name="Run tests", run="pnpm jest --maxWorkers=3",
+        output=["PASS src/db/migrations.test.ts (480.12 s)",
+                "PASS src/api/users.test.ts (180.4 s)",
+                *(f"PASS src/unit/u{index}.test.ts" for index in range(20)),
+                "PASS src/__tests__/format.js", *_JEST_TAIL])
+    assert len(hits) == 1, "a named step's file timings were never joined to its step"
+    assert hits[0]["parallel_test_file"]["file_s"] == 480.12
+    assert [check for check in checks if not check.skipped and not check.ok] == []
+
+
+def test_named_step_with_an_ambiguous_join_is_withheld(monkeypatch, tmp_path):
+    """Two timeline steps carry the joined name: the step is not identified."""
+    fixture_hits, _doc, _checks = _run_opt115_step(
+        monkeypatch, tmp_path, name="Run tests", run="pnpm jest --maxWorkers=3",
+        extra_steps=["Run tests"],
+        output=["PASS src/a.test.ts (480 s)", "PASS src/b.test.ts (180 s)", *_JEST_TAIL])
+    assert fixture_hits == []
+
+
+def test_another_jobs_templated_step_name_does_not_hide_the_finding(
+        monkeypatch, tmp_path):
+    """Greptile P1 (#548): the name lookup read every job, so a templated `name:`
+    on the same command in ANOTHER job emptied the captured job's match."""
+    hits, _doc, _checks = _run_opt115_step(
+        monkeypatch, tmp_path, run="pnpm jest --maxWorkers=3",
+        output=["PASS src/a.test.ts (480 s)", "PASS src/b.test.ts (180 s)", *_JEST_TAIL],
+        extra_jobs=("  node-matrix:\n    runs-on: ubuntu-latest\n"
+                    "    strategy:\n      matrix:\n        node: [20, 22]\n"
+                    "    steps:\n      - name: Tests ${{ matrix.node }}\n"
+                    "        run: pnpm jest --maxWorkers=3\n"))
+    assert len(hits) == 1, "another job's step name suppressed this job's finding"
+
+
+@pytest.mark.parametrize("rows", [
+    # A path with a space is a real file the comparison must count (480 vs 400).
+    ["PASS src/a.test.ts (480 s)", "PASS src/slow suite/b.test.ts (400 s)",
+     "PASS src/c.test.ts (180 s)"],
+    # A failing file still ran for its printed time.
+    ["PASS src/a.test.ts (480 s)", "FAIL src/b.test.ts (400 s)",
+     "PASS src/c.test.ts (180 s)"],
+    # A row whose timing cannot be read leaves the file set incomplete.
+    ["PASS src/a.test.ts (480 s)", "PASS src/b.test.ts (6 m 40 s)",
+     "PASS src/c.test.ts (180 s)"],
+])
+def test_partial_jest_file_set_does_not_fake_dominance(monkeypatch, tmp_path, rows):
+    """Greptile P1 (#548): dropping a row it cannot parse turned a 1.2x ratio into
+    2.7x. Every file row counts, or the step is withheld."""
+    hits, _doc, _checks = _run_opt115_step(
+        monkeypatch, tmp_path, run="pnpm jest --maxWorkers=3", output=[*rows, *_JEST_TAIL])
+    assert hits == []
+
+
+def test_partial_vitest_file_set_does_not_fake_dominance(monkeypatch, tmp_path):
+    hits, _doc, _checks = _run_opt115_step(
+        monkeypatch, tmp_path, run="pnpm vitest run --max-workers=3",
+        output=[" RUN  v3.2.4 /work/app", "",
+                " ✓ src/a.test.ts (12 tests) 480.01s",
+                " ❯ src/slow suite/b.test.ts (5 tests | 1 failed) 400.20s",
+                " ✓ src/c.test.ts (9 tests) 180.00s", "",
+                " Test Files  1 failed | 2 passed (3)",
+                "      Tests  1 failed | 25 passed (26)",
+                "   Duration  509.90s (transform 1.20s, setup 0ms, collect 3.10s, "
+                "tests 1060.21s, environment 0ms, prepare 0.90s)"])
+    assert hits == []
+
+
+def test_multiline_vitest_step_from_the_issue_fires(monkeypatch, tmp_path):
+    """The issue's own shape: a `run: |` block continued with backslashes, and
+    Vitest's default reporter (v3 prints seconds, v1 milliseconds)."""
+    hits, _doc, checks = _run_opt115_step(
+        monkeypatch, tmp_path,
+        run="pnpm vitest run --file-parallelism --max-workers=3 \\\n"
+            "  src/a.test.ts src/b.test.ts src/c.test.ts",
+        output=[" RUN  v1.6.0 /work/app", "",
+                " ✓ src/a.test.ts  (12 tests) 480012ms",
+                " ✓ src/b.test.ts  (5 tests) 180004ms",
+                " ✓ src/c.test.ts  (9 tests) 60001ms", "",
+                " Test Files  3 passed (3)", "      Tests  26 passed (26)",
+                "   Duration  509.90s"])
+    assert len(hits) == 1, "the issue's multi-line vitest step was not read"
+    assert hits[0]["parallel_test_file"]["workers"] == 3
+    assert [check for check in checks if not check.skipped and not check.ok] == []
+
+
+def test_pytest_xdist_step_stays_quiet(monkeypatch, tmp_path):
+    """pytest-xdist prints per-test results and one session total, never per-file
+    timings: there is no file-level evidence to read, so nothing fires."""
+    hits, _doc, _checks = _run_opt115_step(
+        monkeypatch, tmp_path, run="python -m pytest -n 3 tests/",
+        output=["============================= test session starts ==============================",
+                "created: 3/3 workers", "3 workers [26 items]", "",
+                "........................                                                 [100%]",
+                "============================= 26 passed in 509.87s (0:08:29) ============================="])
+    assert hits == []
 
 
 def test_plain_go_test_output_routes_through_collect_with_passing_checks(
@@ -4330,6 +4537,37 @@ def test_pr_sample_marks_commit_partial_when_any_run_job_fetch_fails(
     assert [check for check in checks if not check.skipped and not check.ok] == []
 
 
+@pytest.mark.parametrize(("days", "stop"), [
+    (6, "target_met"), (10, "candidates_exhausted"),
+])
+def test_pr_sample_walks_for_requested_elapsed_window(monkeypatch, tmp_path, days, stop):
+    fixture = _busy_pr_sample_fixture(tmp_path, extended=True)
+    responses_path = fixture / "responses.json"
+    recorded = json.loads(responses_path.read_text(encoding="utf-8"))
+    recorded["min_sample_days"] = days
+    row = recorded["workflows"][0]["run_pages"][-1][-1]
+    for obj in (row, recorded["jobs"][str(row["id"])][0]):
+        for key in ("created_at", "run_started_at", "updated_at", "started_at", "completed_at"):
+            if key in obj:
+                obj[key] = obj[key].replace("2026-01-21", "2026-01-18")
+    responses_path.write_text(json.dumps(recorded), encoding="utf-8")
+    run_root = tmp_path / "run-elapsed-window"
+    run_root.mkdir()
+
+    doc, report, checks = run_fixture(fixture, monkeypatch, run_root)
+
+    cp = doc["pr_critical_path"]
+    assert cp["sample_stop_reason"] == stop
+    assert cp["sample_min_elapsed_days"] == days
+    assert cp["sample_span_first"].startswith("2026-01-18")
+    assert f"minimum elapsed window: {days} days" in report
+    assert [check for check in checks if not check.skipped and not check.ok] == []
+
+    findings_path = run_root / fixture.name / "findings.json"
+    tampered = report.replace(f"; minimum elapsed window: {days} days", "", 1)
+    assert not vr.check_pr_sample_stop_reason(tampered, findings_path).ok
+
+
 def test_pr_sample_recomputes_span_after_workflow_era_scope(
         monkeypatch, tmp_path):
     fixture = _busy_pr_sample_fixture(tmp_path, extended=True)
@@ -4560,8 +4798,9 @@ def test_pr_sample_page_cap_and_offline_query_budget_are_pinned(
     assert [check for check in full_checks if not check.skipped and not check.ok] == []
 
 
+@pytest.mark.parametrize("min_days", [None, 24])
 def test_pr_sample_job_list_reads_stop_at_the_shared_contract_cap(
-        monkeypatch, tmp_path):
+        monkeypatch, tmp_path, min_days):
     fixture = _pr_sample_fixture(tmp_path, second_page=False)
     responses_path = fixture / "responses.json"
     recorded = json.loads(responses_path.read_text(encoding="utf-8"))
@@ -4604,6 +4843,8 @@ def test_pr_sample_job_list_reads_stop_at_the_shared_contract_cap(
     sibling["run_pages"] = [sibling_page]
     recorded["workflows"].append(sibling)
     recorded["jobs"] = jobs
+    if min_days is not None:
+        recorded["min_sample_days"] = min_days
     responses_path.write_text(json.dumps(recorded), encoding="utf-8")
     run_root = tmp_path / "run-job-list-cap"
     run_root.mkdir()
@@ -4624,6 +4865,9 @@ def test_pr_sample_job_list_reads_stop_at_the_shared_contract_cap(
     assert cp["sample_stop_reason"] == "job_list_cap"
     assert [c for c in checks if not c.skipped and not c.ok] == []
     assert "1200 of at most 1200; cap reached" in report
+    if min_days is not None:
+        assert cp["sample_complete"] is False
+        assert f"minimum elapsed window: {min_days} days" in report
 
 
 def test_pr_sample_does_not_treat_fallback_as_target_through_full_pipeline(
@@ -5023,3 +5267,150 @@ def test_all_short_unscoped_sample_keeps_its_most_frequent_last_finisher(
     assert "`gate`" in report
     failures = [check for check in checks if not check.skipped and not check.ok]
     assert failures == [], [(check.name, check.detail) for check in failures]
+
+
+@pytest.mark.parametrize(("mode", "expected"), [
+    ("positive", "pytest-startup-collection"),
+    ("xdist", "pytest-startup-collection"),
+    ("short", None),
+    ("tests-dominate", None),
+    ("quiet", "pytest-startup-bound"),
+    ("build-dominant", "pytest-startup-collection"),
+    ("colored", "pytest-startup-collection"),
+    ("all-skipped", "pytest-startup-collection"),
+])
+def test_pytest_startup_leaf_distinguishes_observed_segments(
+        monkeypatch, tmp_path, mode, expected):
+    fixture = tmp_path / "pytest-startup"
+    shutil.copytree(FIXTURE_ROOT / "serial-chain", fixture)
+    (fixture / "pytest.ini").write_text(
+        "[pytest]\naddopts = -n 2 --dist load -p no:telemetry\n", encoding="utf-8")
+    (fixture / "conftest.py").write_text(
+        "from server import create_app\napp = create_app()\n", encoding="utf-8")
+    responses_path = fixture / "responses.json"
+    recorded = json.loads(responses_path.read_text(encoding="utf-8"))
+    renders = []
+    for jobs in recorded["jobs"].values():
+        for job in jobs:
+            if job["name"] != "t32":
+                continue
+            command = "npm run build" if mode == "build-dominant" else "pytest -q" if mode == "quiet" else "pytest"
+            job["steps"][0]["name"] = f"Run {command}"
+            start = datetime.fromisoformat(job["started_at"].replace("Z", "+00:00"))
+
+            def stamp(seconds):
+                return (start + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
+
+            startup = 20 if mode == "short" else 65
+            running = 80 if mode == "tests-dominate" else 12
+            banner = "============================= test session starts =============================="
+            collection = "2 workers [14 items]" if mode == "xdist" else "collected 14 items"
+            wall = startup + running
+            # Real pytest output: a session of 60s or more ends with `(H:MM:SS)`.
+            shown = f"{wall:.2f}s" + (f" ({timedelta(seconds=int(wall))})" if wall >= 60 else "")
+            outcome = "14 skipped" if mode == "all-skipped" else "14 passed"
+            summary = f"============================= {outcome} in {shown} =============================="
+            rows = [(0, f"##[group]Run {command}"), (0, command), (0, "##[endgroup]")]
+            if mode != "quiet":
+                rows.extend([(1, banner), (1 + startup, collection)])
+            rows.append((1 + startup + running, summary))
+            if mode == "positive":
+                rows.extend([(100, banner), (180, collection), (190, summary)])
+            if mode == "colored":
+                # `pytest --color=yes`: bold banner and collection, green summary.
+                rows = [(seconds, f"\x1b[1m{line}\x1b[0m" if line in {banner, collection}
+                         else f"\x1b[32m{line}\x1b[0m" if line == summary else line)
+                        for seconds, line in rows]
+            recorded["logs"][str(job["id"])] = "\n".join(
+                f"{stamp(seconds)} {line}" for seconds, line in rows)
+            renders.append({seconds: f"{stamp(seconds)} {line}" for seconds, line in rows})
+    responses_path.write_text(json.dumps(recorded), encoding="utf-8")
+    run_root = tmp_path / "run"
+    run_root.mkdir()
+
+    doc, report, checks = run_fixture(fixture, monkeypatch, run_root)
+    startup_leaves = [
+        entry["leaf_fix_key"] for entry in (doc.get("data_bundle") or {}).get("logs", [])
+        if str(entry.get("leaf_fix_key") or "").startswith("pytest-startup-")
+    ]
+    assert startup_leaves == ([expected] if expected else []), mode
+    if mode == "quiet":
+        assert "OPT78 withheld" in report
+        assert "collection boundary" in report
+    elif expected:
+        assert ("80.0s" if mode == "positive" else "65.0s") in report
+        if mode == "colored":
+            assert "[1m" not in report and "[32m" not in report and "[0m" not in report
+        if mode == "build-dominant":
+            assert "secondary observation" in report.lower()
+        else:
+            assert "no:telemetry" in report
+            assert "conftest.py" in report
+            # pytest imports the root conftest.py while configuring, before the session
+            # banner, so its cost is outside the measured startup segment.
+            assert "runs before the session banner" in report
+        assert "14 items" in report
+        findings_path = run_root / fixture.name / "findings.json"
+        tampered = report.replace("14 items", "141 items")
+        assert not vr.check_detector_leaf_agrees_with_dominant_category(tampered, findings_path).ok
+        if mode == "positive":
+            # Quoting the shorter session, with arithmetic that agrees with its own
+            # boundaries, must still fail: the verifier rebuilds the sessions from the
+            # captured log and requires the longest one.
+            shorter = report
+            rendered = next(r for r in renders if r[100] in report)
+            for longer_at, shorter_at in ((100, 1), (180, 66), (190, 78)):
+                assert rendered[longer_at] in shorter
+                shorter = shorter.replace(rendered[longer_at], rendered[shorter_at])
+            shorter = shorter.replace(
+                "observed at 80.0s, followed by 10.0s of tests",
+                "observed at 65.0s, followed by 12.0s of tests")
+            assert not vr.check_detector_leaf_agrees_with_dominant_category(
+                shorter, findings_path).ok
+    assert [check for check in checks if not check.skipped and not check.ok] == []
+
+
+def test_pytest_startup_verifier_enforces_the_thirty_second_floor(tmp_path):
+    body = "\n".join([
+        "- pytest startup and collection observed at 25.0s, followed by 10.0s of tests.",
+        "    2026-01-28T00:17:00Z ============================= test session starts ==============================",
+        "    2026-01-28T00:17:25Z collected 14 items",
+        "    2026-01-28T00:17:35Z ============================= 14 passed in 35.00s ==============================",
+    ])
+    problem = vr._pytest_startup_evidence_error(body, "ci.yml", "t32", tmp_path / "absent.json")
+    assert "30s" in problem
+    assert vr._pytest_startup_evidence_error(
+        body.replace("25.0s", "45.0s").replace("00:17:25Z", "00:17:45Z")
+            .replace("00:17:35Z", "00:17:55Z"),
+        "ci.yml", "t32", tmp_path / "absent.json") == ""
+
+
+def test_a_budget_reduced_job_read_cap_verifies_without_a_run_py_estimate(
+        monkeypatch, tmp_path):
+    """collect_runs.py alone stamps the reduced cap's disclosure facts (no
+    run.py estimate). The verifier accepts them when the report discloses the
+    reduction, and still rejects the same facts without the disclosure."""
+    fixture = _busy_pr_sample_fixture(tmp_path)
+    run_root = tmp_path / "run-budget-reduced-cap"
+    run_root.mkdir()
+    _, report, _ = run_fixture(fixture, monkeypatch, run_root)
+    findings_path = run_root / fixture.name / "findings.json"
+    doc = json.loads(findings_path.read_text(encoding="utf-8"))
+    cp = doc["pr_critical_path"]
+    reduced_cap = cp["sample_job_list_reads"] + 1
+    assert reduced_cap < cr._PR_SAMPLE_JOB_LIST_READ_CAP
+    cp["sample_job_list_read_cap"] = reduced_cap
+    doc["data_sources"]["request_budget"] = {
+        "rest_request_budget": 900, "max_runs": 20,
+        "pr_job_list_read_cap": reduced_cap, "reduced": True}
+    findings_path.write_text(json.dumps(doc), encoding="utf-8")
+    reads = cp["sample_job_list_reads"]
+    old_cap = f"{reads} of at most {cr._PR_SAMPLE_JOB_LIST_READ_CAP}"
+    assert old_cap in report
+    report = report.replace(old_cap, f"{reads} of at most {reduced_cap}")
+    disclosed = report + "\n> - **REST quota reduced the sample:** disclosed.\n"
+    accepted = vr.check_pr_sample_stop_reason(disclosed, findings_path)
+    assert accepted.ok, accepted.detail
+    rejected = vr.check_pr_sample_stop_reason(report, findings_path)
+    assert not rejected.ok
+    assert "reduced sample lacks a valid, disclosed REST budget" in rejected.detail

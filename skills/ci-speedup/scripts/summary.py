@@ -766,7 +766,30 @@ def build_summary(doc: dict[str, Any], findings_path: str = "FINDINGS.json",
     # The gh API cost, from the same stamp the report's Data sources line quotes, so a
     # run on a shared API budget sees it here, before rendering (2026-11-03 dogfood).
     ds = doc.get("data_sources") if isinstance(doc.get("data_sources"), dict) else {}
+    usage = ds.get("api_usage")
+    if isinstance(usage, dict):
+        core = usage.get("rest_core_requests")
+        search = usage.get("rest_search_requests")
+        preflight = usage.get("preflight_rest_requests", 0)
+        graphql_points = usage.get("graphql_points")
+        rest_left = usage.get("rest_remaining")
+        graphql_left = usage.get("graphql_remaining")
+        if all(type(count) is int for count in (core, search, preflight)):
+            out.append(
+                f"REST requests: {core + search + preflight} "
+                f"({core} core, {search} search, {preflight} preflight). "
+                + (f"Core quota remaining: {rest_left}." if type(rest_left) is int
+                   else "Core quota remaining: unavailable."))
+        points = str(graphql_points) if type(graphql_points) is int else "unavailable"
+        remaining = str(graphql_left) if type(graphql_left) is int else "unavailable"
+        out.append(f"GraphQL points: {points}. GraphQL quota remaining: {remaining}.")
     calls = ds.get("gh_query_count")
+    if isinstance(usage, dict):
+        measured = [usage.get(key, 0) for key in (
+            "rest_core_requests", "rest_search_requests", "preflight_rest_requests",
+            "graphql_requests")]
+        if all(type(count) is int for count in measured):
+            calls = sum(measured)
     if isinstance(calls, int) and not isinstance(calls, bool) and calls > 0:
         cost = f"Actual gh API cost: {calls} call(s)"
         estimate = ds.get("request_estimate")
