@@ -1814,6 +1814,34 @@ def test_gap_fill_evidence_grounded_fails_on_a_fabricated_line(tmp_path: Path):
     assert _tag_for(rep, _GROUND, tmp_path, findings=_gapfill_findings(str(tmp_path))) == "FAIL"
 
 
+def _gapfill_findings_with_predecessor(logs_dir: str) -> dict:
+    doc = _gapfill_findings(logs_dir)
+    doc["data_bundle"]["logs"][0]["steps_file"] = "build.steps.json"
+    return doc
+
+
+@pytest.mark.parametrize("evidence, tag", [
+    ("Cloning full history for change detection", "PASS"),
+    ("Cloning a fabricated upstream line", "FAIL"),
+])
+def test_gap_fill_evidence_grounded_reads_captured_predecessor_logs(
+        tmp_path: Path, evidence: str, tag: str):
+    # gap-fill.md (#542) tells the agent to explain a start delay from the logs of the jobs
+    # the pole waits on. A line quoted from such a captured predecessor log is grounded;
+    # a line in no captured log still fails.
+    (tmp_path / "build.log").write_text(_GAPFILL_LOG, encoding="utf-8")
+    (tmp_path / "predecessor-7.log").write_text(
+        "Cloning full history for change detection\n", encoding="utf-8")
+    (tmp_path / "build.steps.json").write_text(json.dumps({
+        "job": "build", "steps": [],
+        "predecessors": [{"job": "detect", "file": "predecessor-7.log"},
+                         {"job": "prep", "file": None}],
+    }), encoding="utf-8")
+    rep = _with_gapfill_block(f"  added 1200 packages in 3m 02s\n{evidence}")
+    findings = _gapfill_findings_with_predecessor(str(tmp_path))
+    assert _tag_for(rep, _GROUND, tmp_path, findings=findings) == tag
+
+
 # Credential fixtures are ASSEMBLED at runtime, never written as literals: GitHub push
 # protection rejects a push whose files CONTAIN a token-shaped string (fake or not), and
 # adjacent string literals would be constant-folded back into the very shape we're hiding.
@@ -12680,3 +12708,75 @@ _Bimodal: **~5m 50s** on ~40% of runs, **~30s** on the rest._
     rejected = vr.check_bimodal_pole_one_states_modes_and_slow_win(
         zero_story, findings_path)
     assert not rejected.ok
+
+
+# --------------------------------------------------------------------------- #
+# #542: the rendered start-delay stages re-derive from findings.json
+# --------------------------------------------------------------------------- #
+
+def _start_delay_pole(job: str, offset: float, ceilings: list[float]) -> dict:
+    return {"check": job, "job": job, "workflow_file": ".github/workflows/chained.yml",
+            "start_delay": {
+                "median_start_offset_s": offset, "median_post_needs_wait_s": 2.0,
+                "sample_count": 6, "candidate_count": 6,
+                "predecessors": [
+                    {"job": "detect", "median_duration_s": 50.0,
+                     "levers": [{"finding_id": f"f{n}", "pattern": "OPT28", "ceiling_s": c}
+                                for n, c in enumerate(ceilings)]},
+                    {"job": "Build packages", "median_duration_s": 160.0},
+                ]}}
+
+
+def _start_delay_findings(ceiling: float = 46.0) -> dict:
+    return {"pr_critical_path": {"poles": [
+        _start_delay_pole("unit (1)", 212.0, [ceiling, 20.0]),
+        _start_delay_pole("Build packages", 50.0, [ceiling]),
+    ]}}
+
+
+def _start_delay_section(n: int, job: str, offset: str, ceilings: list[str]) -> str:
+    return (
+        f"## 🟠 Long pole {n}: `chained.yml` ▸ `{job}` - 2m 30s\n\n"
+        f"Started **{offset}** after the first job began (median). This pole starts after "
+        "`Build packages` on the measured dependency path (6 of 6 sampled runs).\n\n"
+        + "".join("- [OPT28](x) Full Git History Checkout on `detect`: "
+                  f"up to **{c}** on the sampled dependency path.\n" for c in ceilings)
+        + "\n")
+
+
+def _start_delay_report(offset: str = "3m 32s", ceiling: str = "46s",
+                        headline: str = "46s", second_offset: str = "50s") -> str:
+    return (
+        "> **Largest opportunity to benchmark:** Full Git History Checkout on `detect` "
+        f"has {headline} of measured headroom on the pole's dependency path.\n\n"
+        + _start_delay_section(1, "unit (1)", offset, [ceiling, "20s"])
+        + _start_delay_section(2, "Build packages", second_offset, [ceiling]))
+
+
+@pytest.mark.parametrize("report_kwargs, findings_kwargs, ok", [
+    ({}, {}, True),
+    ({"ceiling": "45s"}, {}, False),
+    ({"headline": "50s"}, {}, False),
+    ({"headline": "20s"}, {}, False),       # a real but smaller ceiling is not the largest
+    ({"offset": "3m 30s"}, {}, False),
+    ({"offset": "50s", "second_offset": "3m 32s"}, {}, False),   # offsets swapped across poles
+    ({"ceiling": "1m 00s", "headline": "1m 00s"}, {"ceiling": 60.0}, True),
+])
+def test_start_delay_stages_rederive_from_findings(tmp_path, report_kwargs,
+                                                   findings_kwargs, ok):
+    vr = _load_verify_report()
+    fp = tmp_path / "findings.json"
+    fp.write_text(json.dumps(_start_delay_findings(**findings_kwargs)), encoding="utf-8")
+    res = vr.check_start_delay_stages_match_findings(_start_delay_report(**report_kwargs), fp)
+    assert res.ok is ok, res.detail
+
+
+def test_start_delay_stage_without_findings_fails(tmp_path):
+    vr = _load_verify_report()
+    fp = tmp_path / "findings.json"
+    fp.write_text(json.dumps({"pr_critical_path": {"poles": [{"check": "unit"}]}}),
+                  encoding="utf-8")
+    res = vr.check_start_delay_stages_match_findings(_start_delay_report(), fp)
+    assert not res.ok, res.detail
+    plain = vr.check_start_delay_stages_match_findings("# report\n", fp)
+    assert plain.ok and not plain.skipped, plain.detail

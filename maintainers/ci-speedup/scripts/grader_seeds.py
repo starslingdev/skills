@@ -91,6 +91,7 @@ TRIAGE_ALLOWLIST = {
     "each rendered pole's drill belongs to its own job (no cross-job log leak)": AUTO_SEED,         # check_pole_drill_belongs_to_its_job
     "every pole that cites the Audit link renders its own Audit line": AUTO_SEED,                   # check_pole_audit_link_reference_resolves
     "every 🤖 gap-fill evidence line is verbatim from the captured job log (issue #106)": AUTO_SEED,  # check_gap_fill_evidence_grounded
+    "long-pole start-delay stages re-derive from findings.json (#542)": AUTO_SEED,  # check_start_delay_stages_match_findings
     "a pole with no known root-cause pattern carries a gap-fill analysis": AUTO_SEED,             # check_no_root_cause_pole_is_gap_filled
     "no spine-dropped check is also framed on the merge-gating critical path": AUTO_SEED,           # check_dropped_check_not_framed_on_path
     "no spine-demoted pole carries the typical-gate framing (prompt / Contents)": AUTO_SEED,        # check_demoted_pole_not_framed_typical_gate
@@ -230,6 +231,7 @@ CHECK_CLASS = {
     "each rendered pole's drill belongs to its own job (no cross-job log leak)": "fabricated-or-unsupported-finding",  # a drill misattributed to the wrong job's evidence
     "every pole that cites the Audit link renders its own Audit line": "fabricated-or-unsupported-finding",  # a prompt points at an Audit link the pole does not render
     "every 🤖 gap-fill evidence line is verbatim from the captured job log (issue #106)": "fabricated-or-unsupported-finding",  # a quoted evidence line not in the captured log = a fabricated/altered quote
+    "long-pole start-delay stages re-derive from findings.json (#542)": "fabricated-or-unsupported-finding",  # a start offset or upstream ceiling absent from findings is unsupported
     "a pole with no known root-cause pattern carries a gap-fill analysis": "coverage-gap-dead-end",  # exact match: a pole shipped with no root cause while its log was in hand
     "no spine-dropped check is also framed on the merge-gating critical path": "mis-ranked-lever",  # spine/critical-path framing error
     "no spine-demoted pole carries the typical-gate framing (prompt / Contents)": "mis-ranked-lever",  # a demoted pole framed as the typical gate = a ranking-framing error

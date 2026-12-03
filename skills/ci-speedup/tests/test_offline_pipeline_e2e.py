@@ -2101,19 +2101,30 @@ def test_offline_pipeline_scan_collect_render_verify(tmp_path):
 _CHAINED = ".github/workflows/chained.yml"
 
 
-def _collect_in_process(tmp_path, monkeypatch, edit_fixtures=None):
+def _collect_in_process(tmp_path, monkeypatch, edit_fixtures=None, edit_workflows=None,
+                        *, with_logs=False):
     repo_root = tmp_path / "repo"
     _init_repo(repo_root)
+    if edit_workflows is not None:
+        edit_workflows(repo_root)
+        subprocess.run(["git", "add", "--", _CHAINED], cwd=repo_root, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c",
+                        "user.email=test@example.com", "commit", "-qm", "change workflow"],
+                       cwd=repo_root, check=True)
     fixtures = _replay_dir(tmp_path)
     if edit_fixtures is not None:
         edit_fixtures(fixtures)
+    skill_sha = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=_SCRIPTS, text=True).strip()
     scan = subprocess.run(
         [sys.executable, str(_SCRIPTS / "scan.py"), "--root", str(repo_root),
-         "--repo", _REPO], capture_output=True, text=True, timeout=60)
+         "--repo", _REPO, "--skill-commit-sha", skill_sha],
+        capture_output=True, text=True, timeout=60)
     assert scan.returncode == 0, scan.stderr
     monkeypatch.setenv("CI_SPEEDUP_GH_FIXTURES", str(fixtures))
     monkeypatch.delenv("CI_SPEEDUP_GH_RECORD", raising=False)
-    return cr.collect(json.loads(scan.stdout), _REPO, 20, root=repo_root)
+    return cr.collect(json.loads(scan.stdout), _REPO, 20, root=repo_root,
+                      with_logs=with_logs, data_dir=tmp_path / "logs" if with_logs else None)
 
 
 @pytest.mark.parametrize("shape", ["same", "different_targets", "writable", "unrecognized_log",
@@ -2371,6 +2382,310 @@ def test_collect_credits_the_chained_pole_cache_untouched(tmp_path, monkeypatch)
     assert [(f["workflow_file"], f["affected_jobs"]) for f in poles] == [
         (_CHAINED, ["prep"])], poles
     assert _opt79_rows(doc) == []
+
+
+def test_collect_decomposes_the_start_delay_of_a_chained_pole(tmp_path, monkeypatch):
+    doc = _collect_in_process(tmp_path, monkeypatch)
+    pole = next(pole for pole in doc["pr_critical_path"]["poles"]
+                if pole.get("workflow_file") == _CHAINED and pole.get("job") == "verify")
+    delay = pole.get("start_delay", {})
+    assert delay.get("median_start_offset_s") == 122
+    assert [(stage["job"], stage["median_duration_s"]) for stage in delay["predecessors"]] == [
+        ("prep", 120),
+    ]
+    assert delay["median_post_needs_wait_s"] == 2
+    findings_path = tmp_path / "findings.json"
+    findings_path.write_text(json.dumps(doc))
+    report_path = tmp_path / "report.md"
+    env = dict(os.environ)
+    report = _render(_SCRIPTS, findings_path, report_path, env)
+    assert "Started **2m 02s** after the first job began (median)" in report
+    assert "→ `prep` (2m 00s) → queue/dispatch (2s) → `verify`" in report
+    verified = _verify(report_path, findings_path, env)
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+
+
+@pytest.mark.parametrize("changed_at, attributed", [
+    # The workflow last changed after every sampled run: the runs used an older graph,
+    # so the current `needs:` edges cannot explain their start (#542 review).
+    ("2026-12-01T00:00:00Z", False),
+    # It last changed before every sampled run: the current graph produced them.
+    ("2026-01-01T00:00:00Z", True),
+])
+def test_start_delay_needs_runs_from_the_current_workflow_config(
+        tmp_path, monkeypatch, changed_at, attributed):
+    def fixtures(directory):
+        endpoint = f"repos/{_REPO}/commits?path={_CHAINED}&per_page=2"
+        (directory / cr._fixture_name(endpoint, "json")).write_text(json.dumps([
+            {"sha": "c" * 40, "commit": {"committer": {"date": changed_at},
+                                         "author": {"date": changed_at}}}]))
+
+    doc = _collect_in_process(tmp_path, monkeypatch, fixtures)
+    pole = next(pole for pole in doc["pr_critical_path"]["poles"]
+                if pole.get("workflow_file") == _CHAINED and pole.get("job") == "verify")
+    assert bool(pole.get("start_delay")) is attributed
+
+
+@pytest.mark.parametrize("missing_predecessor", [False, True])
+def test_collect_drills_the_last_matrix_predecessor_and_its_checkout(
+        tmp_path, monkeypatch, missing_predecessor):
+    from datetime import datetime, timedelta
+
+    def workflow(root):
+        (root / _CHAINED).write_text("""name: Chained
+on: pull_request
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: echo detect
+  build:
+    name: Build packages
+    runs-on: ubuntu-latest
+    needs: detect
+    steps:
+      - run: npm run build
+  select-tests:
+    runs-on: ubuntu-latest
+    needs: detect
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+  unit:
+    runs-on: ubuntu-latest
+    needs: [detect, build, select-tests]
+    strategy:
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - run: npm test
+  test-gate:
+    runs-on: ubuntu-latest
+    needs: unit
+    steps:
+      - uses: re-actors/alls-green@release/v1
+        with:
+          jobs: ${{ toJSON(needs) }}
+""")
+
+    def fixtures(directory):
+        protection = directory / cr._fixture_name(
+            f"repos/{_REPO}/branches/main/protection/required_status_checks", "json")
+        protection.write_text(json.dumps({
+            "contexts": ["test-gate"],
+            "checks": [{"context": "test-gate", "app_id": 15368}],
+        }))
+
+        def offset(iso, seconds):
+            return (datetime.fromisoformat(iso) + timedelta(seconds=seconds)
+                    ).isoformat().replace("+00:00", "Z")
+
+        def stamp(job, name, job_id, origin, start, end, step, step_end):
+            return {
+                **job, "name": name, "id": job_id,
+                "html_url": job["html_url"].rsplit("/", 1)[0] + f"/{job_id}",
+                "started_at": offset(origin, start), "completed_at": offset(origin, end),
+                "steps": [{
+                    "name": step, "number": 1, "status": "completed", "conclusion": "success",
+                    "started_at": offset(origin, start),
+                    "completed_at": offset(origin, step_end),
+                }],
+            }
+
+        for path in directory.glob("repos_synthetic_repo_actions_runs_700*_jobs_per_page_100.json"):
+            data = json.loads(path.read_text())
+            prep, verify = data["jobs"]
+            origin = prep["started_at"]
+            records = [
+                stamp(prep, "detect", prep["id"] + 1000, origin, 0, 50,
+                      "Run actions/checkout@v4", 46),
+                stamp(prep, "Build packages", prep["id"], origin, 50, 210,
+                      "Run npm run build", 210),
+                stamp(prep, "select-tests", prep["id"] + 2000, origin, 50, 90,
+                      "Run actions/checkout@v4", 90),
+                *(stamp(verify, f"unit ({leg})", verify["id"] + (leg - 1) * 1000,
+                        origin, 212, end, "Run npm test", end)
+                  for leg, end in enumerate([362, 328, 314], 1)),
+                stamp(verify, "test-gate", verify["id"] + 3000, origin, 363, 367,
+                      "Run re-actors/alls-green@release/v1", 367),
+            ]
+            if missing_predecessor:
+                records = [row for row in records if row["name"] != "select-tests"]
+            data.update(jobs=records, total_count=len(records))
+            path.write_text(json.dumps(data))
+            for row in records:
+                log_name = cr._fixture_name(f"repos/{_REPO}/actions/jobs/{row['id']}/logs", "txt")
+                (directory / log_name).write_text("workflow job finished normally\n")
+        for path in directory.glob("repos_synthetic_repo_commits_*_check-runs_per_page_100.json"):
+            data = json.loads(path.read_text())
+            verify = next((row for row in data.get("check_runs", []) if row["name"] == "verify"),
+                          None)
+            if verify is None:
+                continue
+            origin = offset(verify["started_at"], -122)
+            data["check_runs"] = [row for row in data["check_runs"]
+                                  if row["name"] not in {"prep", "verify"}]
+            for name, start, end in [("detect", 0, 50), ("Build packages", 50, 210),
+                                     ("select-tests", 50, 90), ("unit (1)", 212, 362),
+                                     ("unit (2)", 212, 328), ("unit (3)", 212, 314),
+                                     ("test-gate", 363, 367)]:
+                data["check_runs"].append(
+                    {**verify, "name": name, "started_at": offset(origin, start),
+                     "completed_at": offset(origin, end)})
+            data["total_count"] = len(data["check_runs"])
+            path.write_text(json.dumps(data))
+
+    doc = _collect_in_process(tmp_path, monkeypatch, fixtures, workflow, with_logs=True)
+    pole = next(pole for pole in doc["pr_critical_path"]["poles"]
+                if pole.get("workflow_file") == _CHAINED and pole.get("job") == "unit (1)")
+    delay = pole.get("start_delay", {})
+    if missing_predecessor:
+        assert not delay
+        return
+    assert delay.get("median_start_offset_s") == 212
+    stages = delay["predecessors"]
+    assert [(stage["job"], stage["median_duration_s"]) for stage in stages] == [
+        ("detect", 50), ("Build packages", 160),
+    ]
+    assert {lever["pattern"]: lever["ceiling_s"]
+            for lever in stages[0]["levers"]} == {"OPT21": 50, "OPT28": 46}
+    assert not any(stage.get("median_checkout_s") == 40 for stage in stages)
+    bundle = next(entry for entry in doc["data_bundle"]["logs"] if entry["job"] == "unit (1)")
+    steps = json.loads((tmp_path / "logs" / bundle["steps_file"]).read_text())
+    assert [stage["job"] for stage in steps["predecessors"]] == ["detect", "Build packages"]
+    for stage in steps["predecessors"]:
+        assert (tmp_path / "logs" / stage["file"]).read_text() == "workflow job finished normally\n"
+    findings_path = tmp_path / "findings.json"
+    findings_path.write_text(json.dumps(doc))
+    report_path = tmp_path / "report.md"
+    env = dict(os.environ)
+    report = _render(_SCRIPTS, findings_path, report_path, env)
+    assert "starts after `Build packages` on the measured dependency path" in report
+    assert "- `detect` steps:\n```text\nRun actions/checkout@v4 (46s)\n```" in report
+    assert "on `detect`: up to **46s**" in report
+    assert "on `select-tests`: up to" not in report
+    assert any("opportunity" in line
+               and "Unnecessary 'needs:' Dependencies on the `detect` → `Build packages` "
+                   "edge has 50s" in line
+               for line in report.splitlines() if line.startswith("> **Largest"))
+    assert "Full Git History Checkout on `detect`: up to **46s**" in report
+    assert "**Recipe:**" not in report
+    assert report.index("on `detect`: up to **46s**") < report.index("## 🧹 Also noticed")
+    # #542 review: an upstream lever keeps its Also-noticed card and agent prompt.
+    also = report[report.index("## 🧹 Also noticed"):]
+    card = next(block for block in also.split("<details>")
+                if "OPT28 - Full Git History Checkout" in block and "(detect)" in block)
+    assert "#### 🤖 Prompt for your coding agent" in card
+    assert "Agent prompt: see the OPT28 card in Also noticed." in report
+    verified = _verify(report_path, findings_path, env)
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+
+
+def _replay_jobs(spans, graph, pole="unit"):
+    """Three identical runs of `spans` ({node: [(start, end), ...]}), each matrix leg
+    named `node (i)`, replayed through `_pole_start_delay`."""
+    def at(seconds):
+        return f"2026-11-01T00:{seconds // 60:02d}:{seconds % 60:02d}Z"
+
+    def run():
+        rows, job_id = [], 0
+        for node, legs in spans.items():
+            for leg, (start, end) in enumerate(legs, 1):
+                job_id += 1
+                name = node if len(legs) == 1 else f"{node} ({leg})"
+                rows.append({"id": job_id, "name": name, "conclusion": "success",
+                             "started_at": at(start), "completed_at": at(end), "steps": []})
+        return rows
+
+    delay = cr._pole_start_delay(pole, [run() for _ in range(3)], graph, {}, None)
+    assert delay, "the fixture must yield a start delay"
+    return delay
+
+
+def _opt13_ceiling(delay, node, seconds):
+    pole = {"workflow_file": "ci.yml", "start_delay": delay}
+    finding = {"id": "f1", "pattern": "OPT13", "workflow_file": "ci.yml",
+               "affected_jobs": [node], "opt13_wall_clock_ceiling_s": seconds}
+    cr._stamp_predecessor_levers([pole], [finding], {"ci.yml": {"jobs": {}}})
+    stage = next(stage for stage in delay["predecessors"] if stage["node"] == node)
+    assert "replay" not in delay, "the replay model must not reach findings.json"
+    return [lever["ceiling_s"] for lever in stage.get("levers", [])]
+
+
+_SHARED = {"detect": {"needs": []}, "independent": {"needs": []},
+           "build": {"needs": ["detect"]}, "select": {"needs": ["detect"]},
+           "unit": {"needs": ["build", "select"]}}
+
+
+@pytest.mark.parametrize("select_needs, expected", [
+    # select also needs detect: it moves with detect, so the full 100s reaches the pole.
+    (["detect"], [100]),
+    # #542 review example: select also waits on `independent` (done at 115s), so it can
+    # start no earlier than 115s and the pole gains only 15s.
+    (["detect", "independent"], [15]),
+])
+def test_upstream_ceiling_replays_the_runs_job_graph(select_needs, expected):
+    graph = {**_SHARED, "select": {"needs": select_needs}}
+    delay = _replay_jobs({"detect": [(0, 120)], "independent": [(0, 115)],
+                          "build": [(120, 180)], "select": [(120, 170)],
+                          "unit": [(182, 300)]}, graph)
+    assert _opt13_ceiling(delay, "detect", 100) == expected
+
+
+def test_upstream_ceiling_on_a_diamond_moves_both_branches():
+    graph = {"detect": {"needs": []}, "a": {"needs": ["detect"]},
+             "b": {"needs": ["detect"]}, "unit": {"needs": ["a", "b"]}}
+    delay = _replay_jobs({"detect": [(0, 120)], "a": [(120, 180)], "b": [(120, 150)],
+                          "unit": [(181, 240)]}, graph)
+    assert _opt13_ceiling(delay, "detect", 100) == [100]
+
+
+def test_upstream_ceiling_on_a_matrix_stops_at_the_competing_prerequisite():
+    # Shortening every `build` leg by 50s moves its slowest leg from 180s to 130s, but
+    # the independent `select` still finishes at 150s: the pole gains 30s, not 50s.
+    graph = {"build": {"needs": [], "matrix": True}, "select": {"needs": []},
+             "unit": {"needs": ["build", "select"]}}
+    delay = _replay_jobs({"build": [(0, 180), (0, 170), (0, 160)], "select": [(0, 150)],
+                          "unit": [(181, 240)]}, graph)
+    assert _opt13_ceiling(delay, "build", 50) == [30]
+
+
+def test_opt21_edge_ceiling_replays_the_dropped_edge():
+    # Dropping `detect` -> `build` starts build at 0s, but select (which still needs
+    # detect) ends at 170s, so the pole gains 10s of the chain's 120s.
+    delay = _replay_jobs({"detect": [(0, 120)], "independent": [(0, 115)],
+                          "build": [(120, 180)], "select": [(120, 170)],
+                          "unit": [(182, 300)]}, _SHARED)
+    pole = {"workflow_file": "ci.yml", "start_delay": delay}
+    finding = {"id": "f1", "pattern": "OPT21", "workflow_file": "ci.yml",
+               "affected_jobs": ["build"],
+               "opt21_edge_sizing": {"dependency": "detect", "dependent": "build",
+                                     "chain_before_s": 300, "chain_after_s": 180}}
+    cr._stamp_predecessor_levers([pole], [finding], {"ci.yml": {"jobs": {}}})
+    levers = delay["predecessors"][0]["levers"]
+    assert [(lever["pattern"], lever["ceiling_s"]) for lever in levers] == [("OPT21", 10)]
+
+
+def test_opt21_edge_into_the_pole_is_an_upstream_lever():
+    # #542 review: the last predecessor's edge into the pole itself is a lever too.
+    # Dropping `prep` -> `test` releases `test` when `lint` ends at 30s: 90s earlier.
+    graph = {"prep": {"needs": []}, "lint": {"needs": []},
+             "test": {"needs": ["prep", "lint"]}}
+    delay = _replay_jobs({"prep": [(0, 120)], "lint": [(0, 30)], "test": [(122, 200)]},
+                         graph, pole="test")
+    pole = {"workflow_file": "ci.yml", "job": "test", "start_delay": delay}
+    finding = {"id": "f1", "pattern": "OPT21", "workflow_file": "ci.yml",
+               "affected_jobs": ["test"],
+               "opt21_edge_sizing": {"dependency": "prep", "dependent": "test",
+                                     "chain_before_s": 200, "chain_after_s": 80}}
+    cr._stamp_predecessor_levers([pole], [finding], {"ci.yml": {"jobs": {}}})
+    levers = delay["predecessors"][-1].get("levers", [])
+    assert [(lever["pattern"], lever["ceiling_s"], lever["edge_to"])
+            for lever in levers] == [("OPT21", 90, "test")]
 
 
 def test_collect_does_not_charge_a_needs_job_its_upstream_run_time_as_queue(
