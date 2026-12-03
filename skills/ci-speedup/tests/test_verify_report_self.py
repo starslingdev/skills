@@ -3285,6 +3285,7 @@ def test_s1a_fence_safe_stays_coupled_to_the_engine():
     # e.g. dropping the `[\r\n]+`->space step on one side only).
     bp = _load_blocking_path()
     vr = _load_verify_report()
+    import secret_redaction
     assert bp._FENCE_RUN_RE.pattern == vr._FENCE_RUN_RE.pattern, \
         "the >=3-backtick run regex drifted between blocking_path and verify_report"
     assert bp._FENCE_CTRL_RE.pattern == vr._FENCE_CTRL_RE.pattern, \
@@ -3292,12 +3293,12 @@ def test_s1a_fence_safe_stays_coupled_to_the_engine():
     # Redaction is part of the same twin (#16) — `_fence_safe` masks before it returns, so the
     # verifier's copy of the pattern TABLES has to stay byte-equal too, or the two sides mask a
     # credential-bearing evidence line differently and the grounding compare goes wrong again.
-    assert ([(k, p.pattern) for k, p in bp._SECRET_PATTERNS]
+    assert ([(k, p.pattern) for k, p in secret_redaction._SECRET_PATTERNS]
             == [(k, p.pattern) for k, p in vr._SECRET_PATTERNS]), \
         "the _SECRET_PATTERNS table drifted between blocking_path and verify_report"
-    assert bp._ASSIGN_SECRET_RE.pattern == vr._ASSIGN_SECRET_RE.pattern, \
+    assert secret_redaction._ASSIGN_SECRET_RE.pattern == vr._ASSIGN_SECRET_RE.pattern, \
         "the assignment-secret regex drifted between blocking_path and verify_report"
-    assert bp._ASSIGN_VAR_REF_RE.pattern == vr._ASSIGN_VAR_REF_RE.pattern, \
+    assert secret_redaction._ASSIGN_VAR_REF_RE.pattern == vr._ASSIGN_VAR_REF_RE.pattern, \
         "the variable-reference allowlist regex drifted between blocking_path and verify_report"
     battery = [
         "", "build", "Integration Test (3.13)", "npm run build",
