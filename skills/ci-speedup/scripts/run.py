@@ -216,7 +216,8 @@ def _gh_json(endpoint: str) -> dict:
 def _estimate_data_pass(
         repo: str, *, with_logs: bool, target: int = 10,
         probe: _RequestProbe | None = None,
-        root: Path | None = None, accept_estimate: bool = False) -> _RequestEstimate:
+        root: Path | None = None, accept_estimate: bool = False,
+        min_sample_days: int | None = None) -> _RequestEstimate:
     """Estimate the bulk pass from four cheap, bounded probes.
 
     Every request family the collector issues is priced in `request_estimate.py`;
@@ -247,7 +248,8 @@ def _estimate_data_pass(
     jobs = (probe.json(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")
             if run_id is not None else {"total_count": 0, "jobs": []})
     facts = request_estimate.facts_from_probe(
-        workflows, runs, jobs, root=root, with_logs=with_logs)
+        workflows, runs, jobs, root=root, with_logs=with_logs,
+        elapsed_window=min_sample_days is not None)
     totals = request_estimate.estimate(facts)
     probe_requests = probe.requests
     # /rate_limit does not use the primary REST quota. Subtract only the
@@ -380,6 +382,9 @@ def main(argv: list[str] | None = None) -> int:
                              "run sample stays at collect_runs' "
                              "--max-runs. Raising it will not recover an empty spine "
                              "(issue #81).")
+    parser.add_argument("--min-sample-days", type=int,
+                        help="Aim for at least this many elapsed days between sampled "
+                             "PR commits, within the existing sampling limits.")
     parser.add_argument("--with-logs", action="store_true",
                         help="Also run collect_runs' Tier-3 logs deep dive.")
     parser.add_argument(
@@ -423,6 +428,8 @@ def main(argv: list[str] | None = None) -> int:
         "--verify-cache-sensitive", action="store_true",
         help="Use three distinct default-branch pushes instead of warm reruns.")
     args = parser.parse_args(argv)
+    if args.min_sample_days is not None and args.min_sample_days < 1:
+        parser.error("--min-sample-days must be a positive integer")
     if not math.isfinite(args.minute_budget) or args.minute_budget < 0:
         parser.error("--minute-budget must be a finite non-negative percentage")
 
@@ -471,7 +478,8 @@ def main(argv: list[str] | None = None) -> int:
             request_estimate = _estimate_data_pass(
                 args.repo, with_logs=args.with_logs, target=args.target,
                 probe=request_probe, root=Path(args.root),
-                accept_estimate=args.accept_request_estimate)
+                accept_estimate=args.accept_request_estimate,
+                min_sample_days=args.min_sample_days)
         except (OSError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
             # A failed cheap probe must not turn an otherwise usable collector into a
             # static-only run. Collection keeps its existing loud partial-state path.
@@ -634,6 +642,8 @@ def main(argv: list[str] | None = None) -> int:
             ]
         elif fallback_budget is not None:
             collect_cmd += ["--rest-request-budget", str(fallback_budget)]
+        if args.min_sample_days is not None:
+            collect_cmd += ["--min-sample-days", str(args.min_sample_days)]
         if args.with_logs:
             collect_cmd.append("--with-logs")
             # Save the long-pole job logs alongside the FINAL findings JSON (not the

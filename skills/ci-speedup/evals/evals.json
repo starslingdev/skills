@@ -1,10 +1,61 @@
 {
   "skill_name": "ci-speedup",
-  "note": "ci-speedup is a live-data skill: the measured findings come from sampling a repo's real GitHub Actions run timings via `gh`, so these end-to-end evals require gh auth + network and target public repos. The committed worked examples under reports/ (better-auth, mastra, langfuse) are the recorded expected outputs, and tests/verify_report.py is their invariant gate. The pytest suite under tests/ (test_scan_detectors.py, test_blocking_path.py, test_structural_findings.py, test_collect_runs_sizing.py, test_committed_reports.py, ...) is the primary offline regression eval; these scenarios cover the user-visible end-to-end behaviour. Entries carrying `checks` (6, 10, 11, 12 and 13) run as real agent sessions against an offline replay of the synthetic repo via maintainers/scripts/run_skill_evals.py (see evals/README.md); the rest are manual reference cases, and the no-skill baseline in `baseline` remains unrecorded.",
+  "note": "ci-speedup is a live-data skill: the measured findings come from sampling a repo's real GitHub Actions run timings via `gh`, so these end-to-end evals require gh auth + network and target public repos. The committed worked examples under reports/ (better-auth, mastra, langfuse) are the recorded expected outputs, and tests/verify_report.py is their invariant gate. The pytest suite under tests/ (test_scan_detectors.py, test_blocking_path.py, test_structural_findings.py, test_collect_runs_sizing.py, test_committed_reports.py, ...) is the primary offline regression eval; these scenarios cover the user-visible end-to-end behaviour. Entries carrying `checks` run as real agent sessions via maintainers/scripts/run_skill_evals.py (see evals/README.md). Entry 1 scores the close on the live public audit, and the synthetic fixtures cover the offline replay scenarios. Entries without checks are manual reference cases, and the no-skill baseline in `baseline` remains unrecorded.",
   "baseline": "Model-progress (deprecation) signal — these evals should periodically be run WITHOUT the skill loaded to check whether the base model has caught up (a no-skill baseline that now passes means the skill may be redundant). For ci-speedup this risk is low: the value is capability uplift the model cannot reproduce unaided — deterministic gh run-history sampling, the measured wall-clock critical-path/cluster-floor model, and the detector catalog. Baseline status: NOT yet recorded against a no-skill run; re-check when adopting a new base model.",
   "evals": [
     {
       "id": 1,
+      "name": "live-audit-close",
+      "tier": "gate",
+      "serial": true,
+      "checks": [
+        {
+          "name": "close-opens-with-measured-wait",
+          "type": "last_message",
+          "pattern": "(?i)\\A\\s*(?:[^\\n]*\\bchanged\\b[^\\n]*\\n\\s*)?[^\\n]{0,230}?\\b\\d+(?:(?:h|m|s)\\b|h\\s*\\d+m\\b|(?:h\\s*\\d+m|m)\\s*\\d+s\\b|\\s+(?:hours?|minutes?|seconds?)\\b)"
+        },
+        {
+          "name": "close-no-catalog-ids",
+          "type": "last_message",
+          "match": "not_contains",
+          "pattern": "(?i)\\bOPT\\d+\\b"
+        },
+        {
+          "name": "close-no-unglossed-pole",
+          "type": "last_message",
+          "match": "not_contains",
+          "pattern": "(?i)\\bpoles?\\b(?!\\s*\\([^\\n)]{0,80}\\b(?:check|job|gate)s?\\b[^\\n)]*\\))"
+        },
+        {
+          "name": "close-no-audit-status",
+          "type": "last_message",
+          "match": "not_contains",
+          "pattern": "(?i)\\ball checks passed\\b|\\breport (?:is|was) (?:fully )?(?:verified|complete|trustworthy)\\b|\\binternal verification gate\\b"
+        },
+        {
+          "name": "close-menu-no-audit-status",
+          "type": "close_menu",
+          "match": "not_contains",
+          "pattern": "(?i)\\ball checks passed\\b|\\breport (?:is|was) (?:fully )?(?:verified|complete|trustworthy)\\b|\\binternal verification gate\\b"
+        },
+        {
+          "name": "close-save-option-last",
+          "type": "close_menu",
+          "pattern": "(?m)^\\s*(?:[-*+]\\s+|\\d+[.)]\\s+)?(?:\\*\\*|`)?None, just save the report \\(\\.md\\)(?:\\*\\*|`)?[ \\t]*$(?![\\s\\S]*^\\s*(?:[-*+]\\s+|\\d+[.)]\\s+))"
+        },
+        {
+          "name": "close-menu-no-catalog-ids",
+          "type": "close_menu",
+          "match": "not_contains",
+          "pattern": "(?i)\\bOPT\\d+\\b"
+        },
+        {
+          "name": "close-menu-no-pole-labels",
+          "type": "close_menu",
+          "match": "not_contains",
+          "pattern": "(?im)^\\s*(?:[-*+]\\s+|\\d+[.)]\\s+).*\\bpoles?\\b"
+        }
+      ],
       "prompt": "Audit the CI of better-auth/better-auth for wall-clock optimization opportunities and produce the report.",
       "expected_output": "ci-speedup runs the deterministic pipeline (scan.py + collect_runs.py via run.py, then renders with blocking_path.py). The report's critical-path spine names `prisma-adapter Integration Test` as the slowest gating long pole and drills it to the load-bearing cause (repeated Prisma schema rebuilds / `Total Migration Time`), then a SECOND long pole (the next-biggest lever by impact, e.g. the bimodal `test` vitest job). Each pole ends in a copy-paste agent prompt; no fix is prescribed. Nothing is committed or pushed.",
       "repo": "better-auth/better-auth",

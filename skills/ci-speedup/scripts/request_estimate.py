@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Callable
 
 import collect_runs as cr
+from detectors import opt13_repeated_builds as _opt13
 from github_bulk_reads import BULK_BATCH_SIZE, MAX_BATCHES_PER_SURFACE
 from pr_sample_contract import (
     PR_SAMPLE_CANDIDATE_PAGE_CAP,
@@ -65,6 +66,9 @@ class Facts:
     with_logs: bool
     max_runs: int = COLLECT_MAX_RUNS
     pr_job_list_read_cap: int = PR_SAMPLE_JOB_LIST_READ_CAP
+    # `--min-sample-days` may walk the PR sample past its 100-commit prefix, up to
+    # the job-list read cap (`pr_job_list_read_cap`, scaled by a REST budget plan).
+    elapsed_window: bool = False
 
 
 def _runs(f: Facts, n: int) -> int:
@@ -74,6 +78,9 @@ def _runs(f: Facts, n: int) -> int:
 
 def _pr_reads(f: Facts) -> int:
     """Job-list reads the 100-commit PR sample may spend (its own hard cap)."""
+    if f.elapsed_window:
+        # The cap counts runs; each run read costs one request per job page.
+        return f.pr_job_list_read_cap * f.job_pages
     return min(f.pr_job_list_read_cap, PR_SAMPLE_TARGET * f.workflows * f.job_pages)
 
 
@@ -155,6 +162,7 @@ def _log_reads(f: Facts, every: bool) -> int:
         poles = cr._DRILL_DISTINCT_MATRICES
         total += poles * (1 + _MAGNITUDE_SAMPLE_MAX)     # drilled pole logs + spread
         total += w * _CACHE_EVIDENCE_CAP                 # cache-finding evidence
+        total += w * _opt13._OPT13_CACHE_PROOF_LOG_CAP  # OPT13 repeated-build cache proof
     return total
 
 
@@ -334,7 +342,7 @@ def checkout_workflows(root: Path | None) -> dict[str, str] | None:
 
 
 def facts_from_probe(workflows: dict, runs: dict, jobs: dict, *, root: Path | None,
-                     with_logs: bool) -> Facts:
+                     with_logs: bool, elapsed_window: bool = False) -> Facts:
     """Turn the probe's three JSON payloads (plus the checkout) into `Facts`.
 
     The collector samples the workflows the checkout's scan names, so the count is
@@ -372,4 +380,5 @@ def facts_from_probe(workflows: dict, runs: dict, jobs: dict, *, root: Path | No
         self_hosted=self_hosted,
         scanner_schedules=scanner_schedules,
         with_logs=with_logs,
+        elapsed_window=elapsed_window,
     )

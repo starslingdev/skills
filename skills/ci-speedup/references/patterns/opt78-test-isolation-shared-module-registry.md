@@ -14,7 +14,11 @@ category: 14
 
 **TL;DR**: Your slowest test job spends more time re-importing the app for each test file than running the tests — because the runner isolates every file and each one rebuilds the same expensive module graph from scratch.
 
-**Scope: vitest only.** The mechanism is vitest's `isolate` option, which defaults to `true` and gives every test file a fresh module registry. Other runners are deliberately out of scope here rather than guessed at: jest's per-file module registry is not configurable the same way (`--runInBand` and `maxWorkers` change *where* files run, not whether the registry is rebuilt), and the pytest equivalents (`pytest-forked`, `pytest-xdist --dist` modes) have different semantics again. Startup paid per test case (a subprocess per case) or per test binary, on any runner, is a different mechanism and is [OPT85](#opt85--tests-run-in-many-processes-instead-of-one). A narrower, correct pattern beats a broad, wrong one; widen this entry only with verified config facts for the runner being added. The vm pools (`vmThreads`, `vmForks`) cannot turn isolation off at all, so a suite on one of them never gets this lever.
+**Scope: Vitest and pytest.** Vitest's default per-file isolation gives each file
+a fresh module registry. Pytest startup and collection use different semantics and
+are described separately below. Jest runs each file in its own module registry
+regardless of worker count. Per-case or per-binary process startup is [OPT85](#opt85--tests-run-in-many-processes-instead-of-one). Vitest VM pools
+cannot turn isolation off and never receive that lever.
 
 **Anti-pattern**: A vitest suite on the measured critical path whose `import` phase exceeds its `tests` phase. Every test file re-resolves, re-transforms and re-executes the same shared graph — an ORM entity registry, a GraphQL schema build, decorator registration, a DI container — and with hundreds of files in a shard that setup is paid hundreds of times. The tests themselves are not the cost; re-reaching the starting line is.
 
@@ -61,3 +65,47 @@ Three deliberate limits follow from reading a config as text rather than executi
 **Risk**: **HIGH** — correctness exposure. NEVER list as a quick win.
 
 ---
+
+## Pytest startup and collection
+
+Read the per-line timestamps from the slowest session in the captured log.
+Startup runs from the session banner to `collected N items` or xdist's
+`N workers [M items]`. Tests run from there to the session summary. Startup
+must exceed 30 seconds and exceed the test segment. The observed startup
+time is a saving ceiling until a benchmark validates the actual change.
+Missing boundaries, quiet output or a truncated session withhold sizing.
+When the dominant measured step is outside test work, the result is a
+secondary observation with no pole credit.
+
+Read source-attributed xdist and plugin options from `pyproject.toml`,
+`pytest.ini`, `setup.cfg` and `tox.ini`. Report module-level app-factory or
+`create_all` calls in root `conftest.py` as leads to inspect. pytest imports
+the root `conftest.py` and installed plugins while configuring, before the
+session banner, so that work is outside the measured startup segment. These
+facts do not control the log timing gate.
+
+1. Profile imports first with [`python -X importtime`](https://docs.python.org/3/using/cmdline.html#cmdoption-X).
+2. Defer expensive initialization until a test actually uses it.
+3. Disable unneeded plugins with [`-p no:<name>`](https://docs.pytest.org/en/stable/how-to/plugins.html#deactivating-unregistering-a-plugin-by-name)
+   and turn off unused telemetry or tracing exporters.
+4. Consider a warm parent and [`gc.freeze()`](https://docs.python.org/3/library/gc.html#gc.freeze)
+   only after measuring. Forking after threads start can deadlock. Re-create
+   DB and HTTP clients and verify thread, handle and random-state isolation.
+   Run tests in random order over representative PR traffic before rollout.
+5. Narrow discovery through `testpaths` and `norecursedirs`, or use
+   `--import-mode=importlib` when the package layout supports it.
+
+[xdist workers collect independently](https://pytest-xdist.readthedocs.io/en/latest/how-it-works.html).
+Keep setup that tests depend on and compare the collected and executed test
+counts before and after every change.
+
+```json report-defaults-contract
+{
+  "test-startup-floor": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "pytest_startup.py:OPT78_STARTUP_FLOOR_S": 30.0
+    }
+  }
+}
+```

@@ -69,6 +69,10 @@ from pr_sample_contract import (
 # traceable without spamming the default run. Named, not `__name__`: run as a
 # program, `__name__` is "__main__", and every line would read `__main__:`.
 logger = logging.getLogger("collect_runs")
+# Detector modules import collector primitives with `from collect_runs import
+# ...`. Run as a script this module is `__main__`; without the alias that
+# import would execute a second copy whose run-time globals were never set.
+sys.modules.setdefault("collect_runs", sys.modules[__name__])
 
 # The wall-clock lever model (critical-path / cross-workflow bound cascade)
 # lives in its own leaf module so the bounds are unit-testable in isolation.
@@ -5469,6 +5473,8 @@ def _sampling_provenance_fields(sample_diag: dict[str, Any]) -> dict[str, Any]:
             "selection_limited", False),
         "sample_distinct_days": sample_diag.get("distinct_days", 0),
         "sample_min_distinct_days": _PR_SAMPLE_MIN_DISTINCT_DAYS,
+        **({"sample_min_elapsed_days": sample_diag["min_elapsed_days"]}
+           if sample_diag.get("min_elapsed_days") is not None else {}),
         "sample_span_first": sample_diag.get("span_first", ""),
         "sample_span_last": sample_diag.get("span_last", ""),
         "sample_partial_count": sample_diag.get("partial_count", 0),
@@ -6257,7 +6263,6 @@ _LEGACY_SIZING: dict[str, dict[str, Any]] = {
               "note": "maintainability only — a composite action de-duplicates "
                       "the YAML but changes zero runtime (each job still runs "
                       "checkout + install); no wall-clock or runner-minute saving"},
-    "OPT13": {"model": "direct", "default_s": 90.0},  # build step in jobs that don't need it
     "OPT14": {"model": "direct", "default_s": 45.0},  # repeated checkout/setup
     "OPT15": {"model": "direct", "default_s": 90.0},  # cross-workflow build redundancy
     "OPT16": {"model": "direct", "default_s": 10.0},  # within-job duplicate commands
@@ -22977,6 +22982,361 @@ def _deepen_candidates(crit_by_wf: dict[str, dict[str, Any]],
             and (c.get("long_pole_p50") or 0) > 0}
 
 
+@dataclass(frozen=True)
+class _PredecessorStage:
+    node: str
+    job: dict[str, Any]
+    duration_s: float
+    margin_s: float
+    wait_s: float
+
+
+@dataclass(frozen=True)
+class _ReplayRun:
+    """One sampled run's job graph, enough to replay it with a job made shorter.
+
+    `legs` holds every ancestor of the pole as (wait after its last `needs:` finished,
+    duration) per recorded job (matrix legs included). Times are seconds from the run's
+    first job start, so a root job's wait is its observed start offset."""
+    needs: dict[str, tuple[str, ...]]
+    legs: dict[str, tuple[tuple[float, float], ...]]
+    pole: str
+    pole_wait: float
+    checkouts: dict[str, float]
+
+
+@dataclass(frozen=True)
+class _StartDelayObservation:
+    offset_s: float
+    stages: list[_PredecessorStage]
+    replay: _ReplayRun | None = None
+
+    @property
+    def path(self) -> tuple[str, ...]:
+        return tuple(stage.node for stage in self.stages)
+
+
+def _replay_pole_start(run: _ReplayRun, shorten: dict[str, float] | None = None,
+                       drop_edge: tuple[str, str] | None = None) -> float:
+    """Forward replay (#542): each job starts its observed wait after the last of its
+    `needs:` finishes and keeps its observed duration; a shortened job's legs run
+    `shorten[node]` seconds less (never below zero)."""
+    shorten = shorten or {}
+    finish: dict[str, float] = {}
+
+    def release(node: str) -> float:
+        return max((end(parent) for parent in run.needs[node]
+                    if (parent, node) != drop_edge), default=0.0)
+
+    def end(node: str) -> float:
+        if node not in finish:
+            start = release(node)
+            cut = shorten.get(node, 0.0)
+            finish[node] = max(start + wait + max(dur - cut, 0.0)
+                               for wait, dur in run.legs[node])
+        return finish[node]
+
+    return release(run.pole) + run.pole_wait
+
+
+def _replay_gain(runs: list[_ReplayRun | None], *,
+                 shorten: dict[str, float] | list[dict[str, float]] | None = None,
+                 drop_edge: tuple[str, str] | None = None) -> float | None:
+    """Median seconds the pole would start earlier across the sampled runs, or None
+    when any run's graph or timestamps were incomplete (never guessed). `shorten` may
+    be one mapping for every run or one per run."""
+    if not runs or any(run is None for run in runs):
+        return None
+    per_run = shorten if isinstance(shorten, list) else [shorten or {}] * len(runs)
+    gains = []
+    for run, cut in zip(runs, per_run):
+        if cut is None:
+            return None
+        gain = _replay_pole_start(run) - _replay_pole_start(run, cut, drop_edge)
+        if cut:
+            gain = min(gain, max(cut.values()))
+        gains.append(max(gain, 0.0))
+    return round(statistics.median(gains), 1)
+
+
+def _replay_run(target_node: str, target: dict[str, Any], origin: Any,
+                by_node: dict[str, list[dict[str, Any]]],
+                graph: dict[str, dict[str, Any]]) -> _ReplayRun | None:
+    """The pole's ancestor graph for one run, or None when any ancestor is missing,
+    unsuccessful, untimed, reusable or started before its `needs:` finished."""
+    needs: dict[str, tuple[str, ...]] = {}
+    pending = list(graph[target_node].get("needs") or [])
+    while pending:
+        node = pending.pop()
+        if node in needs:
+            continue
+        if node not in graph or graph[node].get("reusable"):
+            return None
+        needs[node] = tuple(graph[node].get("needs") or [])
+        pending += needs[node]
+    times: dict[str, list[tuple[Any, Any]]] = {}
+    for node in needs:
+        rows = by_node.get(node) or []
+        if not rows:
+            return None
+        spans = []
+        for job in rows:
+            begin = _parse_dt(job.get("started_at"))
+            end = _parse_dt(job.get("completed_at"))
+            if job.get("conclusion") != "success" or begin is None or end is None \
+                    or not origin <= begin <= end:
+                return None
+            spans.append((begin, end))
+        times[node] = spans
+
+    def released(parents: tuple[str, ...]) -> Any:
+        return max((end for parent in parents for _, end in times[parent]), default=origin)
+
+    legs = {}
+    for node, spans in times.items():
+        ready = released(needs[node])
+        if any(begin < ready for begin, _ in spans):
+            return None
+        legs[node] = tuple(((begin - ready).total_seconds(), (end - begin).total_seconds())
+                           for begin, end in spans)
+    started = _parse_dt(target.get("started_at"))
+    ready = released(tuple(graph[target_node].get("needs") or []))
+    if started is None or started < ready:
+        return None
+    checkouts = {}
+    for node in needs:
+        if len(by_node[node]) == 1:
+            row = by_node[node][0]
+            name = str(row.get("name") or node)
+            steps = _step_timeline(row, name, legs[node][0][1])["steps"]
+            found = [step["dur_s"] for step in steps if _re.fullmatch(
+                r"Run actions/checkout@v[0-9]+(?:\.[0-9]+)*", step["name"])]
+            if len(found) == 1:
+                checkouts[node] = float(found[0])
+    needs[target_node] = tuple(graph[target_node].get("needs") or [])
+    return _ReplayRun(needs, legs, target_node, (started - ready).total_seconds(), checkouts)
+
+
+def _pole_start_delay(
+    job_name: str,
+    runs: list[list[dict[str, Any]]],
+    graph: dict[str, dict[str, Any]],
+    workflow: dict[str, Any],
+    proved_heads: set[str] | frozenset[str] | None,
+) -> dict[str, Any] | None:
+    """Follow the last measured completion at each join, within the same run.
+
+    The result carries a private `replay` list (one `_ReplayRun` per sampled run on the
+    reported path) that `_stamp_predecessor_levers` consumes and removes."""
+    if not any(node.get("needs") for node in graph.values()):
+        return None
+    observations: list[_StartDelayObservation] = []
+    possible = 0
+    for jobs in runs:
+        targets = [job for job in jobs if job.get("name") == job_name
+                   and job.get("conclusion") == "success"]
+        if len(targets) != 1:
+            continue
+        target = targets[0]
+        started = _parse_dt(target.get("started_at"))
+        if started is None:
+            continue
+        possible += 1
+        proved = _output_matrix_matches(workflow, jobs, proved_heads)
+        by_node: dict[str, list[dict]] = defaultdict(list)
+        for job in jobs:
+            name = str(job.get("name") or "")
+            if id(job) in proved:
+                matches = [proved[id(job)][0]]
+            else:
+                matches = [key for key, node in graph.items()
+                           if not node.get("output_named_matrix")
+                           and ((node.get("name") or key) == name
+                                or (not _name_template_is_degenerate(node.get("name") or key)
+                                    and _name_template_regex(node.get("name") or key).match(name))
+                                or _static_matrix_leg_match(node.get("name") or key,
+                                                            node.get("matrix"), name))]
+            if len(matches) == 1:
+                by_node[matches[0]].append(job)
+        node = next((key for key, rows in by_node.items()
+                     if any(job is target for job in rows)), None)
+        if node is None or graph[node].get("reusable") or not graph[node].get("needs"):
+            continue
+        target_node = node
+        starts = [_parse_dt(job.get("started_at")) for job in jobs
+                  if job.get("conclusion") != "skipped"]
+        if any(value is None for value in starts):
+            continue
+        origin = min(starts)
+        cursor = started
+        stages = []
+        seen: set[str] = set()
+        pending = graph[node].get("needs")
+        while pending and node not in seen:
+            seen.add(node)
+            candidates = []
+            for parent in pending:
+                parent_jobs = by_node.get(parent) or []
+                if not parent_jobs or graph[parent].get("reusable"):
+                    break
+                for job in parent_jobs:
+                    begin = _parse_dt(job.get("started_at"))
+                    end = _parse_dt(job.get("completed_at"))
+                    if (job.get("conclusion") != "success" or begin is None
+                            or end is None or not origin <= begin <= end <= cursor):
+                        break
+                    candidates.append((end, parent, job, begin))
+                else:
+                    continue
+                break
+            else:
+                candidates.sort(key=lambda row: row[0], reverse=True)
+                end, parent, job, begin = candidates[0]
+                stage_wait = (cursor - end).total_seconds()
+                margin = ((end - candidates[1][0]).total_seconds()
+                          if len(candidates) > 1 else (end - begin).total_seconds())
+                if margin == 0:
+                    break  # simultaneous completions cannot identify one last releaser
+                stages.append(_PredecessorStage(
+                    parent, job, (end - begin).total_seconds(), margin, stage_wait))
+                node, cursor = parent, begin
+                pending = graph[node].get("needs")
+                continue
+            break
+        if not pending and stages:
+            observations.append(_StartDelayObservation(
+                (started - origin).total_seconds(), stages,
+                _replay_run(target_node, target, origin, by_node, graph)))
+    if not observations:
+        return None
+    path, count = Counter(row.path for row in observations).most_common(1)[0]
+    if 2 * count <= possible:
+        return None
+    same_path = [row for row in observations if row.path == path]
+    offset = statistics.median(row.offset_s for row in same_path)
+    typical = min(same_path, key=lambda row: abs(row.offset_s - offset))
+    predecessors = []
+    for index in reversed(range(len(path))):
+        stage = typical.stages[index]
+        name = str(stage.job.get("name") or stage.node)
+        checkout_times = []
+        for row in same_path:
+            observed = row.stages[index]
+            steps = _step_timeline(observed.job, name, observed.duration_s)["steps"]
+            checkouts = [step["dur_s"] for step in steps if _re.fullmatch(
+                r"Run actions/checkout@v[0-9]+(?:\.[0-9]+)*", step["name"])]
+            if len(checkouts) == 1:
+                checkout_times.append(checkouts[0])
+        predecessors.append({
+            "node": stage.node,
+            "job": name,
+            "job_id": stage.job.get("id"),
+            "median_duration_s": round(statistics.median(
+                row.stages[index].duration_s for row in same_path), 1),
+            "median_wait_after_s": round(statistics.median(
+                row.stages[index].wait_s for row in same_path), 1),
+            "median_checkout_s": (round(statistics.median(checkout_times), 1)
+                                  if len(checkout_times) == count else None),
+            "timeline": _step_timeline(stage.job, name, stage.duration_s),
+        })
+    return {
+        "median_start_offset_s": round(offset, 1),
+        "median_post_needs_wait_s": round(statistics.median(
+            row.stages[0].wait_s for row in same_path), 1),
+        "sample_count": count,
+        "candidate_count": possible,
+        "predecessors": predecessors,
+        "replay": [row.replay for row in same_path],
+    }
+
+
+def _start_delay_graph_current(wf: str, current_graph_wfs: set[str],
+                               config_era_facts: list[dict[str, Any]]) -> bool:
+    """True when the workflow's FINAL kept runs used its current file, so the scanned
+    `needs:` graph explains their starts (#542). The partition-time set covers runs that
+    were post-change from the start; a `post_only_thin` flip re-drilled the spine from
+    post-change runs only, after that set was filled."""
+    return wf in current_graph_wfs or any(
+        fact.get("workflow_file") == wf and fact.get("rule") == "post_only_thin"
+        for fact in config_era_facts)
+
+
+def _drop_start_delay_replays(*pole_lists: list[dict[str, Any]]) -> None:
+    """The replay model is collection-time state; it never reaches findings.json."""
+    for poles in pole_lists:
+        for pole in poles or []:
+            delay = pole.get("start_delay") if isinstance(pole, dict) else None
+            if isinstance(delay, dict):
+                delay.pop("replay", None)
+
+
+def _stamp_predecessor_levers(
+    poles: list[dict[str, Any]], findings: list[dict[str, Any]],
+    workflows: dict[str, Any],
+) -> None:
+    """Attach replayed ceilings to pole stages without crediting unmeasured savings.
+
+    Each ceiling is the median, over the sampled runs, of how much earlier the pole
+    would start if the job were that much shorter (or the `needs:` edge were gone),
+    replaying the run's own job graph (#542). An incomplete run withholds it."""
+    by_workflow: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for finding in findings:
+        if finding.get("pattern") in {"OPT13", "OPT21", "OPT28"}:
+            by_workflow[finding.get("workflow_file") or ""].append(finding)
+    for pole in poles:
+        delay = pole.get("start_delay")
+        if not delay:
+            continue
+        replays = delay.pop("replay", None) or []
+        workflow = pole.get("workflow_file") or ""
+        specs = (workflows.get(workflow) or {}).get("jobs") or {}
+        stages = delay["predecessors"]
+        # Each stage's dependent on the path: the next stage, or the pole itself for the
+        # last one (its graph node comes from the replay; none means withheld).
+        pole_node = replays[0].pole if replays and replays[0] is not None else None
+        dependents = [(stages[i + 1]["node"], stages[i + 1]["job"]) if i + 1 < len(stages)
+                      else (pole_node, str(pole.get("job") or pole.get("check") or pole_node))
+                      for i in range(len(stages))]
+        for earlier, stage in enumerate(stages):
+            node = stage["node"]
+            for finding in by_workflow.get(workflow, []):
+                pattern = finding["pattern"]
+                names = finding.get("affected_jobs") or []
+                matched = node in names or stage["job"] in names
+                seconds = None
+                if matched and pattern == "OPT28":
+                    spec = specs.get(node) or {}
+                    # A unique YAML checkout and a unique recorded checkout are
+                    # needed to attribute the observed duration to this hit.
+                    checkouts = [step for step in spec.get("steps") or []
+                                 if isinstance(step, dict)
+                                 and str(step.get("uses") or "").startswith("actions/checkout@")]
+                    if (len(checkouts) == 1 and not checkouts[0].get("name")
+                            and (checkouts[0].get("with") or {}).get("fetch-depth") in (0, "0")
+                            and all(run is not None for run in replays)):
+                        seconds = _replay_gain(replays, shorten=[
+                            {node: run.checkouts[node]} if node in run.checkouts else None
+                            for run in replays])
+                elif matched and pattern == "OPT13":
+                    ceiling = finding.get("opt13_wall_clock_ceiling_s")
+                    if isinstance(ceiling, (int, float)) and ceiling > 0:
+                        seconds = _replay_gain(replays, shorten={node: float(ceiling)})
+                elif pattern == "OPT21" and dependents[earlier][0]:
+                    edge = finding.get("opt21_edge_sizing") or {}
+                    dependent = dependents[earlier][0]
+                    if edge.get("dependency") == node and edge.get("dependent") == dependent:
+                        gain = _replay_gain(replays, drop_edge=(node, dependent))
+                        bound = edge["chain_before_s"] - edge["chain_after_s"]
+                        seconds = None if gain is None else min(gain, bound)
+                if isinstance(seconds, (int, float)) and seconds > 0:
+                    lever = {"finding_id": finding["id"], "pattern": pattern,
+                             "ceiling_s": round(seconds, 1)}
+                    if pattern == "OPT21":
+                        # The lever is the edge, not the job it leaves.
+                        lever["edge_to"] = dependents[earlier][1]
+                    stage.setdefault("levers", []).append(lever)
+
+
 def _pole_mapping(check_name: str, crit_by_wf: dict[str, dict[str, Any]],
                   mapping: tuple[str, str] | None,
                   job_graph: dict[str, dict[str, dict[str, Any]]] | None = None,
@@ -32928,6 +33288,7 @@ def _persist_pole_logs(
     _prefetch_text(client, [_job_log_endpoint(repo, jid)
                             for *_r, repr_job, jid in drills if _job_has_log(repr_job)])
 
+    captured_stage_logs: dict[Any, str | None] = {}
     for p, wf, job, qual, repr_dur, repr_job, jid in drills:
         log = _fetch_job_log(client, repo, repr_job)
         _opt96_named = any(_opt96_pole_matches(f, p, wf_docs) for f in (opt96_findings or [])
@@ -32970,7 +33331,27 @@ def _persist_pole_logs(
         # the level-3 log drill on the SAME run.
         steps_fn: str | None = None
         timeline = _step_timeline(repr_job, job, round(repr_dur, 1))
-        if timeline["steps"]:
+        predecessors = (p.get("start_delay") or {}).get("predecessors") or []
+        if predecessors and not bp._catalog_leaf(leaf0):
+            jobs_by_id = {row.get("id"): row for run in jobs_per_run_by_wf.get(wf, [])
+                          for row in run}
+            upstream = []
+            for stage in predecessors:
+                stage_id = stage["job_id"]
+                if stage_id and stage_id not in captured_stage_logs:
+                    captured_stage_logs[stage_id] = None
+                    raw = _fetch_job_log(client, repo, jobs_by_id.get(stage_id))
+                    if raw:
+                        stage_name = f"predecessor-{stage_id}.log"
+                        try:
+                            (data_dir / stage_name).write_text(raw, encoding="utf-8")
+                            captured_stage_logs[stage_id] = stage_name
+                        except OSError as exc:
+                            logger.warning("could not save predecessor log %s: %s",
+                                           stage_name, exc)
+                upstream.append({**stage, "file": captured_stage_logs.get(stage_id)})
+            timeline["predecessors"] = upstream
+        if timeline["steps"] or timeline.get("predecessors"):
             steps_fn = f"{safe}-{jid}.steps.json"
             try:
                 (data_dir / steps_fn).write_text(
@@ -35452,7 +35833,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             shallow_runs: int = _SHALLOW_RUNS,
             root: "Path | None" = None, *,
             rest_request_budget: int | None = None,
-            pr_job_list_read_cap: int = _PR_SAMPLE_JOB_LIST_READ_CAP) -> dict[str, Any]:
+            pr_job_list_read_cap: int = _PR_SAMPLE_JOB_LIST_READ_CAP,
+            min_sample_days: int | None = None) -> dict[str, Any]:
     # Preserve an upstream per-commit handoff before this pass rebuilds
     # `pr_critical_path`. The queue/work consumer accepts either location, and
     # must not make nested callers move the stamp to a temporary top-level key.
@@ -35614,6 +35996,12 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # its current side. A later candidate page can cross that boundary and must
     # stop there instead of introducing retired workflow timings.
     config_era_boundary_by_wf: dict[str, str] = {}
+    # Workflows whose kept spine runs all used the current workflow file, so the
+    # scanned `needs:` graph describes them (#542 start-delay attribution).
+    current_graph_wfs: set[str] = set()
+    # Every resolved content-era map, kept even when it proves no split (all
+    # runs current), so a detector reading today's YAML keeps that proof.
+    content_era_by_wf: dict[str, dict[str, str]] = {}
     config_era_boundary_checked: set[str] = set()
     # Per-workflow event buckets (`jobs_by_event`), retained so a cache pole's push
     # (default-branch) runs can be probed for their hit rate — `jobs_per_run_by_wf`
@@ -35930,8 +36318,14 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             if _era_boundary and _timestamp_straddles(runs, _era_boundary):
                 _content_era, _era_basis = _resolve_content_eras(
                     client, repo, wf_path, runs, _era_last_sha, _era_prev_sha)
+                if isinstance(_content_era, dict):
+                    content_era_by_wf[wf_path] = dict(_content_era)
             runs_for_spine, _era_fact = _partition_config_era(
                 runs, _era_boundary, _era_prev, _content_era)
+            if not _era_boundary or all(
+                    _run_config_era(r, _era_boundary, _content_era) == "post"
+                    for r in runs_for_spine):
+                current_graph_wfs.add(wf_path)
             if _era_fact is not None:
                 _era_fact["workflow_file"] = wf_path
                 if _content_era is not None:
@@ -36526,15 +36920,24 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # the pre-#58 per-sha behaviour.
     _rep_ts, _rep_members = _group_dev_shas_by_pr(sha_meta)
 
+    def _elapsed_goal_met(first: str, last: str) -> bool:
+        if min_sample_days is None:
+            return True
+        elapsed = _duration_s(first, last)
+        return elapsed is not None and elapsed / 86400 >= min_sample_days
+
     def _spread_target(rep_ts: dict[str, str]) -> int:
-        """Keep walking past the count floor until five UTC dates are represented."""
+        """Return the smallest recent prefix meeting the count, date and elapsed goals."""
+        timestamps = sorted(rep_ts.values(), reverse=True)
         days: set[str] = set()
-        for index, sha in enumerate(
-                sorted(rep_ts, key=lambda key: rep_ts[key], reverse=True), 1):
-            days.add(str(rep_ts[sha])[:10])
-            if index >= _REPR_PR_TARGET and len(days) >= _PR_SAMPLE_MIN_DISTINCT_DAYS:
+        for index, timestamp in enumerate(timestamps, 1):
+            days.add(timestamp[:10])
+            if (index >= _REPR_PR_TARGET and len(days) >= _PR_SAMPLE_MIN_DISTINCT_DAYS
+                    and _elapsed_goal_met(timestamp, timestamps[0])):
                 return index
-        return _REPR_PR_TARGET
+        # An explicit elapsed request keeps the widest available prefix if the
+        # normal caps or the available history prevent reaching the target.
+        return _REPR_PR_TARGET if min_sample_days is None else len(timestamps)
 
     check_runs_complete_by_sha: dict[str, bool] = {}
     _member_check_runs: dict[str, list[dict[str, Any]]] = {}
@@ -36732,7 +37135,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             sha: ts for sha, ts in _rep_ts.items() if sha in eligible_reps
         }
 
-    def _candidate_sample_ready() -> bool:
+    def _candidate_sample_ready(*, final: bool = False) -> bool:
         """Whether the observed run/job population already satisfies the sample.
 
         Count only completed identities first. When a readable required suite is
@@ -36749,9 +37152,13 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         if (len(eligible_ts) < _REPR_PR_TARGET
                 or len(raw_days) < _PR_SAMPLE_MIN_DISTINCT_DAYS):
             return False
+        elapsed_goal_met = _elapsed_goal_met(
+            min(eligible_ts.values()), max(eligible_ts.values()))
+        if not elapsed_goal_met and _candidate_active and not final:
+            return False
         if not req_names:
             _candidate_scoped_ts = eligible_ts
-            return True
+            return elapsed_goal_met
 
         ordered_reps = sorted(
             eligible_ts, key=lambda sha: eligible_ts[sha], reverse=True)
@@ -36841,7 +37248,9 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             scoped_days = {str(ts or "")[:10]
                            for ts in _candidate_scoped_ts.values()}
             if (len(_candidate_scoped_ts) >= _REPR_PR_TARGET
-                    and len(scoped_days) >= _PR_SAMPLE_MIN_DISTINCT_DAYS):
+                    and len(scoped_days) >= _PR_SAMPLE_MIN_DISTINCT_DAYS
+                    and _elapsed_goal_met(min(_candidate_scoped_ts.values()),
+                                          max(_candidate_scoped_ts.values()))):
                 return True
             if _candidate_job_list_cap_hit:
                 return False
@@ -36914,7 +37323,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # identity has completed. The memo makes jobs already used by the workflow drill
     # free here; deeper candidate pages pay one jobs read per selected run.
     _candidate_rows, _rows_by_sha, _eligible_ts = _candidate_snapshot()
-    _candidate_sample_ready()
+    _candidate_sample_ready(final=True)
     _raw_eligible_days = {str(ts or "")[:10] for ts in _eligible_ts.values()}
     _job_population_read = (
         len(_eligible_ts) >= _REPR_PR_TARGET
@@ -36922,7 +37331,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         and (not req_names or _candidate_scope_evaluated))
     if _candidate_scope_evaluated and _candidate_observable_required:
         _eligible_ts = _candidate_scoped_ts
-    _selection_target = _spread_target(_eligible_ts)
+    _selection_target = (
+        _spread_target(_eligible_ts) if _job_population_read else _REPR_PR_TARGET)
     _eligible_days = {str(ts or "")[:10] for ts in _eligible_ts.values()}
     if _job_population_read:
         repr_shas = sorted(
@@ -37049,10 +37459,12 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         "partial_count": _partial_reps,
     })
 
+    sample_diag["min_elapsed_days"] = min_sample_days
     if (_candidate_job_list_cap_hit):
         sample_diag["stop_reason"] = "job_list_cap"
     elif (len(repr_shas) >= _REPR_PR_TARGET
             and len(_sample_dates) >= _PR_SAMPLE_MIN_DISTINCT_DAYS
+            and _elapsed_goal_met(sample_diag["span_first"], sample_diag["span_last"])
             and not sample_diag.get("required_suite_unsatisfiable")):
         sample_diag["stop_reason"] = "target_met"
     elif (sample_diag.get("fetch_failures") or _candidate_page_failed
@@ -37515,10 +37927,12 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     sample_diag["complete"] = (
         len(_era_repr_shas) >= _REPR_PR_TARGET
         and int(sample_diag.get("distinct_days") or 0) >= _PR_SAMPLE_MIN_DISTINCT_DAYS
+        and _elapsed_goal_met(sample_diag["span_first"], sample_diag["span_last"])
+        and not _candidate_job_list_cap_hit
         and not sample_diag.get("required_suite_unsatisfiable"))
     if (_era_dropped_pr_count and not sample_diag["complete"]
             and sample_diag.get("stop_reason") not in {
-                "fetch_failures", "required_checks_unobservable",
+                "job_list_cap", "fetch_failures", "required_checks_unobservable",
                 "required_suite_empty"}):
         sample_diag["stop_reason"] = "era_door"
         sample_diag["candidate_era_door"] = True
@@ -37811,6 +38225,12 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             _sha = str(_run.get("head_sha") or "")
             if (not _rid or _sha not in _commit_sha_set
                     or (_wf, _rid) in _commit_jobs_by_run):
+                continue
+            # In elapsed-window mode, the sample already spent or declined
+            # these reads. The wall-clock spine may reuse them, but cannot
+            # expand the job-list budget by reading them again.
+            if min_sample_days is not None and not job_memo.contains(
+                    _fetch_run_jobs, repo, _run.get("id")):
                 continue
             _candidate_run_wf[_rid] = _wf
             _candidate_commit_runs.append(_run)
@@ -38876,6 +39296,17 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             decomp = _decompose_job_steps(
                 job_inst, bimodal=job_bimodal_all.get(check_name))
             _stamp_pole_decomposition(entry, decomp)
+            graph = (findings_doc.get("workflow_job_graph") or {}).get(wf_path) or {}
+            # Runs from an older workflow file ran under a different `needs:` graph;
+            # withhold rather than explain their waits with today's edges (#542).
+            if (graph and not findings_doc.get("workflows_tree_dirty")
+                    and _start_delay_graph_current(
+                        wf_path, current_graph_wfs, config_era_facts)):
+                delay = _pole_start_delay(
+                    job_name, jobs_per_run_by_wf.get(wf_path, []), graph,
+                    _wf_docs.get(wf_path, {}), _OUTPUT_MATRIX_CURRENT_HEADS.get(wf_path))
+                if delay is not None:
+                    entry["start_delay"] = delay
             if _measured_decomposition(decomp) is not None:
                 # Record the runner label the headline was measured on, so the drill's
                 # cross-run sample can be scoped to the same population.
@@ -39871,6 +40302,12 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         jobs=jobs_per_run_by_wf, volumes=vol_by_wf,
         poles=tuple(drill_poles or poles), pole_logs=tuple(pole_logs), log_dir=data_dir,
         package_state=findings_doc.get("type_aware_lint") or {},
+        graph=findings_doc.get("workflow_job_graph") or {},
+        job_log=(lambda job: _fetch_job_log(client, repo, job)) if with_logs else None,
+        withhold=_skip_detectors,
+        tree_dirty=bool(findings_doc.get("workflows_tree_dirty")),
+        config_eras={wf: (config_era_boundary_by_wf.get(wf), content_era_by_wf.get(wf))
+                     for wf in config_era_boundary_checked},
     ))
     _opt96_check_default_branch(findings_doc, default_branch)
     _ground_opt96(findings, drill_poles or poles, _wf_docs,
@@ -39927,6 +40364,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # workflow_activity (runs_30d / last_run / dormant) from the sampling
     # above so the report can show "N runs in 30d · most recent YYYY-MM-DD"
     # per finding-group.
+    _stamp_predecessor_levers(drill_poles, findings, _wf_docs)
+    _drop_start_delay_replays(drill_poles, poles, candidates)
     for f in findings:
         wf_path = f.get("workflow_file", "")
         crit = crit_by_wf.get(wf_path, {})
@@ -40798,6 +41237,9 @@ def main(argv: list[str] | None = None) -> int:
     # too thin — it mis-identified ci.yml's dominant runner and inverted the
     # better-auth long-pole ranking.
     p.add_argument("--max-runs", type=int, default=20)
+    p.add_argument("--min-sample-days", type=int,
+                   help="Aim for at least this many elapsed days between sampled "
+                        "PR commits, within the existing sampling limits.")
     # Adaptive 2-pass: shallow-sample every workflow at --shallow-runs, then deepen
     # the top pole candidates to --max-runs. Set `--shallow-runs` >= `--max-runs` to
     # force a single full-depth pass (the pre-adaptive behavior).
@@ -40837,6 +41279,8 @@ def main(argv: list[str] | None = None) -> int:
     if (args.pr_job_list_read_cap < _PR_SAMPLE_JOB_LIST_READ_CAP
             and args.rest_request_budget is None):
         p.error("--pr-job-list-read-cap below the normal cap needs --rest-request-budget")
+    if args.min_sample_days is not None and args.min_sample_days < 1:
+        p.error("--min-sample-days must be a positive integer")
 
     try:
         findings_doc = json.loads(args.input_path.read_text(encoding="utf-8"))
@@ -40851,7 +41295,8 @@ def main(argv: list[str] | None = None) -> int:
                            data_dir=args.data_dir,
                            shallow_runs=args.shallow_runs,
                            root=args.root, rest_request_budget=args.rest_request_budget,
-                           pr_job_list_read_cap=args.pr_job_list_read_cap)
+                           pr_job_list_read_cap=args.pr_job_list_read_cap,
+                           min_sample_days=args.min_sample_days)
     _capture_bill_gap_workflows(findings_doc)
     timings = findings_doc.setdefault("timings", {})
     timings["gh_timing_s"] = round(time.time() - t0, 2)

@@ -1,0 +1,2 @@
+- **2026-12-02** — The audit's closing message now starts with the measured merge wait as its first line, for example `## Your CI: 8m36s until all checks finish`. Only a config-era disclosure may come before it (#554).
+- **2026-12-03** — The audit runs its data pass in the foreground and waits for it in the same turn, so a headless session reaches the close (#554).

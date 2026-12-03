@@ -91,6 +91,17 @@ room for incomplete or ineligible commits before reaching the target.
 centralizes the cap in `pr_sample_contract.py`. Approve the API cost ceiling
 together with the sample target; the value remains awaiting owner approval.
 
+**Elapsed sampling window (#533, #547):** off by default. With
+`--min-sample-days N`, the early stop also waits until the first and last
+sampled PR commits are at least N elapsed days apart, within the same 12 pages
+and job-list read cap (1,200, or the smaller cap a REST quota budget sets). The
+"PR gate sample" data-basis row then names the requested window and the limit
+that stopped the sample. The request estimate prices that whole job-list cap
+for such a run. Proposed: **keep it off by
+default, with no default day count.**
+
+**Approval status:** awaiting owner approval.
+
 ### `config-era-boundary`
 
 **Current value:** a post-change era needs 6 observations to stand alone
@@ -655,7 +666,9 @@ seconds;
 OPT84: 0% minimum share and 20 seconds, and 15% of the pole for its
 install row (npm, pnpm or Yarn install to `bun install`); OPT106: OPT83's
 15% and 20 seconds for a runtime-loader step on the default (unsized) path, and
-30 seconds and 20% of the job wall for a profiled loader; OPT108: a successful
+30 seconds and 20% of the job wall for a profiled loader; OPT13: at most 8
+execution logs checked for a cache proof when a repeated build's environment
+differs from its dependency's, with later executions not counted; OPT108: a successful
 comment-triggered run under 30 seconds counts as a rejected comment (the drill's
 self-skip floor, `_NOOP_FLOOR_S`), and at least 3 such runs must be priced
 before its runner-minute saving is credited; OPT116: OPT84's 20 seconds and

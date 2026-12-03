@@ -37,6 +37,18 @@ class CollectedRuns:
     volumes: Mapping[str, int]
     poles: tuple[dict[str, Any], ...]
     pole_logs: tuple[dict[str, Any], ...]
+    # The scanner's per-workflow job graph (`workflow_job_graph`).
+    graph: Mapping[str, Any] = field(default_factory=dict)
+    # Fetches one sampled job's log; None when log collection is disabled.
+    job_log: Callable[[dict[str, Any]], str | None] | None = None
+    # Records a withheld check: (workflow, pattern ids, literal reason).
+    withhold: Callable[[str, list[str], str], None] | None = None
+    # True when the audited workflow files differ from the sampled runs' commit.
+    tree_dirty: bool = False
+    # Per workflow: (last-change boundary, content era by head SHA or None). A
+    # workflow absent here, or with no boundary, has unclassifiable run eras.
+    config_eras: Mapping[str, tuple[str | None, Mapping[str, str] | None]] = field(
+        default_factory=dict)
     log_dir: Path | None = None
     package_state: Mapping[str, Any] = field(default_factory=dict)
 

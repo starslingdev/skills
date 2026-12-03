@@ -148,3 +148,36 @@ def test_every_detector_module_is_declared_by_its_pattern_doc():
     assert set(declared) == modules
     from detectors import PATTERNS
     assert {declared[m] for m in modules} == set(PATTERNS)
+
+
+def test_opt13_measured_record_has_one_owner():
+    record = collect_runs._REGISTERED_PATTERNS["OPT13"]
+    assert record.kind == "measured"
+    assert "OPT13" not in scan._LEGACY_PATTERN_IDS
+    assert "OPT13" not in collect_runs._LEGACY_SIZING
+    assert collect_runs._SIZING["OPT13"] == {"model": "direct", "default_s": 90.0}
+
+
+def test_collect_cli_registers_itself_for_its_detector_modules(tmp_path):
+    """`python3 collect_runs.py` must expose itself as `collect_runs`.
+
+    The OPT13 detector imports collector primitives with
+    `from collect_runs import ...`. Without the alias, a script run would load a
+    second copy whose run-time globals (the output-matrix heads) were never set.
+    """
+    import subprocess
+    import sys
+
+    probe = (
+        "import runpy, sys\n"
+        "sys.argv = ['collect_runs.py', '--help']\n"
+        "try:\n"
+        "    runpy.run_path('collect_runs.py', run_name='__main__')\n"
+        "except SystemExit:\n"
+        "    pass\n"
+        "print(sys.modules['collect_runs'].__name__)\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", probe], cwd=Path(collect_runs.__file__).parent,
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert proc.stdout.strip().splitlines()[-1] == "__main__", proc.stdout[-500:]
