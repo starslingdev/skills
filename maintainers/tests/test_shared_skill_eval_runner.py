@@ -61,6 +61,112 @@ def test_a_failed_check_exits_1_and_keeps_the_session(offline, tmp_path):
     assert any(p.suffix == ".jsonl" for p in (tmp_path / "logs").iterdir())
 
 
+@pytest.mark.parametrize(("invoked", "exit_code"), [
+    ("ci-secure:ci-secure", 0), ("ci-speedup:ci-speedup", 1),
+])
+def test_results_keep_only_the_masked_final_assistant_message(
+    offline, tmp_path, invoked, exit_code
+):
+    token = "gh" + "p_" + "23fakeGitHubValue" * 2
+    assigned = "opaque" + "Value42" * 2
+    multiline = "-----BEGIN " + "PRIVATE KEY-----\n"
+    multiline += "key" + "material42" * 2 + "\n-----END " + "PRIVATE KEY-----"
+    events = _stream(invoked).splitlines()
+    events.insert(-1, json.dumps({
+        "type": "assistant", "message": {"content": [{
+            "type": "text",
+            "text": f"Next: fix the test job. {token}\nNPM_TOKEN={assigned}\n{multiline}",
+        }]},
+    }))
+    events.insert(-1, json.dumps({
+        "type": "user", "message": {"content": [
+            {"type": "tool_result", "content": "Tool output, not the close."},
+        ]},
+    }))
+    assert offline("\n".join(events)) == exit_code
+    [row] = _results(tmp_path)
+    assert row["final_message"] == (
+        "Next: fix the test job. [REDACTED:github-token]\n"
+        "NPM_TOKEN=[REDACTED:credential]\n[REDACTED:private-key]"
+    )
+
+
+def test_result_caps_the_final_message_after_masking(offline, tmp_path):
+    limit = 8192
+    token = "gh" + "p_" + "12fakeGitHubValue" * 2
+    message = "x" * (limit - 12) + " " + token + " trailing text"
+    stream = _stream("ci-secure:ci-secure").replace('"text": "done"', '"text": ' + json.dumps(message))
+    assert offline(stream) == 0
+    [row] = _results(tmp_path)
+    final = row["final_message"]
+    assert len(final) == limit
+    assert final.startswith("x" * (limit - 12))
+    assert token[:8] not in final
+
+
+def test_result_applies_public_output_gate_to_final_message(offline, tmp_path, monkeypatch):
+    unapproved = "fixture-owner/fixture-repo"
+    opaque = "opaque" + "envValue42" * 2
+    monkeypatch.setenv("ANTHROPIC_API_KEY", opaque)
+    message = (
+        f"The check took 8m36s.\nAn unrelated reference: {unapproved}#31\n"
+        f"See starslingdev/skills#538. {opaque}"
+    )
+    stream = _stream("ci-secure:ci-secure").replace('"text": "done"', '"text": ' + json.dumps(message))
+    assert offline(stream) == 0
+    [row] = _results(tmp_path)
+    assert row["final_message"] == (
+        "The check took 8m36s.\n[REDACTED:repository-reference]\n"
+        "See starslingdev/skills#538. [REDACTED:credential]"
+    )
+
+
+_FIXTURE_REPO = frozenset({"fixture-org/fixture-app"})
+
+
+@pytest.mark.parametrize(("hostile", "leaked"), [
+    # Repository references the public-output gate's URL / `#N` shapes do not
+    # cover, in the forms a ci-speedup session actually types.
+    ("Ran gh api repos/acme-corp/payments-api/actions/runs", "acme-corp/payments-api"),
+    ("gh run list -R acme-corp/payments-api --limit 5", "acme-corp/payments-api"),
+    ("gh run view 12 --repo=acme-corp/payments-api", "acme-corp/payments-api"),
+    ("gh run view 12 --repo Acme-Corp/Payments-API.git", "Payments-API"),
+    # Credentials redact_secrets has no shape for.
+    ("remote https://oauth2:" + "Zq8vLm2n" + "X4@git.example.invalid/x.git", "Zq8vLm2nX4"),
+    ("token " + "glpat-" + "AbCdEf12345abcdeXyZw67", "AbCdEf12345abcde"),
+    ("sk-ant-" + "api03-" + "Ab1" * 8 + "-" + "Cd2_" * 10, "Cd2_Cd2_"),
+    ("key " + "sk_live_" + "a1B2c3D4" * 3, "a1B2c3D4"),
+    ("hf " + "hf_" + "aB3dE6gH9" * 4, "aB3dE6gH9"),
+    # Home-directory paths name the person and, often, a private checkout.
+    ("Saved to /" + "Users/alice/work/acme-payments/ci-speedup-report.md", "acme-payments"),
+    ("Read /" + "home/alice/acme-payments/.github/workflows/ci.yml", "alice"),
+    ("Opened file:///root/acme-payments/ci.yml", "acme-payments"),
+    (r"Read C:\Users\alice\acme-payments\ci.yml", "alice"),
+])
+def test_final_message_masks_hostile_shapes(hostile, leaked):
+    masked = runner._public_final_message(f"Close line.\n{hostile}\nDone.", {}, _FIXTURE_REPO)
+    assert leaked.casefold() not in masked.casefold(), masked
+    assert masked.startswith("Close line.\n") and masked.endswith("\nDone.")
+
+
+def test_final_message_masks_the_home_directory_from_env():
+    env = {"HOME": "/srv/maint-acme"}
+    masked = runner._public_final_message("Wrote /srv/maint-acme/out.md", env, _FIXTURE_REPO)
+    assert "maint-acme" not in masked
+
+
+@pytest.mark.parametrize("benign", [
+    "Audited fixture-org/fixture-app" + "#12: the test job took 8m36s of 11m02s.",
+    "gh api repos/fixture-org/fixture-app/actions/runs returned 40 runs.",
+    "Edit .github/workflows/ci.yml, then see https://docs.github.com/en/actions.",
+    "2/3 runs and the CI/CD pipeline; report at /tmp/ci-speedup/report.md.",
+    "The global-configuration-management-workflow job and the sk-build-step stay.",
+    "Open https://example.invalid/" + "home/alice for the dashboard.",
+])
+def test_final_message_keeps_benign_close_text(benign):
+    assert runner._public_final_message(benign, {}, _FIXTURE_REPO) == benign
+
+
 @pytest.mark.parametrize("stdout,code", [
     ("", 1),                                                     # claude refused to start
     ("", 0),                                                     # exit 0, no session at all

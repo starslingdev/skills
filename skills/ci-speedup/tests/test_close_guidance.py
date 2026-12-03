@@ -222,3 +222,38 @@ def test_experimental_question_tool_is_mirrored_in_the_plain_message():
         "the >=2-option floor (with its named-exception carve-out) is not pinned"
     assert ("phase 6's save option still last and verbatim "
             "(`None, just save the report (.md)`)") in contract
+
+
+def _assert_plain_gap_progress(skill_text: str) -> None:
+    start = skill_text.index("**4a. LLM gap-fill")
+    end = skill_text.index("**4b/4c.", start)
+    phase = re.sub(r"\s+", " ", skill_text[start:end])
+    example = re.search(r'For a status update, say "([^"]+)"', phase)
+    assert example, "phase 4a needs a plain-English progress example"
+    assert not re.search(r"\bpoles?\b|\bOPT\d+\b", example[1], re.IGNORECASE), (
+        "phase 4a progress speaks in internal terms")
+    assert "check's log" in example[1], "name the check whose log is being examined"
+
+
+def test_gap_fill_progress_names_the_check_in_plain_words():
+    _assert_plain_gap_progress(_SKILL_MD)
+
+
+def test_gap_fill_still_covers_every_coverage_gap_pole():
+    start = _SKILL_MD.index("**4a. LLM gap-fill")
+    end = _SKILL_MD.index("**4b/4c.", start)
+    phase = re.sub(r"\s+", " ", _SKILL_MD[start:end])
+    assert "for each such pole" in phase.lower(), (
+        "phase 4a must fill the gap for every coverage-gap pole, not just one")
+
+
+def test_progress_line_guidance_bans_internal_terms():
+    start = _SKILL_MD.index("**Intermediate/progress lines")
+    end = _SKILL_MD.index("6. **Present & hand off", start)
+    bullet = re.sub(r"\s+", " ", _SKILL_MD[start:end])
+    assert re.search(r"not internal terms such as \"?pole", bullet), (
+        "the progress-line rule must say to avoid internal terms like \"pole\"")
+    examples = re.findall(r'"([^"]+)"', bullet)
+    assert examples, "the progress-line rule needs plain examples"
+    for example in examples:
+        assert not re.search(r"\bpoles?\b|\bOPT\d+\b", example, re.IGNORECASE), example
