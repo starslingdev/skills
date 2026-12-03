@@ -10736,10 +10736,9 @@ def _tal_pnpm_catalogs_read(root: Path) -> "tuple[dict[str, dict[str, str]], boo
     return out, bad
 
 
-# The packages whose declared versions OPT84 reads: the tools it can swap, the
-# targets that mean "already swapped", and the recipe-only rows' tools.
+# Read declared tool versions once for both OPT84 and local Vitest guidance.
 _TAL_TOOL_PACKAGES = ("typescript", "prettier", "oxfmt", "oxlint", "eslint",
-                      "@babel/core", "@swc/core", "webpack", "next")
+                      "@babel/core", "@swc/core", "webpack", "next", "vitest")
 _TAL_PRETTIER_PLUGIN_RE = re.compile(
     r"^(?:prettier-plugin-[\w.-]+|@[\w.-]+/prettier-plugin(?:-[\w.-]+)?)$")
 _TAL_CONFIG_FILE_RE = re.compile(
@@ -10916,6 +10915,75 @@ def _tal_prettier_config_plugins(folder: Path, rel_dir: str, present: list[str],
             continue                        # an empty config sets nothing
         _take(obj, _rel(name))
     return found, sorted(set(unread))
+
+
+_VITEST_LOCAL_MIN_VERSION = "5.1.0"
+_AGENT_INSTRUCTION_NAMES = (
+    "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md", ".cursorrules",
+)
+_AGENT_INSTRUCTION_BYTES = 128 * 1024  # report-defaults: internal
+
+
+def _vitest_local_version_supported(spec: Any) -> bool:
+    """Require a lower bound that already includes the Vitest flag."""
+    if not isinstance(spec, str):
+        return False
+    match = re.fullmatch(
+        r"(?:[~^=]|>=)?[ \t]*v?(0|[1-9][0-9]{0,8})(?:\.(0|[1-9][0-9]{0,8}))?"
+        r"(?:\.(0|[1-9][0-9]{0,8}))?(?:\+[\w.-]+)?",
+        spec.strip(),
+    )
+    minimum = tuple(map(int, _VITEST_LOCAL_MIN_VERSION.split(".")))
+    return bool(match and tuple(int(part or 0) for part in match.groups()) >= minimum)
+
+
+def _local_vitest_instruction(root: Path, directory: Path) -> str | None:
+    """Return a readable instruction file if none in this scope already names the flag."""
+    paths = []
+    for scope in (directory, *directory.parents):
+        if not scope.is_relative_to(root):
+            break
+        for name in _AGENT_INSTRUCTION_NAMES:
+            path = scope / name
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return None
+            if not _inside_scan_root(path) or not path.is_file():
+                return None
+            try:
+                with path.open("rb") as source:
+                    raw = source.read(_AGENT_INSTRUCTION_BYTES + 1)
+                if len(raw) > _AGENT_INSTRUCTION_BYTES:
+                    return None
+                text = raw.decode("utf-8-sig")
+            except (OSError, UnicodeError):
+                return None
+            if "--since-last-run" in text:
+                return None
+            paths.append(path)
+    return paths[0].relative_to(root).as_posix() if paths else None
+
+
+def _agent_local_vitest_loop(root: Path, version_facts: dict) -> list[dict[str, str]]:
+    versions = version_facts.get("tool_versions") or {}
+    directories = sorted(directory for directory, tools in versions.items() if "vitest" in tools)
+    if not directories:
+        return []
+
+    from collect_runs import _opt84_version
+
+    choices = []
+    for directory in directories:
+        spec = _opt84_version(version_facts, directory, "vitest")
+        if not _vitest_local_version_supported(spec):
+            continue
+        instructions = _local_vitest_instruction(root, root / directory)
+        if instructions:
+            choices.append({"directory": directory or ".", "version": spec, "instructions": instructions})
+    return choices
 
 
 def _read_type_aware_lint(root: Path) -> dict[str, Any]:
@@ -13548,6 +13616,7 @@ def scan(root: Path, catalog_path: Path, default_branch: str | None = None) -> d
     # repeated-analysis form follows `pnpm knip:json` into them), read once and
     # reused for the `type_aware_lint` block below.
     type_aware_lint = _read_type_aware_lint(root)
+    agent_local_loop = _agent_local_vitest_loop(root.resolve(), type_aware_lint)
 
     # OPT91's Xcode flavor reads the project's own xcconfig/pbxproj settings
     # once: a project that already disables the index store or pins its
@@ -13839,6 +13908,7 @@ def scan(root: Path, catalog_path: Path, default_branch: str | None = None) -> d
         # `npm run lint` resolves through. NOT a finding — the config fact the
         # data-pass OPT82 detector joins to a slow lint job.
         "type_aware_lint": type_aware_lint,
+        **({"agent_local_vitest_loop": agent_local_loop} if agent_local_loop else {}),
         "catalog_patterns_total": len(catalog),
         "catalog_patterns_with_detector": len(static_entries) - len(unmatched_patterns),
         "catalog_patterns_without_detector": sorted(unmatched_patterns),
