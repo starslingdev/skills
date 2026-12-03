@@ -318,9 +318,14 @@ def _dedicated(context: CollectedRuns, doc: dict[str, Any], spec: dict[str, Any]
     )
     if resolved.unresolved or len(resolved.leaves) != 1:
         return None
-    if _hooked(context, wd, resolved.leaves[0].get("chain") or []):
+    leaf = resolved.leaves[0]
+    # A task runner that may run a configured target instead of the named
+    # script has not proven which command ran.
+    if (leaf.get("task_runner") or {}).get("selection_unknown"):
         return None
-    tokens = resolved.leaves[0]["tokens"]
+    if _hooked(context, wd, leaf.get("chain") or []):
+        return None
+    tokens = leaf["tokens"]
     matches, sql = _schema_command(tokens)
     if not matches:
         return None
@@ -335,7 +340,10 @@ def _dedicated(context: CollectedRuns, doc: dict[str, Any], spec: dict[str, Any]
     return {
         "seconds": seconds, "start_line": rows[0][0], "end_line": last[0],
         "migrations": len(applies), "worker_databases": 0, "source": "dedicated",
-        "snapshot_input": _snapshot_input(context.root, wd, sql),
+        # The SQL path is relative to where the command ran, which a task
+        # runner can move; an unknown directory offers no snapshot.
+        "snapshot_input": (_snapshot_input(context.root, leaf["wd"], sql)
+                           if isinstance(leaf.get("wd"), str) else ""),
     }
 
 

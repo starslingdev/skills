@@ -5651,3 +5651,48 @@ def test_test_schema_hooks_follow_the_task_runner_owner(
         root=tmp_path, workflows={}, runs={}, jobs={}, volumes={}, poles=(),
         pole_logs=(), package_state={"package_scripts": scripts, "truncated": False})
     assert schema_build._hooked(context, "", [entry]) is hooked
+
+
+def _schema_dedicated(monkeypatch, tmp_path, leaf):
+    from types import SimpleNamespace
+
+    from detectors import CollectedRuns
+    from detectors import opt116_test_schema_build as schema_build
+
+    monkeypatch.setattr(cr, "_resolve_run_leaves",
+                        lambda *args, **kwargs: SimpleNamespace(unresolved=[], leaves=[leaf]))
+    spec = {"services": {"postgres": {"image": "postgres:16"}},
+            "steps": [{"run": "npx nx run-many -t prepare-db"},
+                      {"run": "python manage.py test"}]}
+    context = CollectedRuns(
+        root=tmp_path, workflows={}, runs={}, jobs={}, volumes={}, poles=(),
+        pole_logs=(), package_state={"package_scripts": {}, "truncated": False})
+    rows = [("2026-01-28T00:15:20Z ##[group]Run npx nx run-many -t prepare-db",
+             "##[group]Run npx nx run-many -t prepare-db", None),
+            ("2026-01-28T00:16:40Z CREATE TABLE", "CREATE TABLE", None)]
+    return schema_build._dedicated(context, {"jobs": {"t": spec}}, spec, 0, rows, 80.0)
+
+
+def test_test_schema_task_runner_must_prove_the_command_it_ran(monkeypatch, tmp_path):
+    # Nx may run a configured target instead of the package script it names.
+    leaf = {"tokens": ["psql", "-f", "schema.sql"], "wd": "", "chain": [],
+            "task_runner": {"tool": "nx", "selection_unknown": True}}
+    assert _schema_dedicated(monkeypatch, tmp_path, leaf) is None
+
+
+@pytest.mark.parametrize(("literal_in", "expected"), [
+    ("packages/api", "packages/api/schema.sql"), ("", ""),
+])
+def test_test_schema_snapshot_reads_the_sql_where_it_runs(
+        monkeypatch, tmp_path, literal_in, expected):
+    # The task runner runs psql inside packages/api: that schema.sql is the input,
+    # not a same-named file at the step's working directory.
+    for directory in ("", "packages/api"):
+        (tmp_path / directory).mkdir(parents=True, exist_ok=True)
+        (tmp_path / directory / "schema.sql").write_text(
+            "CREATE TABLE accounts (id INTEGER);\n" if directory == literal_in
+            else "\\i generated.sql\n", encoding="utf-8")
+    leaf = {"tokens": ["psql", "-f", "schema.sql"], "wd": "packages/api", "chain": [],
+            "task_runner": {"tool": "nx"}}
+    fact = _schema_dedicated(monkeypatch, tmp_path, leaf)
+    assert fact is not None and fact["snapshot_input"] == expected
