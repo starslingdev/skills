@@ -19,7 +19,7 @@ For each run:
                 empty temp dir and prints KEY=VALUE lines for the session env;
   2. run      - one headless `claude -p` session against that dir, with a copy
                 of the skill (minus its answer key) mounted by `--plugin-dir`;
-  3. collect  - tool calls, transcript, last message, and the files the
+  3. collect  - tool calls, transcript, last message, the close menu, and files the
                 session wrote (in the sandbox, its TMPDIR, or at an absolute
                 `.md` path a Bash command named or a Write/Edit targeted);
   4. check    - each check's regex against the record it names.
@@ -65,7 +65,7 @@ import eval_reading  # noqa: E402  (reading accounting lives in its own module)
 _RESULTS = _REPO / "skill-eval-results"
 _LOGS = _REPO / "skill-eval-logs"
 _SHIM = Path(__file__).resolve().parent / "eval_gh_shim.py"
-_CHECK_TYPES = ("tool_used", "trace", "files", "last_message", "reading")
+_CHECK_TYPES = ("tool_used", "trace", "files", "last_message", "close_menu", "reading")
 _MAX_FILE = 4 * 1024 * 1024
 _FINAL_MESSAGE_LIMIT = 8192  # characters, after masking
 _PEM_KEY_BLOCK = re.compile(r"(?s)-----BEGIN ([A-Z ]*PRIVATE KEY)-----.*?(?:-----END \1-----|\Z)")
@@ -197,6 +197,49 @@ def last_message(evs: list[dict]) -> str:
         if turn:
             texts = turn
     return "\n".join(texts)
+
+
+_LIST_ITEM = re.compile(r"^[ \t]*(?:[-*+][ \t]+|\d+[.)][ \t]+)([^\n]+)$")
+
+
+def _plain_menu(final: str) -> str:
+    """The last list block of the final message: the options, not the findings above."""
+    blocks, block = [], []
+    for line in final.splitlines():
+        item = _LIST_ITEM.match(line)
+        if item:
+            block.append(item.group(1))
+        elif line.strip():
+            if block:
+                blocks.append(block)
+            block = []
+    if block:
+        blocks.append(block)
+    return "\n".join(f"{i}. {option}" for i, option in enumerate(blocks[-1], 1)) if blocks else ""
+
+
+def close_menu(evs: list[dict], final: str) -> str:
+    """The menu the user was last shown: the latest structured question that did
+    not fail, unless the final message comes after it and lists its own options
+    (the skill's fallback when the question tool fails or is absent)."""
+    failed = {c.get("tool_use_id") for ev in evs for c in _content(ev)
+              if c.get("type") == "tool_result" and c.get("is_error")}
+    ask, ask_at, text_at = None, -1, -1
+    for i, ev in enumerate(evs):
+        for content in _content(ev):
+            if ev.get("type") == "assistant" and content.get("type") == "text":
+                text_at = i
+            elif (content.get("type") == "tool_use" and content.get("name") == "AskUserQuestion"
+                  and content.get("id") not in failed):
+                ask, ask_at = content, i
+    plain = _plain_menu(final)
+    if ask is None or (text_at > ask_at and plain):
+        return plain
+    questions = (ask.get("input") or {}).get("questions", [])
+    if len(questions) != 1:
+        return ""
+    return "\n".join(f"{i}. {option.get('label', '')}"
+                     for i, option in enumerate(questions[0].get("options", []), 1))
 
 
 def _files(roots: list[Path]) -> list[Path]:
@@ -381,8 +424,9 @@ def run_entry(skill_dir: Path, entry: dict, run: int, args) -> dict:
                                   args.model)
         (tmp / "session.jsonl").write_text(stream)  # read with --keep
         calls = tool_calls(evs)
+        final = last_message(evs)
         rec = {"tool_used": calls, "trace": transcript(evs),
-               "last_message": last_message(evs),
+               "last_message": final, "close_menu": close_menu(evs, final),
                "files": files_written([sandbox, tmpdir], before, calls, since),
                "reading": eval_reading.summarize(evs, skill_dir.name,
                                                  eval_reading.reference_names(skill_dir),

@@ -154,7 +154,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    cluster-floor model from `references/wall-clock-methodology.md`). You don't invoke
    it yourself — **`run.py` orchestrates phases 2–3**:
    `python3 scripts/run.py --root <ROOT> --out <OUT.json> --repo <owner/repo>
-   --with-logs` (`run.py --help` lists its flags; the default spends at most 5% of measured monthly runner minutes on one report-wide
+   --with-logs`. Run `run.py` in the foreground and wait for it in the same turn, with a tool timeout of at least 15 minutes: phases 4–6 need its output, and a headless session ends when your turn does (`run.py --help` lists its flags; the default spends at most 5% of measured monthly runner minutes on one report-wide
    budget, `--minute-budget 0` restores strict holdback, and `--bmf` shows all wall-clock-only options). Offer `--bmf` only if the user puts
    wall-clock before runner minutes and the held-back line appears. `--with-logs` fetches the gating
    jobs' logs and captures the **drill bundle** (`data_bundle`: per pole, the
@@ -244,7 +244,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
      check when known. When looking at a captured log, use the phase 4a example.
      For broader updates, say "Analyzing your CI…" or "Checking the report against
      your run data…".
-6. **Present & hand off — lead with the result, not the machinery.** The
+6. **Present & hand off — the first line is the measured wait.** The final message's first line is the measured merge wait itself, as a heading that quotes the report's figure: `## Your CI: 8m36s until all checks finish`. Your last progress line goes in an earlier message, before your last tool call; the close starts at that heading. The
    closing message is short and is *about their CI*, never about the skill.
    **Write it in plain English for a non-engineer.** NEVER surface an internal
    catalog OPT-id (`OPT70`, `OPT75`, …) in the chat — those live in the report
@@ -253,7 +253,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    slowest check gating your merge* (or just say "check"); "runner-minutes" →
    *cloud CI billing minutes*. Avoid "lever" and "critical path" in the chat
    entirely — the whole close reads like a plain sentence to a PM.
-   **Open with the report's Long pole 1** and its developer-wait cost. When the report gives that check a bimodal slow-mode sentence and measured win, lead with that sentence, not its blended P50. Preserve **Checks that hold up most PRs**, then
+   **Open with the report's Long pole 1** and its developer-wait cost. The findings follow that first-line heading; only an era disclosure (below) may come before it. When the report gives that check a bimodal slow-mode sentence and measured win, lead with that sentence, not its blended P50. Preserve **Checks that hold up most PRs**, then
    **Long but rarely the last to finish** with its report reason; do not call a rare-last row a gating check or a bill finding the largest saving.
    **Era disclosures lead even earlier**: when the report's top matter shows a
    config-era ⚠️, say it before any number — narrowed ("measures only the N runs
@@ -263,7 +263,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    PROVISIONAL: the new config on too few post-change runs — "treat as provisional;
    re-audit"). Never present a retired-era or provisional number as current (live
    miss 2026-07-30). **Fast-CI preface (owner UX):** when that merge-wait figure is
-   under 2m 00s (the report's 🟡 tier; 2m 00s+ is 🟠) AND carries no such era caveat, open by saying their CI is in good
+   under 2m 00s (the report's 🟡 tier; 2m 00s+ is 🟠) AND carries no such era caveat, say on that first line, after the figure, that their CI is in good
    shape — nothing to change unless a finding is a cheap, glaring easy win — then the
    same options, menu unchanged. Then state
    each gating long pole as one plain finding — the check it gates, its measured

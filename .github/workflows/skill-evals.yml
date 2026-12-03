@@ -199,11 +199,12 @@ jobs:
       (github.event_name == 'workflow_dispatch' && inputs.skill != 'ci-secure') ||
       github.event_name == 'schedule'
     runs-on: starsling-ubuntu-26.04
-    # Entries run in parallel, except the three `serial` full audits (10, 11, 13), which write
-    # fixed /tmp paths and so take turns: worst case (tier all) is those three end to end at the
-    # runner's 1500s per-session cap, plus about 10 minutes of setup and scaffolds. Healthy runs
-    # take a few minutes; this only bounds a hung session.
-    timeout-minutes: 90
+    # Entries run in parallel, except the five `serial` full audits (1, 10, 11, 13, 14), which
+    # write fixed /tmp paths and so take turns: worst case (tier all) is those five end to end at
+    # their session caps (1500s each, 300s for 14), plus about 10 minutes of setup and scaffolds.
+    # Healthy runs take about half an hour (entry 1 audits a live repository); this only bounds a
+    # hung session.
+    timeout-minutes: 120
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0

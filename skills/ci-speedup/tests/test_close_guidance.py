@@ -257,3 +257,32 @@ def test_progress_line_guidance_bans_internal_terms():
     assert examples, "the progress-line rule needs plain examples"
     for example in examples:
         assert not re.search(r"\bpoles?\b|\bOPT\d+\b", example, re.IGNORECASE), example
+
+
+# --- The close's first line is the measured wait (#554) ----------------------------
+
+def test_close_first_line_is_the_measured_wait_and_its_example_passes_eval_one():
+    """Hosted eval-1 runs opened with a status line before the wait. Phase 6 states
+    the first line positively, and its example opening must satisfy eval 1's own check."""
+    import json
+    close = re.sub(r"\s+", " ", _phase6())
+    # Stated at the top of phase 6, where the agent starts writing the close: a third
+    # hosted run still opened with a status line while the rule sat mid-paragraph.
+    head = close[:600]
+    assert "The final message's first line is the measured merge wait itself" in head
+    assert "progress" in head, "phase 6 does not say where a progress line goes"
+    example = re.search(r"`(## Your CI: [^`]+)`", close)
+    assert example, "phase 6 shows no example opening line"
+    evals = json.loads((Path(__file__).resolve().parents[1] / "evals" / "evals.json")
+                       .read_text(encoding="utf-8"))
+    entry = next(e for e in evals["evals"] if e["id"] == 1)
+    check = next(c for c in entry["checks"] if c["name"] == "close-opens-with-measured-wait")
+    assert re.search(check["pattern"], example.group(1) + "\n\nWhich change should we make?")
+
+
+def test_data_pass_runs_in_the_foreground_until_it_finishes():
+    """A hosted eval-1 session started run.py in the background, ended its turn while
+    waiting, and a headless session ended there with no close (#554)."""
+    start = _SKILL_MD.index("3. **gh data pass**")
+    phase3 = re.sub(r"\s+", " ", _SKILL_MD[start:_SKILL_MD.index("4. **Render**", start)])
+    assert "Run `run.py` in the foreground and wait for it in the same turn" in phase3
