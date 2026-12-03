@@ -3086,6 +3086,29 @@ def _runtime_ts_loader_leaf(
     }
 
 
+_VITEST_PHASE_TIME = r"([0-9]+(?:\.[0-9]+)?)(ms|s|m)"
+
+
+def _vitest_duration(line: str) -> dict[str, float | None] | None:
+    """Vitest's native per-phase summary. Environment is optional for OPT78; a version
+    that prints further phases after it (`, prepare 81ms`) still yields its time, and
+    the `collect` phase older versions print is read as `import`."""
+    phase = _VITEST_PHASE_TIME
+    pattern = (
+        rf"\bDuration +{phase} \(transform {phase}, setup {phase}, (?:import|collect) {phase}, "
+        rf"tests {phase}"
+        rf"(?:, environment {phase}(?:, [a-z]+ {phase})*\))?"
+    )
+    match = re.search(pattern, line)
+    if not match:
+        return None
+    names = ("duration", "transform", "setup", "import", "tests", "environment")
+    parts = iter(match.groups())
+    scale = {"ms": 0.001, "s": 1.0, "m": 60.0}
+    return {name: float(value) * scale[unit] if value is not None else None
+            for name, (value, unit) in zip(names, zip(parts, parts))}
+
+
 def _pytest_startup_split(text: str,
                           lines: list[str]) -> tuple[dict[str, Any] | None, bool]:
     from pytest_startup import split
@@ -3240,10 +3263,9 @@ def _parse_log(text: str,
     for l in lines:
         if (mr := re.search(r"RUN  v\S+ .*/packages/([\w.-]+)", l)):
             cur = mr.group(1)
-        if (md := re.search(r"Duration +([\d.]+)s \(transform ([\d.]+)s, setup "
-                            r"[\d.]+m?s, import ([\d.]+)s, tests ([\d.]+)s", l)):
-            tr += float(md.group(2)); im += float(md.group(3)); te += float(md.group(4))
-            pkgs.append((cur or "?", float(md.group(1))))
+        if (md := _vitest_duration(l)):
+            tr += md["transform"]; im += md["import"]; te += md["tests"]
+            pkgs.append((cur or "?", md["duration"]))
             cur = None
     istanbul = "coverage.provider=istanbul" in joined or "coverage-istanbul" in joined
     compile_load = tr + im
@@ -3300,10 +3322,8 @@ def _parse_log(text: str,
     # of the transform wait inside `import`, so the gate is looser than it reads.
     # It only decides whether to name the split, never a credited saving.
     vd = sorted(
-        ((float(m.group(1)), float(m.group(2)), float(m.group(3)), float(m.group(4)), i)
-         for i, l in enumerate(lines)
-         if (m := re.search(r"Duration +([\d.]+)s \(transform ([\d.]+)s, setup "
-                            r"[\d.]+m?s, import ([\d.]+)s, tests ([\d.]+)s", l))),
+        ((m["duration"], m["transform"], m["import"], m["tests"], i)
+         for i, line in enumerate(lines) if (m := _vitest_duration(line))),
         key=lambda x: -x[0])
     from pytest_startup import OPT78_STARTUP_FLOOR_S
 
@@ -17602,9 +17622,12 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
     # gates share-based leaves; a hand-supplied log has no trustworthy wall
     # denominator and therefore cannot crown one.
     pole_log_durations: dict[int, float] = {}
+    detector_step_notes: dict[int, dict[str, Any]] = {}
     for entry in (doc.get("data_bundle") or {}).get("logs") or []:
         _p = _pole_for_entry(poles, entry)
         _d = _num(entry.get("duration_s"))
+        if _p is not None and (entry.get("detector_withheld_leaf") or entry.get("detector_step_observation")):
+            detector_step_notes[id(_p)] = entry
         if _p is not None and _d is not None and _d > 0:
             pole_log_durations[id(_p)] = _d
     # (log_text, leaf, offcat_leaf) for every rendered pole, derived ONCE. The map reads the
@@ -18276,6 +18299,24 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         catalog_finding = _data_driven_for_pole(p, all_findings, include_modeled_step=True)
         _catalog_covered = bool(structural_specific or catalog_finding
                                 or _opt79_pole_covers(opt79_pole) or opt82_pole)
+        detector_note = detector_step_notes.get(id(p), {})
+        # Rendered under this pole's own heading (below), never here: anything appended
+        # before the `## Long pole` line lands in the PREVIOUS section.
+        detector_note_lines: list[str] = []
+        if withheld := detector_note.get("detector_withheld_leaf"):
+            detector_note_lines += [
+                f"**Catalog detector:** {_flatten_cell(withheld.get('unit_label', ''))}", ""]
+        if observation := detector_note.get("detector_step_observation"):
+            for finding in all_findings:
+                if (finding.get("pattern") == observation
+                        and finding.get("workflow_file") == detector_note.get("workflow_file")
+                        and detector_note.get("job") in (finding.get("affected_jobs") or [])):
+                    detector_note_lines += [
+                        f"**Catalog observation — {observation}: {_flatten_cell(finding['title'])}**",
+                        "", _flatten_cell(finding["evidence"]),
+                        f"**Catalog fix recipe:** {_catalog_anchor(catalog_url, [finding])}", ""]
+                    break
+        _catalog_covered = _catalog_covered or bool(detector_note)
         analysis_was_supplied = owner_key is not None and owner_key in analyses
         offered_analysis = analyses.get(owner_key) if analysis_was_supplied else None
         analysis = None
@@ -18450,6 +18491,7 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
             if predecessor_levers.get(id(p)):
                 out.append("")
         out += _shard_floor_report_lines(p)
+        out += detector_note_lines
         if _agg:
             # AGGREGATION GATE (issue #1): the section ENDS at the honest pointer. No
             # per-step drill and no "capture timing, then optimize this step" agent prompt
@@ -19134,7 +19176,8 @@ def _gap_poles(doc: dict[str, Any],
                 if "=" in key:
                     continue  # an un-bindable key (summary flags it) — never borrow
                 log_text = logs.get(key)
-                if (not log_text
+                if (not log_text or entry.get("detector_withheld_leaf")
+                        or entry.get("detector_step_observation")
                         or _catalog_leaf(_parse_log(
                             log_text, _iso,
                             job_duration_s=_num(entry.get("duration_s")))) is not None):
