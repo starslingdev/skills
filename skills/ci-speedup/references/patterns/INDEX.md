@@ -112,6 +112,7 @@ This order is also the compiled file's order; contributors see `README.md`.
 - OPT91 — The Compile Is the Long Pole and Nobody Profiled It (HIGH, data-driven) — slow compile, profile it first; static Xcode flavor flags an unread index store or a generic simulator destination
 - OPT94 — The .NET SDK Can Reconcile Unrelated Machine-Wide Workloads (MEDIUM, data-driven) — benchmark a pinned isolated SDK
 - OPT104 — Rust Coverage Loads Unoptimized Debug Artifacts (MEDIUM, structural) — measured coverage pole uses Cargo's debug/unoptimized test profile
+- OPT116 — The Test Database Is Rebuilt From an Empty Schema on Every Run (HIGH, data-driven) — measured schema setup or repeated worker database builds
 - OPT118 — Test files repeatedly create a jsdom environment (MEDIUM, data-driven) — timed Vitest environment work or a static Jest observation
 ## Category 13 — Hidden Failures and Dead Config
 - OPT64 — Repeated Workflow Attempts From Same Failing Job (LOW, data-driven) — re-runs of the same failing job
