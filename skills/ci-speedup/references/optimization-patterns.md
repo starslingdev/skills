@@ -1365,8 +1365,63 @@ production build may be deleted.
 
 The catalog metadata stays static because the broad "does this job need its
 build?" judgment remains manual and is still disclosed as an uncovered scanner
-pattern. Only the fully proven exception above becomes a data-driven finding
-during collection.
+pattern. Collection also recognizes two measured forms:
+
+- **Repeated build behind a dependency.** A completed job and an upstream
+  `needs:` job ran the same literal build in the same directory and workflow
+  run. Filter order does not change the target set. When the repeated build's
+  log reports all tasks cached, report it as cache-restore only. If the two
+  builds declare different environment variables (cache access mode and
+  credentials aside), the outputs may differ, so only executions whose own
+  log reports every task cached are counted, and the finding is withheld when
+  none do. At most eight executions are checked; later ones are not counted
+  and the evidence says how many were left out. A different runner, container, checkout or setup step (such as a
+  Node version), or a matrix expression in one of them, withholds it too.
+- **Cold build with a read-only remote cache.** A job began the same build
+  before a writable-cache producer finished on the same PR or branch commit.
+  The workflows have the same, readable trigger declaration, the builds
+  share their runner, setup steps, cache location and environment apart from
+  cache access mode and credentials, and the reader's own
+  build log must report cache misses. A CLI flag such as Turbo's
+  `--remote-only` alone does not distinguish read-only from read-write.
+
+Both forms read the build inputs from the current workflow file, so they
+count only runs that executed that file: the run's head commit carries the
+current workflow content, or the run started after the file's last change.
+When no sampled build qualifies, or the last change cannot be read, the check
+is withheld and disclosed.
+
+For both forms, the observed step median is a ceiling. The runner-minute
+ceiling sums every repeating leg in a run, so a four-shard matrix counts four
+builds. A repeated build bounds the wall-clock saving only when its job
+finished last in every sampled run. A cold reader claims no wall-clock
+saving, because ordering it after the writer can lengthen its workflow.
+Check whether the jobs can share an artifact before removing repeated work. Always keep tests
+that exercise bundles, CJS imports, generated declarations, or built CLIs on
+the built path. For a cold reader, measure a warm run before deciding whether
+ordering it after the writer helps. Any additional serialization can consume
+the saving.
+
+An OPT13 row without measured axes takes the shared direct sizing model with
+a 90-second per-run placeholder, and the cache-proof check reads at most eight
+job logs:
+
+```json report-defaults-contract
+{
+  "opt13-cache-proof-log-cap": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt13_repeated_builds.py:_OPT13_CACHE_PROOF_LOG_CAP": 8
+    }
+  },
+  "opt13-static-fallback": {
+    "decision": "ten-percent-sizing-rules",
+    "sources": {
+      "detectors/opt13_repeated_builds.py:_OPT13_STATIC_FALLBACK_S": 90.0
+    }
+  }
+}
+```
 
 **Fix**: Safest first, add a runtime-only build target for the lint/test job and
 keep one full build for the same package in the artifact or validation job.

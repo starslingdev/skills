@@ -12224,8 +12224,12 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
     if pat == "OPT105":
         return _opt105_prompt(title, members, url, locs)
     opt9_measure = [m for m in members if m.get("opt9_measure_before_after") is True]
+    workflow_builds = [m for m in members if m.get("opt13_workflow_build")]
     prefer: dict[str, Any] | None = None
-    if pat == "OPT9" and len(opt9_measure) == len(members):
+    if workflow_builds:
+        saving = ("Saving: benchmark the replacement before crediting wall-clock or "
+                  "runner-minute savings. The measured intervals are ceilings.")
+    elif pat == "OPT9" and len(opt9_measure) == len(members):
         saving = ("Saving: uncredited - compiler build-state and generated-output "
                   "cache overhead can cancel the avoided work. Measure before and "
                   "after on the same workload before crediting seconds.")
@@ -12295,6 +12299,9 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             f"Where: {locs}."]
     if ev:
         body.append(f"What ci-speedup saw: {ev}")
+    if workflow_builds:
+        for recipe in dict.fromkeys(str(m["fix_strategy"]) for m in workflow_builds):
+            body.append(recipe)
     if wait and pat == "OPT43":
         comparisons = [
             member.get("queue_label_comparison")

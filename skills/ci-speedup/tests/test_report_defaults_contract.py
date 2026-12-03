@@ -752,6 +752,7 @@ def test_undocumented_report_cap_fails_the_contract(tmp_path, monkeypatch):
     with pytest.raises(AssertionError, match="blocking_path.py:_UNEXPLAINED_SPEND_DISPLAY_CAP"):
         test_report_defaults_machine_contract_matches_the_engine()
 
+    # Keep the real pattern-local rows; only the new row is added beside them.
     pattern_docs = tmp_path / "patterns"
     shutil.copytree(PATTERN_DOCS, pattern_docs)
     source = "blocking_path.py:_UNEXPLAINED_SPEND_DISPLAY_CAP"

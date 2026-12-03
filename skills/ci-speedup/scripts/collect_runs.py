@@ -69,6 +69,10 @@ from pr_sample_contract import (
 # traceable without spamming the default run. Named, not `__name__`: run as a
 # program, `__name__` is "__main__", and every line would read `__main__:`.
 logger = logging.getLogger("collect_runs")
+# Detector modules import collector primitives with `from collect_runs import
+# ...`. Run as a script this module is `__main__`; without the alias that
+# import would execute a second copy whose run-time globals were never set.
+sys.modules.setdefault("collect_runs", sys.modules[__name__])
 
 # The wall-clock lever model (critical-path / cross-workflow bound cascade)
 # lives in its own leaf module so the bounds are unit-testable in isolation.
@@ -6257,7 +6261,6 @@ _LEGACY_SIZING: dict[str, dict[str, Any]] = {
               "note": "maintainability only — a composite action de-duplicates "
                       "the YAML but changes zero runtime (each job still runs "
                       "checkout + install); no wall-clock or runner-minute saving"},
-    "OPT13": {"model": "direct", "default_s": 90.0},  # build step in jobs that don't need it
     "OPT14": {"model": "direct", "default_s": 45.0},  # repeated checkout/setup
     "OPT15": {"model": "direct", "default_s": 90.0},  # cross-workflow build redundancy
     "OPT16": {"model": "direct", "default_s": 10.0},  # within-job duplicate commands
@@ -35987,6 +35990,9 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # Workflows whose kept spine runs all used the current workflow file, so the
     # scanned `needs:` graph describes them (#542 start-delay attribution).
     current_graph_wfs: set[str] = set()
+    # Every resolved content-era map, kept even when it proves no split (all
+    # runs current), so a detector reading today's YAML keeps that proof.
+    content_era_by_wf: dict[str, dict[str, str]] = {}
     config_era_boundary_checked: set[str] = set()
     # Per-workflow event buckets (`jobs_by_event`), retained so a cache pole's push
     # (default-branch) runs can be probed for their hit rate — `jobs_per_run_by_wf`
@@ -36303,6 +36309,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             if _era_boundary and _timestamp_straddles(runs, _era_boundary):
                 _content_era, _era_basis = _resolve_content_eras(
                     client, repo, wf_path, runs, _era_last_sha, _era_prev_sha)
+                if isinstance(_content_era, dict):
+                    content_era_by_wf[wf_path] = dict(_content_era)
             runs_for_spine, _era_fact = _partition_config_era(
                 runs, _era_boundary, _era_prev, _content_era)
             if not _era_boundary or all(
@@ -40258,6 +40266,12 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         root=root, workflows=_wf_docs, runs=sampled_runs_by_wf,
         jobs=jobs_per_run_by_wf, volumes=vol_by_wf,
         poles=tuple(drill_poles or poles), pole_logs=tuple(pole_logs), log_dir=data_dir,
+        graph=findings_doc.get("workflow_job_graph") or {},
+        job_log=(lambda job: _fetch_job_log(client, repo, job)) if with_logs else None,
+        withhold=_skip_detectors,
+        tree_dirty=bool(findings_doc.get("workflows_tree_dirty")),
+        config_eras={wf: (config_era_boundary_by_wf.get(wf), content_era_by_wf.get(wf))
+                     for wf in config_era_boundary_checked},
     ))
     _opt96_check_default_branch(findings_doc, default_branch)
     _ground_opt96(findings, drill_poles or poles, _wf_docs,
