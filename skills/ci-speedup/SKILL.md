@@ -166,7 +166,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    request estimate beside the remaining quota. The data pass fits its sample into half the remaining REST quota unless explicitly accepted, prints any smaller sample, and stops before collection if the minimum sample cannot fit. When it shortens the sample, tell the user, and rerun with `--accept-request-estimate` only on their yes. If the quota cannot be read, the normal sample runs and the summary marks the remaining quota unavailable. A request-budget stop is a coverage gap.
    `run.py` then prints a **data-pass summary** to stdout — the gating resolution (required checks, **already resolved from rulesets
    + branch protection**: a fileless/managed check like `Claude Code Review` is flagged auto-demoted, an empty set means none are declared), the addressable long poles, the actual gh
-   REST request count (probes included), GraphQL points if available, remaining balances, and the **exact `blocking_path.py` render command** with per-pole bindings pre-filled.
+   REST request count (probes included), GraphQL points if available, remaining balances, and the **exact `blocking_path.py` render command** with per-pole bindings pre-filled. For a requested longer PR sample, pass `--min-sample-days N`; Data basis gives the span and the limit that stopped collection.
    **Act on that summary.** Do NOT re-query gh for branch protection / rulesets (the
    data pass did it — read `required_checks`), manually verify a fileless check's
    gating, or hand-spelunk `findings.json` with `python -c` — it's all in the summary.

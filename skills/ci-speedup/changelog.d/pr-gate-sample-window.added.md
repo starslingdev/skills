@@ -1,0 +1,1 @@
+- **2026-12-02** — Add an opt-in elapsed window for PR gate sampling and disclose what stopped the sample (#547).

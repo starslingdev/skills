@@ -2359,8 +2359,17 @@ def check_pr_sample_stop_reason(report: str, findings_path: Path | None = None) 
         return Check(name, False, "candidate pages exceed the page cap")
     if job_reads > job_cap or (job_cap_hit and job_reads != job_cap):
         return Check(name, False, "PR-sample job-list reads disagree with their cap")
+    elapsed_days = cp.get("sample_min_elapsed_days")
+    elapsed_goal_met = True
+    if elapsed_days is not None:
+        if type(elapsed_days) is not int or elapsed_days < 1:
+            return Check(name, False, "minimum elapsed window must be a positive integer")
+        first, last = _vr_capture_time(span_first), _vr_capture_time(span_last)
+        elapsed_goal_met = (
+            first is not None and last is not None
+            and (last[0] - first[0]).days >= elapsed_days)
     strict_complete = (
-        sampled >= target and distinct_days >= min_distinct_days
+        sampled >= target and distinct_days >= min_distinct_days and elapsed_goal_met
         and not cp.get("required_suite_unsatisfiable") and not job_cap_hit)
     if complete != strict_complete:
         return Check(
@@ -2393,6 +2402,12 @@ def check_pr_sample_stop_reason(report: str, findings_path: Path | None = None) 
     rendered = f"{sample_size}: {_PR_SAMPLE_CONTRACT.pr_sample_stop_reason_label(expected)}"
     if rendered not in report:
         problems.append("rendered report omits or changes the re-derived sample statement")
+    if elapsed_days is not None:
+        provenance = next(
+            (line for line in report.splitlines() if line.startswith("| **PR gate sample** |")), "")
+        if (rendered not in provenance
+                or f"; minimum elapsed window: {elapsed_days} days;" not in provenance):
+            problems.append("Data basis omits the elapsed-window goal or its stop reason")
     budget = f"{job_reads} of at most {job_cap}"
     if budget not in report:
         problems.append("rendered report omits the PR-sample job-list read cap")
