@@ -243,3 +243,11 @@ def test_close_first_line_is_the_measured_wait_and_its_example_passes_eval_one()
     entry = next(e for e in evals["evals"] if e["id"] == 1)
     check = next(c for c in entry["checks"] if c["name"] == "close-opens-with-measured-wait")
     assert re.search(check["pattern"], example.group(1) + "\n\nWhich change should we make?")
+
+
+def test_data_pass_runs_in_the_foreground_until_it_finishes():
+    """A hosted eval-1 session started run.py in the background, ended its turn while
+    waiting, and a headless session ended there with no close (#554)."""
+    start = _SKILL_MD.index("3. **gh data pass**")
+    phase3 = re.sub(r"\s+", " ", _SKILL_MD[start:_SKILL_MD.index("4. **Render**", start)])
+    assert "Run `run.py` in the foreground and wait for it in the same turn" in phase3
