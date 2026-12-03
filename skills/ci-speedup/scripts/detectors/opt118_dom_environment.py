@@ -65,6 +65,14 @@ def _literal_environment(text: str, tool: str) -> str | None:
     if (not value.startswith("{") or not value.endswith("}") or re.search(
             r"\.\.\.|\b(?:projects|preset|extends|environmentMatchGlobs)\b|[,{]\s*\[", value)):
         return None
+    # The exported object is only the answer when nothing else in the file can change
+    # it: a later `module.exports.testEnvironment = ...`, `Object.assign(module.exports,
+    # ...)` or any other mention of the key outside the object withholds.
+    start = source.find(value, header.end())
+    outside = source[:header.start()] + source[start + len(value):]
+    key = "environment" if tool == "vitest" else "testEnvironment"
+    if re.search(rf"\b{key}\b|\bmodule\.exports\b|\bexports\s*\.", outside):
+        return None
     if tool == "vitest":
         test = re.search(r"""(?:^|[,{])\s*["']?test["']?\s*:\s*""", value)
         if not test:
@@ -72,7 +80,6 @@ def _literal_environment(text: str, tool: str) -> str | None:
         value = _tal_balanced(value, test.end())
         if not value.startswith("{") or not value.endswith("}"):
             return None
-    key = "environment" if tool == "vitest" else "testEnvironment"
     members = list(re.finditer(rf"""[{{,]\s*["']?{key}["']?\s*:\s*""", value))
     if not members:
         return "node"

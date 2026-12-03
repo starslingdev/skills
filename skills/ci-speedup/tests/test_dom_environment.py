@@ -12,7 +12,7 @@ from test_e2e_fixture_set import FIXTURE_ROOT, run_fixture
 
 
 def _replay(tmp_path, monkeypatch, *, runner="vitest", config="'jsdom'",
-            tests_s=9, env_s=28, docblock=False, malformed=False, package_script=False, extra="", tail=""):
+            tests_s=9, env_s=28, docblock=False, malformed=False, package_script=False, extra="", tail="", config_suffix=""):
     fixture = tmp_path / "dom-environment"
     shutil.copytree(FIXTURE_ROOT / "serial-chain", fixture)
     command = ("pnpm vitest run" if runner == "vitest" else "pnpm jest --ci") + extra
@@ -23,9 +23,9 @@ def _replay(tmp_path, monkeypatch, *, runner="vitest", config="'jsdom'",
     workflow.write_text(workflow.read_text().replace("make test-32", command))
     if runner == "vitest":
         source = "import { defineConfig } from 'vitest/config';\nexport default defineConfig({test: {%s}});"
-        (fixture / "vitest.config.ts").write_text(source % (f"environment: {config}" if config else ""))
+        (fixture / "vitest.config.ts").write_text((source % (f"environment: {config}" if config else "")) + config_suffix)
     else:
-        (fixture / "jest.config.cjs").write_text(f"module.exports = {{testEnvironment: {config}}};")
+        (fixture / "jest.config.cjs").write_text(f"module.exports = {{testEnvironment: {config}}};{config_suffix}")
     (fixture / "src").mkdir()
     if docblock:
         (fixture / "src" / "widget.test.ts").write_text("// @vitest-environment jsdom\n")
@@ -150,3 +150,15 @@ def test_a_later_summary_phase_does_not_hide_the_environment_time(tmp_path, monk
     findings, report, _ = _replay(tmp_path, monkeypatch, tail=", prepare 81ms")
     assert len(findings) == 1, "a phase printed after `environment` must not withhold the measured time"
     assert "DOM environment estimate withheld" not in report
+
+
+@pytest.mark.parametrize("runner,config_suffix", [
+    ("jest", "\nmodule.exports.testEnvironment = process.env.TEST_ENV || 'node';"),
+    ("jest", "\nObject.assign(module.exports, {testEnvironment: 'node'});"),
+    ("jest", "\nexports.testEnvironment = 'node';"),
+    ("vitest", "\nprocess.env.CI && (globalThis.environment = 'node');"),
+])
+def test_a_config_that_changes_its_environment_later_is_withheld(tmp_path, monkeypatch, runner, config_suffix):
+    findings, report, _ = _replay(tmp_path, monkeypatch, runner=runner, config_suffix=config_suffix)
+    assert not findings, "a later assignment can select another environment; never confirm jsdom"
+    assert "DOM environment estimate withheld" in report
