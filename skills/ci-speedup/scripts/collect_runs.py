@@ -790,6 +790,14 @@ class GhClient:
     def __init__(self) -> None:
         self.queries = 0
         self.errors = 0
+        self.rest_request_budget: int | None = None
+        self.rest_budget_exhausted = False
+        self._rest_core_attempts = 0
+        self._rest_search_attempts = 0
+        self._rest_remaining: int | None = None
+        self._graphql_attempts = 0
+        self._graphql_points: int | None = 0
+        self._graphql_remaining: int | None = None
         # The check-run sampling fetches concurrently (see _select_repr_shas), so
         # the `queries`/`errors` counters are read-modify-write under threads — guard
         # them. The gh subprocess itself is thread-safe (its own process); only these
@@ -893,6 +901,56 @@ class GhClient:
         with self._lock:
             self.queries += int(query)
             self.errors += int(error)
+
+    def _reserve_rest_request(self, endpoint: str) -> bool:
+        """Reserve one real invocation, including retries, before spawning gh."""
+        with self._lock:
+            if self._gave_up:
+                self.errors += 1
+                return False
+            if endpoint.partition("/")[0] == "search":
+                self._rest_search_attempts += 1
+                return True
+            if (self.rest_request_budget is not None
+                    and self._rest_core_attempts >= self.rest_request_budget):
+                self.errors += 1
+                self.rest_budget_exhausted = True
+                self._gave_up = True
+                logger.warning("GitHub REST request budget exhausted; collection will stop")
+                return False
+            self._rest_core_attempts += 1
+            return True
+
+    def _observe_rest_quota(self, headers: dict[str, str]) -> None:
+        if headers.get("x-ratelimit-resource", "core") != "core":
+            return
+        remaining = headers.get("x-ratelimit-remaining", "")
+        if not remaining.isdecimal():
+            return
+        with self._lock:
+            value = int(remaining)
+            # Responses can race: retain the lowest returned balance in this pass.
+            if self._rest_remaining is None or value < self._rest_remaining:
+                self._rest_remaining = value
+            if self.rest_request_budget is not None:
+                # A concurrent client may have spent quota since preflight.
+                self.rest_request_budget = min(
+                    self.rest_request_budget, self._rest_core_attempts + max(0, value - 1))
+                if value <= 1:
+                    self.rest_budget_exhausted = True
+                    self._gave_up = True
+
+    def api_usage(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "rest_core_requests": self._rest_core_attempts,
+                "rest_search_requests": self._rest_search_attempts,
+                "rest_remaining": self._rest_remaining,
+                "graphql_requests": self._graphql_attempts,
+                "graphql_points": self._graphql_points,
+                "graphql_remaining": self._graphql_remaining,
+                "rest_budget_exhausted": self.rest_budget_exhausted,
+            }
 
     def record_job_fetch(self, failed: bool) -> None:
         """Count logical run-job fetches, not pages, retries or memo hits.
@@ -1410,8 +1468,7 @@ class GhClient:
             # replay short-circuits in `_json_live`/`_text_live` and never reaches here — so
             # the governor is acquired once per real subprocess and never in offline tests.
             self._governor.acquire(_route_key(endpoint))
-            if self.gave_up:
-                self._bump(error=True)
+            if not self._reserve_rest_request(endpoint):
                 return None
             headers: dict[str, str] = {}
             status: int | None = None
@@ -1441,6 +1498,8 @@ class GhClient:
                     # once, so an unmetered re-issue would be a pool-width burst
                     # the pacing never saw and the call budget never recorded.
                     self._governor.acquire(_route_key(endpoint))
+                    if not self._reserve_rest_request(endpoint):
+                        return None
                     self._bump(query=True)
                     r = subprocess.run(
                         _gh_argv(endpoint),
@@ -1475,6 +1534,7 @@ class GhClient:
                 return None
             else:
                 status, headers, body = _split_headers_body(r.stdout or "")
+                self._observe_rest_quota(headers)
                 body = _strip_terminal_escapes(body)
                 if r.returncode == 0:
                     # A success means the failure (if any) was transient — don't let two
@@ -1649,6 +1709,14 @@ class GhClient:
             return None
         self._sleep_until_unblocked()
         self._governor.acquire("graphql")
+        # Keep the recorded key of the original query stable. Live responses also
+        # carry the actual cost and balance, which are separate from REST.
+        query = query.rstrip()
+        if query.endswith("}"):
+            query = query[:-1] + " rateLimit { cost remaining } }"
+        rate = {}
+        with self._lock:
+            self._graphql_attempts += 1
         try:
             result = subprocess.run(
                 _gh_argv("graphql") + ["-f", "query=" + query] + variable_args,
@@ -1657,6 +1725,8 @@ class GhClient:
                 return None
             _, _, body = _split_headers_body(result.stdout or "")
             data = json.loads(_strip_terminal_escapes(body))
+            if isinstance(data, dict) and isinstance(data.get("data"), dict):
+                rate = data["data"].get("rateLimit") or {}
             if not isinstance(data, dict) or data.get("errors"):
                 return None
             if self._record_dir:
@@ -1664,6 +1734,17 @@ class GhClient:
             return data
         except (OSError, UnicodeDecodeError, subprocess.TimeoutExpired, json.JSONDecodeError):
             return None
+        finally:
+            with self._lock:
+                cost = rate.get("cost") if isinstance(rate, dict) else None
+                remaining = rate.get("remaining") if isinstance(rate, dict) else None
+                if type(cost) is int and cost >= 0:
+                    if self._graphql_points is not None:
+                        self._graphql_points += cost
+                else:
+                    self._graphql_points = None
+                if type(remaining) is int and remaining >= 0:
+                    self._graphql_remaining = remaining
 
     def json(self, endpoint: str, allow_missing: bool = False) -> Any:
         """Run `gh api <endpoint>` and parse JSON. Returns None on failure.
@@ -1779,6 +1860,9 @@ class GhClient:
         except (OSError, subprocess.TimeoutExpired) as e:
             self.probe_failure = f"`gh auth status` could not run: {e}"
             return False
+        # `gh auth status` verifies the token with one live API request.
+        with self._lock:
+            self._rest_core_attempts += 1
         if r.returncode == 0:
             return True
         # Keep the probe's own words: a sandboxed / offline shell and a logged-out gh
@@ -2096,6 +2180,21 @@ def _partial_kind(errors: int,
     if errors:
         return _PARTIAL_SAMPLE_THINNED
     return None
+
+
+_BUDGET_ABORT_CAUSE = "because the reserved REST request budget was reached"
+
+
+def _stamp_budget_exhaustion(ds: dict[str, Any], client: GhClient) -> None:
+    """Name the request budget, not API failures, as the cause of a budget stop."""
+    if getattr(client, "rest_budget_exhausted", False) is not True:
+        return
+    reason = str(ds.get("partial_reason") or "")
+    ds["partial_reason"] = (reason.replace(_GENERIC_ABORT_CAUSE, _BUDGET_ABORT_CAUSE)
+                            if _GENERIC_ABORT_CAUSE in reason else
+                            "the reserved REST request budget was reached before "
+                            "measurement completed"
+                            + ("; " + reason.replace(" (gh API error)", "") if reason else ""))
 
 
 def _stamp_auth_interruption(ds: dict[str, Any], client: GhClient) -> None:
@@ -35721,7 +35820,9 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             created_before: str | None = None,
             data_dir: "Path | None" = None,
             shallow_runs: int = _SHALLOW_RUNS,
-            root: "Path | None" = None) -> dict[str, Any]:
+            root: "Path | None" = None, *,
+            rest_request_budget: int | None = None,
+            pr_job_list_read_cap: int = _PR_SAMPLE_JOB_LIST_READ_CAP) -> dict[str, Any]:
     # Preserve an upstream per-commit handoff before this pass rebuilds
     # `pr_critical_path`. The queue/work consumer accepts either location, and
     # must not make nested callers move the stamp to a temporary top-level key.
@@ -35758,6 +35859,18 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         }
         return findings_doc
     client = GhClient()
+    if rest_request_budget is not None:
+        client.rest_request_budget = rest_request_budget
+        shallow_runs = min(shallow_runs, max_runs)
+
+    def usage_fields() -> dict[str, Any]:
+        # A live pass always reports what it spent, budgeted or not; an offline
+        # replay spends nothing, so its recorded output stays unchanged.
+        usage = getattr(client, "api_usage", None)
+        if not callable(usage) or (
+                rest_request_budget is None and getattr(client, "_fixtures_dir", None)):
+            return {}
+        return {"api_usage": usage()}
     gh_ok = client.available()
     if not gh_ok:
         # `available()` fails for two OPPOSITE reasons that must not be conflated. If gh
@@ -35778,7 +35891,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             _probe = getattr(client, "probe_failure", None)
             findings_doc["data_sources"] = {
                 "tiers_run": [], "gh_available": True,
-                "gh_query_count": client.queries, "gh_error_count": client.errors,
+                "gh_query_count": client.queries, **usage_fields(), "gh_error_count": client.errors,
                 "partial_reason": (
                     "gh is installed and a token is configured, but the GitHub API "
                     "REFUSED the collection before any run could be sampled "
@@ -35831,7 +35944,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                        "rather than auditing the repo as though it had no workflows", repo)
         findings_doc["data_sources"] = {
             "tiers_run": [], "gh_available": True,
-            "gh_query_count": client.queries,
+            "gh_query_count": client.queries, **usage_fields(),
             "gh_error_count": client.errors,
             "partial_reason": (
                 "the workflow-list fetch failed (gh API error), so NO workflow could be "
@@ -35841,6 +35954,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             "partial_kind": _PARTIAL_COLLECTION_FAILED,
             "run_list_fetch_failures": [], "job_fetch_failures": [],
         }
+        _stamp_budget_exhaustion(findings_doc["data_sources"], client)
         return findings_doc
     wf_by_path = {w.get("path"): w for w in wfs if w.get("path")}
     workflow_paths = set(wf_by_path)
@@ -35959,7 +36073,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             repo, client.queries, client.errors)
         findings_doc["data_sources"] = {
             "tiers_run": [], "gh_available": True,
-            "gh_query_count": client.queries,
+            "gh_query_count": client.queries, **usage_fields(),
             "gh_error_count": client.errors,
             "run_list_fetch_failures": run_list_fetch_failures,
             "job_fetch_failures": job_fetch_failures,
@@ -35967,6 +36081,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                 client.errors, _sample_gaps(), gave_up=True),
             "partial_kind": _PARTIAL_COLLECTION_FAILED,
         }
+        _stamp_budget_exhaustion(findings_doc["data_sources"], client)
         _stamp_auth_interruption(findings_doc["data_sources"], client)
         return findings_doc
     # Fetch failures in job samples that feed `runner_minute_spine` rows. Keep this
@@ -36941,7 +37056,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             if job_memo.contains(_fetch_run_jobs, repo, run_id):
                 allowed.append(run)
                 continue
-            if _candidate_job_list_reads >= _PR_SAMPLE_JOB_LIST_READ_CAP:
+            if _candidate_job_list_reads >= pr_job_list_read_cap:
                 _candidate_job_list_cap_hit = True
                 continue
             _candidate_job_list_reads += 1
@@ -37345,7 +37460,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             _candidate_page_failures + len(all_status_failed)),
         "candidate_era_door": _candidate_era_door,
         "job_list_reads": _candidate_job_list_reads,
-        "job_list_read_cap": _PR_SAMPLE_JOB_LIST_READ_CAP,
+        "job_list_read_cap": pr_job_list_read_cap,
         "job_list_cap_hit": _candidate_job_list_cap_hit,
     })
     # Config-era thin-flip (issue #74, direction (a): the timing spine flips WITH the rule). Now that
@@ -40712,7 +40827,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         # each affected workflow (verify_report enforces it).
         "detectors_skipped": sorted(detectors_skipped.values(),
                                     key=lambda e: str(e.get("workflow"))),
-        "gh_query_count": client.queries,
+        "gh_query_count": client.queries, **usage_fields(),
         "gh_error_count": client.errors,
         # Sampling window pin: when set, the run sample is the latest N
         # successful runs created ≤ this timestamp, so the finding set is
@@ -40971,6 +41086,16 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # agree, which is exactly why the clobber went unnoticed. Any future upgrade to
     # a `data_sources` key that a later line re-stamps has this failure mode; keep
     # the derivation in ONE helper so the two writes cannot drift.
+    findings_doc["data_sources"].update(usage_fields())
+    if rest_request_budget is not None:
+        # The disclosure facts for a budgeted sample. run.py adds its estimate.
+        findings_doc["data_sources"]["request_budget"] = {
+            "rest_request_budget": rest_request_budget,
+            "max_runs": max_runs,
+            "pr_job_list_read_cap": pr_job_list_read_cap,
+            # A fitted plan always lowers the PR read cap with the run sample.
+            "reduced": pr_job_list_read_cap < _PR_SAMPLE_JOB_LIST_READ_CAP,
+        }
     findings_doc["data_sources"]["gh_query_count"] = client.queries
     findings_doc["data_sources"]["gh_error_count"] = client.errors
     findings_doc["data_sources"]["run_list_fetch_failures"] = run_list_fetch_failures
@@ -40982,6 +41107,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         client.errors, _sample_gaps(), gave_up=getattr(client, "gave_up", False))
     findings_doc["data_sources"]["partial_kind"] = _partial_kind(
         client.errors, _sample_gaps(), gave_up=getattr(client, "gave_up", False))
+    _stamp_budget_exhaustion(findings_doc["data_sources"], client)
     _stamp_auth_interruption(findings_doc["data_sources"], client)
     # The OPT84 bound uses measured workflow volume even if its workflow had
     # no billable cost-spine row. Keep that source available to the verifier.
@@ -41065,6 +41191,8 @@ def main(argv: list[str] | None = None) -> int:
     # the top pole candidates to --max-runs. Set `--shallow-runs` >= `--max-runs` to
     # force a single full-depth pass (the pre-adaptive behavior).
     p.add_argument("--shallow-runs", type=int, default=_SHALLOW_RUNS)
+    p.add_argument("--rest-request-budget", type=int, default=None)
+    p.add_argument("--pr-job-list-read-cap", type=int, default=_PR_SAMPLE_JOB_LIST_READ_CAP)
     # Pin the run-sampling window so a regen reproduces the same finding set
     # instead of drifting as new runs land. Pass the prior audit's scan time
     # (ISO-8601, e.g. 2026-05-31T18:28:55Z) to re-sample the exact same runs.
@@ -41091,6 +41219,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--catalog", type=Path, default=None,
                    help="(orchestrator flag, ignored here; scan.py uses it).")
     args = p.parse_args(argv)
+    if args.rest_request_budget is not None and args.rest_request_budget < 1:
+        p.error("--rest-request-budget must be positive")
+    if not 1 <= args.pr_job_list_read_cap <= _PR_SAMPLE_JOB_LIST_READ_CAP:
+        p.error("--pr-job-list-read-cap must be between one and the normal sample cap")
+    if (args.pr_job_list_read_cap < _PR_SAMPLE_JOB_LIST_READ_CAP
+            and args.rest_request_budget is None):
+        p.error("--pr-job-list-read-cap below the normal cap needs --rest-request-budget")
 
     try:
         findings_doc = json.loads(args.input_path.read_text(encoding="utf-8"))
@@ -41104,7 +41239,8 @@ def main(argv: list[str] | None = None) -> int:
                            created_before=args.created_before,
                            data_dir=args.data_dir,
                            shallow_runs=args.shallow_runs,
-                           root=args.root)
+                           root=args.root, rest_request_budget=args.rest_request_budget,
+                           pr_job_list_read_cap=args.pr_job_list_read_cap)
     _capture_bill_gap_workflows(findings_doc)
     timings = findings_doc.setdefault("timings", {})
     timings["gh_timing_s"] = round(time.time() - t0, 2)
