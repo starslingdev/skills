@@ -2670,6 +2670,24 @@ def test_opt21_edge_ceiling_replays_the_dropped_edge():
     assert [(lever["pattern"], lever["ceiling_s"]) for lever in levers] == [("OPT21", 10)]
 
 
+def test_opt21_edge_into_the_pole_is_an_upstream_lever():
+    # #542 review: the last predecessor's edge into the pole itself is a lever too.
+    # Dropping `prep` -> `test` releases `test` when `lint` ends at 30s: 90s earlier.
+    graph = {"prep": {"needs": []}, "lint": {"needs": []},
+             "test": {"needs": ["prep", "lint"]}}
+    delay = _replay_jobs({"prep": [(0, 120)], "lint": [(0, 30)], "test": [(122, 200)]},
+                         graph, pole="test")
+    pole = {"workflow_file": "ci.yml", "job": "test", "start_delay": delay}
+    finding = {"id": "f1", "pattern": "OPT21", "workflow_file": "ci.yml",
+               "affected_jobs": ["test"],
+               "opt21_edge_sizing": {"dependency": "prep", "dependent": "test",
+                                     "chain_before_s": 200, "chain_after_s": 80}}
+    cr._stamp_predecessor_levers([pole], [finding], {"ci.yml": {"jobs": {}}})
+    levers = delay["predecessors"][-1].get("levers", [])
+    assert [(lever["pattern"], lever["ceiling_s"], lever["edge_to"])
+            for lever in levers] == [("OPT21", 90, "test")]
+
+
 def test_collect_does_not_charge_a_needs_job_its_upstream_run_time_as_queue(
         tmp_path, monkeypatch):
     """`chained.yml`'s `verify` (`needs: prep`) starts 2s after the 120s `prep`

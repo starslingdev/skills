@@ -23289,6 +23289,12 @@ def _stamp_predecessor_levers(
         workflow = pole.get("workflow_file") or ""
         specs = (workflows.get(workflow) or {}).get("jobs") or {}
         stages = delay["predecessors"]
+        # Each stage's dependent on the path: the next stage, or the pole itself for the
+        # last one (its graph node comes from the replay; none means withheld).
+        pole_node = replays[0].pole if replays and replays[0] is not None else None
+        dependents = [(stages[i + 1]["node"], stages[i + 1]["job"]) if i + 1 < len(stages)
+                      else (pole_node, str(pole.get("job") or pole.get("check") or pole_node))
+                      for i in range(len(stages))]
         for earlier, stage in enumerate(stages):
             node = stage["node"]
             for finding in by_workflow.get(workflow, []):
@@ -23313,9 +23319,9 @@ def _stamp_predecessor_levers(
                     ceiling = finding.get("opt13_wall_clock_ceiling_s")
                     if isinstance(ceiling, (int, float)) and ceiling > 0:
                         seconds = _replay_gain(replays, shorten={node: float(ceiling)})
-                elif pattern == "OPT21" and earlier + 1 < len(stages):
+                elif pattern == "OPT21" and dependents[earlier][0]:
                     edge = finding.get("opt21_edge_sizing") or {}
-                    dependent = stages[earlier + 1]["node"]
+                    dependent = dependents[earlier][0]
                     if edge.get("dependency") == node and edge.get("dependent") == dependent:
                         gain = _replay_gain(replays, drop_edge=(node, dependent))
                         bound = edge["chain_before_s"] - edge["chain_after_s"]
@@ -23325,7 +23331,7 @@ def _stamp_predecessor_levers(
                              "ceiling_s": round(seconds, 1)}
                     if pattern == "OPT21":
                         # The lever is the edge, not the job it leaves.
-                        lever["edge_to"] = stages[earlier + 1]["job"]
+                        lever["edge_to"] = dependents[earlier][1]
                     stage.setdefault("levers", []).append(lever)
 
 
