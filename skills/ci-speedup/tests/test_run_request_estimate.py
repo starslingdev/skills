@@ -630,3 +630,20 @@ def test_a_budget_spent_before_the_workflow_list_names_the_budget(monkeypatch):
     assert ds["api_usage"]["rest_budget_exhausted"] is True
     assert "reserved REST request budget" in ds["partial_reason"], ds["partial_reason"]
     assert "gh API error" not in ds["partial_reason"]
+
+
+def test_log_estimate_counts_opt13_cache_proof_reads(monkeypatch):
+    """OPT13 reads up to its cache-proof cap of job logs per workflow under --with-logs."""
+    import request_estimate as est
+    from detectors import opt13_repeated_builds as opt13
+
+    def reads(with_logs, cap):
+        monkeypatch.setattr(opt13, "_OPT13_CACHE_PROOF_LOG_CAP", cap)
+        facts = est.Facts(workflows=3, job_pages=1, repo_runs=None, self_hosted=False,
+                          scanner_schedules=0, with_logs=with_logs)
+        return est._log_reads(facts, False), est._log_reads(facts, True)
+
+    base_high, base_ceiling = reads(True, 8)
+    high, ceiling = reads(True, 13)
+    assert (high - base_high, ceiling - base_ceiling) == (5, 15)
+    assert reads(False, 8) == reads(False, 13)
