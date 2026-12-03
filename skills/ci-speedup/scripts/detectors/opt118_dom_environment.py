@@ -26,6 +26,8 @@ _PACKAGE_SCRIPT = re.compile(
     r"([a-zA-Z0-9_.:-]+)"
 )  # report-defaults: internal
 _FILE = re.compile(r"^\s*[✓×]\s+(?P<file>[\w./-]+\.[cm]?[jt]sx?)\s+\(\d+ tests?\b")  # report-defaults: internal
+_FILE_RESULT = re.compile(r"^\s*[✓×❯↓]\s+\S.*\(\d+ tests?\b")  # report-defaults: internal
+_FILE_TOTAL = re.compile(r"^\s*Test Files\s.*\((\d+)\)\s*$")  # report-defaults: internal
 _DOCBLOCK = re.compile(r"(?m)^[ \t]*(?://|/\*+|\*)\s*@vitest-environment\s+(\w[\w-]*)\b")  # report-defaults: internal
 
 
@@ -187,7 +189,13 @@ def _package_script(root: Path, cwd: Path, name: str) -> str:
 
 
 def _confirmed(cwd: Path, root: Path, environment: str, body: list[str]) -> bool:
-    paths = {match["file"] for line in body if (match := _FILE.match(line))}
+    results = [line for line in body if _FILE_RESULT.match(line)]
+    paths = {match["file"] for line in results if (match := _FILE.match(line))}
+    totals = [int(match[1]) for line in body if (match := _FILE_TOTAL.match(line))]
+    # Every reported file must be one we can read: a skipped path (a space, the failed-file
+    # marker) or a file count the listed lines do not cover may hold the measured work.
+    if len(paths) != len(results) or (totals and totals != [len(paths)]):
+        return False
     if not paths:
         return environment == "jsdom"
     for path in paths:

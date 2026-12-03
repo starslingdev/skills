@@ -3071,10 +3071,12 @@ _VITEST_PHASE_TIME = r"([0-9]+(?:\.[0-9]+)?)(ms|s|m)"
 
 def _vitest_duration(line: str) -> dict[str, float | None] | None:
     """Vitest's native per-phase summary. Environment is optional for OPT78; a version
-    that prints further phases after it (`, prepare 81ms`) still yields its time."""
+    that prints further phases after it (`, prepare 81ms`) still yields its time, and
+    the `collect` phase older versions print is read as `import`."""
     phase = _VITEST_PHASE_TIME
     pattern = (
-        rf"\bDuration +{phase} \(transform {phase}, setup {phase}, import {phase}, tests {phase}"
+        rf"\bDuration +{phase} \(transform {phase}, setup {phase}, (?:import|collect) {phase}, "
+        rf"tests {phase}"
         rf"(?:, environment {phase}(?:, [a-z]+ {phase})*\))?"
     )
     match = re.search(pattern, line)

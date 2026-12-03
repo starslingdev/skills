@@ -12,7 +12,7 @@ from test_e2e_fixture_set import FIXTURE_ROOT, run_fixture
 
 
 def _replay(tmp_path, monkeypatch, *, runner="vitest", config="'jsdom'",
-            tests_s=9, env_s=28, docblock=False, malformed=False, package_script=False, extra="", tail="", config_suffix=""):
+            tests_s=9, env_s=28, docblock=False, malformed=False, package_script=False, extra="", tail="", config_suffix="", phase="import", files=None):
     fixture = tmp_path / "dom-environment"
     shutil.copytree(FIXTURE_ROOT / "serial-chain", fixture)
     command = ("pnpm vitest run" if runner == "vitest" else "pnpm jest --ci") + extra
@@ -41,11 +41,13 @@ def _replay(tmp_path, monkeypatch, *, runner="vitest", config="'jsdom'",
             job["completed_at"] = end
             job["steps"][0].update(name=f"Run {command}", completed_at=end)
             summary = (
-                f" Duration 45s (transform 1s, setup 1s, import 3s, tests {tests_s}s, "
+                f" Duration 45s (transform 1s, setup 1s, {phase} 3s, tests {tests_s}s, "
                 f"environment {env_s}{'sec' if malformed else 's'}{tail})"
             )
-            reporter = [" RUN  v3.2.4 /tmp/fixture-project", " ✓ src/widget.test.ts (2 tests) 9s",
-                        " Test Files  1 passed (1)", summary] if runner == "vitest" else [
+            file_lines = files or [" ✓ src/widget.test.ts (2 tests) 9s"]
+            reporter = [" RUN  v3.2.4 /tmp/fixture-project", *file_lines,
+                        f" Test Files  {len(file_lines)} passed ({len(file_lines)})", summary
+                        ] if runner == "vitest" else [
                         "PASS src/widget.test.ts", "Test Suites: 1 passed, 1 total"]
             data["logs"][str(job["id"])] = "\n".join([
                 f"{job['started_at']} ##[group]Run {command}",
@@ -162,3 +164,19 @@ def test_a_config_that_changes_its_environment_later_is_withheld(tmp_path, monke
     findings, report, _ = _replay(tmp_path, monkeypatch, runner=runner, config_suffix=config_suffix)
     assert not findings, "a later assignment can select another environment; never confirm jsdom"
     assert "DOM environment estimate withheld" in report
+
+
+def test_the_native_collect_phase_name_is_read(tmp_path, monkeypatch):
+    findings, report, _ = _replay(tmp_path, monkeypatch, phase="collect")
+    assert len(findings) == 1, "Vitest's `collect` summary must time the environment like `import`"
+    assert "DOM environment estimate withheld" not in report
+
+
+@pytest.mark.parametrize("other", [
+    " ❯ src/other.test.ts (1 test | 1 failed) 4s",
+    " ✓ src/other widget.test.ts (1 test) 4s",
+])
+def test_every_reported_file_must_be_confirmed_jsdom(tmp_path, monkeypatch, other):
+    findings, _, _ = _replay(tmp_path, monkeypatch, config="'node'", docblock=True,
+                             files=[" ✓ src/widget.test.ts (2 tests) 9s", other])
+    assert not findings, "an unread file under a Node default may hold the measured environment work"
