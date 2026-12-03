@@ -4860,7 +4860,18 @@ def _parse_log(text: str,
         }
     if vendored_build_leaf is not None:
         return vendored_build_leaf
+    # A registered detector's withheld leaf ranks just below the dependency-hit leaf.
+    if dependency_hit_leaf is None and (guard := _registered_log_guard(lines)):
+        return guard
     return dependency_hit_leaf
+
+
+def _registered_log_guard(lines: list[str]) -> dict[str, Any] | None:
+    """The first withheld leaf a registered detector's log guard reports, if any."""
+    for pattern in _REGISTERED_PATTERNS.values():
+        if pattern.log_guard is not None and (guard := pattern.log_guard(lines)):
+            return guard
+    return None
 
 
 # --------------------------------------------------------------------------- #
@@ -7890,6 +7901,12 @@ def _provenance_block(doc: dict[str, Any], repo: str, captured_at: str) -> list[
                    "(coverage gap — a gh error/timeout, more likely under the "
                    "concurrent per-run jobs sampling); those runs are excluded from "
                    "the level-1–2 P50 sample, not laundered into 'ran no jobs / clean'.")
+    budget = _as_dict(ds.get("request_budget"))
+    if budget.get("reduced"):
+        out.append(f"> - **REST quota reduced the sample:** at most "
+                   f"{budget.get('max_runs')} runs per workflow and "
+                   f"{budget.get('pr_job_list_read_cap')} PR job-list reads "
+                   f"within {budget.get('rest_request_budget')} reserved core requests.")
     out += _detectors_skipped_lines(doc)
     out += _yaml_skew_lines(doc)
     # `required_suite_scoped is False` has TWO causes, and they need different prose:
@@ -12206,8 +12223,12 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
     if pat == "OPT105":
         return _opt105_prompt(title, members, url, locs)
     opt9_measure = [m for m in members if m.get("opt9_measure_before_after") is True]
+    workflow_builds = [m for m in members if m.get("opt13_workflow_build")]
     prefer: dict[str, Any] | None = None
-    if pat == "OPT9" and len(opt9_measure) == len(members):
+    if workflow_builds:
+        saving = ("Saving: benchmark the replacement before crediting wall-clock or "
+                  "runner-minute savings. The measured intervals are ceilings.")
+    elif pat == "OPT9" and len(opt9_measure) == len(members):
         saving = ("Saving: uncredited - compiler build-state and generated-output "
                   "cache overhead can cancel the avoided work. Measure before and "
                   "after on the same workload before crediting seconds.")
@@ -12277,6 +12298,9 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             f"Where: {locs}."]
     if ev:
         body.append(f"What ci-speedup saw: {ev}")
+    if workflow_builds:
+        for recipe in dict.fromkeys(str(m["fix_strategy"]) for m in workflow_builds):
+            body.append(recipe)
     if wait and pat == "OPT43":
         comparisons = [
             member.get("queue_label_comparison")
@@ -13861,6 +13885,8 @@ def _also_noticed_block(findings: list[dict[str, Any]],
         # requirement reach the reader, so a lint job that is also a drilled
         # pole keeps it. OPT106's unprofiled form is the same: unsized until
         # the loader's share is measured, and its card says how to measure it.
+        if (_num(f.get("modeled_step_saving_ceiling_s")) or 0.0) > 0:
+            return False
         if str(f.get("pattern", "")) in {"OPT13", "OPT82", "OPT106"}:
             return False
         jobs = f.get("affected_jobs") or ([f.get("job")] if f.get("job") else [])
@@ -13901,7 +13927,9 @@ def _also_noticed_block(findings: list[dict[str, Any]],
     # the card carries substance that a numeric ranking cannot represent.
     def _uncapped_group(group: tuple[str, list[dict[str, Any]]]) -> bool:
         pat, members = group
-        return any(m.get("non_pr_lane") is True for m in members) or pat == "OPT82" or (
+        return any(m.get("non_pr_lane") is True
+                   or (_num(m.get("modeled_step_saving_ceiling_s")) or 0.0) > 0
+                   for m in members) or pat == "OPT82" or (
             pat == "OPT32" and any(
                 isinstance(m.get("path_filter_measurement"), dict)
                 and m["path_filter_measurement"].get("status") == "unmeasured"
@@ -14011,6 +14039,9 @@ def _also_noticed_block(findings: list[dict[str, Any]],
         lane_line = _workflow_lane_line(ms)
         if lane_line:
             lines.append(lane_line)
+        for member in ms[:8]:
+            if (_num(member.get("modeled_step_saving_ceiling_s")) or 0.0) > 0:
+                lines.append("**Modeled step:** " + _flatten_cell(member["size_note"]))
         has_source_unbacked_tier2 = any(_source_unbacked_tier2_here(m) for m in ms)
         # PR-P1 (D3-rev1's accounting condition): a demoted MEASURED finding names its
         # reason class here, and certificate-carrying ones render their proof class —
@@ -14464,7 +14495,8 @@ def _is_real_workflow_path(wf: str) -> bool:
 
 
 def _data_driven_for_pole(pole: dict[str, Any],
-                          findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                          findings: list[dict[str, Any]], *,
+                          include_modeled_step: bool = False) -> list[dict[str, Any]]:
     """The DATA-DRIVEN catalog finding(s) (e.g. OPT24 'Long Test Job Without Sharding')
     routed to THIS pole that carry a CREDITED wall-clock saving — i.e. the cross-workflow
     cascade kept `wall_clock_p50_s > 0`, which only happens when the named job is the
@@ -14522,6 +14554,8 @@ def _data_driven_for_pole(pole: dict[str, Any],
         if _is_opt79_pole_finding(f):
             continue  # rendered AT the pole (`_opt79_pole_for`), never in the appendix
         if (not _saves_wall_clock(f)
+                and not (include_modeled_step and
+                         (_num(f.get("modeled_step_saving_ceiling_s")) or 0.0) > 0)
                 and _as_dict(f.get("runner_minute_effect")).get("direction")
                 != "added_cost"):
             continue  # credited wall-clock or sized added runner minutes claim the pole
@@ -18146,7 +18180,8 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         # A pole whose leaf was DEMOTED off-category (`offcat_leaf`) is NOT a coverage gap —
         # a detector DID match its log, it just isn't the pole's dominant work — so it must
         # not pull an LLM gap-fill analysis (that path is for poles no detector recognized).
-        _catalog_covered = bool(structural_specific or data_driven
+        catalog_finding = _data_driven_for_pole(p, all_findings, include_modeled_step=True)
+        _catalog_covered = bool(structural_specific or catalog_finding
                                 or _opt79_pole_covers(opt79_pole) or opt82_pole)
         detector_note = detector_step_notes.get(id(p), {})
         # Rendered under this pole's own heading (below), never here: anything appended
@@ -18183,7 +18218,7 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
             elif not generic_structural and _catalog_leaf(offcat_leaf) is not None:
                 decline_reason = "a log detector matched a secondary off-category cause"
             elif not generic_structural and (
-                    _opt79_pole_covers(opt79_pole) or opt82_pole or data_driven):
+                    _opt79_pole_covers(opt79_pole) or opt82_pole or catalog_finding):
                 decline_reason = "a specific catalog finding already names the root cause"
             elif not isinstance(offered_analysis, dict):
                 decline_reason = "the analysis JSON is not an object"
@@ -18940,7 +18975,7 @@ def _gap_poles(doc: dict[str, Any],
     def _catalog_covers(pole: dict[str, Any]) -> bool:
         return bool(_specific_structural(_structural_for_pole(
                         pole, findings, (doc.get("pr_critical_path") or {}).get("checks")))
-                    or _data_driven_for_pole(pole, findings)
+                    or _data_driven_for_pole(pole, findings, include_modeled_step=True)
                     or _opt79_pole_covers(_opt79_pole_for(pole, findings))
                     or _opt82_pole_for(pole, findings))
 

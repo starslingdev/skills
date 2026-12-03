@@ -2337,9 +2337,23 @@ def check_pr_sample_stop_reason(report: str, findings_path: Path | None = None) 
             or not isinstance(partial_count, int) or partial_count < 0
             or partial_count > sampled):
         return Check(name, False, "candidate-page stop facts are malformed")
+    expected_job_cap = _PR_SAMPLE_CONTRACT.PR_SAMPLE_JOB_LIST_READ_CAP
+    budget = _as_dict(_as_dict(data.get("data_sources")).get("request_budget"))
+    if budget.get("reduced") is True:
+        reduced_cap = budget.get("pr_job_list_read_cap")
+        rest_budget = budget.get("rest_request_budget")
+        expected_requests = budget.get("estimated_rest_requests")
+        if (type(reduced_cap) is not int or not 1 <= reduced_cap <= expected_job_cap
+                or type(rest_budget) is not int or rest_budget < 1
+                or (expected_requests is not None
+                    and (type(expected_requests) is not int
+                         or not 0 < expected_requests <= rest_budget))
+                or "**REST quota reduced the sample:**" not in report):
+            return Check(name, False, "reduced sample lacks a valid, disclosed REST budget")
+        expected_job_cap = reduced_cap
     if (target != _PR_SAMPLE_CONTRACT.PR_SAMPLE_TARGET
             or cap != _PR_SAMPLE_CONTRACT.PR_SAMPLE_CANDIDATE_PAGE_CAP
-            or job_cap != _PR_SAMPLE_CONTRACT.PR_SAMPLE_JOB_LIST_READ_CAP):
+            or job_cap != expected_job_cap):
         return Check(name, False, "sample contract target, page cap, or job-read cap drifted")
     if pages > cap:
         return Check(name, False, "candidate pages exceed the page cap")
@@ -13472,13 +13486,37 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
         return Check(name, False,
                      "an unmeasured path-filter finding vanished instead of appearing "
                      "in 'Also noticed'")
-    if not pole_jobs:
+    if not pole_jobs and not any(
+            _as_dict(f).get("pattern") == "OPT115" for f in findings):
         return Check(name, True, "no drilled poles", skipped=True)
     offenders = []
     for f in findings:
         if not isinstance(f, dict) or f.get("advisory"):
             continue
         pat = str(f.get("pattern", ""))
+        if pat == "OPT115":
+            fact = _as_dict(f.get("parallel_test_file"))
+            workers = fact.get("workers")
+            step = _num(fact.get("step_s"))
+            file_s = _num(fact.get("file_s"))
+            total = _num(fact.get("total_file_s"))
+            ceiling = _num(f.get("modeled_step_saving_ceiling_s"))
+            if (type(workers) is not int or workers <= 1
+                    or not step or not file_s or not total or not ceiling
+                    or not 0 < file_s <= min(step, total)
+                    or ceiling != round(file_s - total / workers, 1)
+                    or f.get("sizing_basis") != "modeled"
+                    or f.get("runner_min_saving") is not None
+                    or f.get("wall_clock_p50_s") is not None):
+                return Check(name, False, "OPT115 credits or misstates its modeled step ceiling")
+            block = next((part for part in appendix.split("<details>")
+                          if "<summary><strong>OPT115 " in part), "")
+            expected = (f"**Modeled step:** Modeled runner-second saving: at most "
+                        f"{ceiling:.1f}s per matching run, zero added with "
+                        f"{workers} unchanged workers.")
+            if expected not in block:
+                return Check(name, False, "OPT115 omits its modeled step ceiling or worker count")
+            continue
         if pat not in block_keys:
             continue   # this pattern isn't rendered in the appendix
         if f.get("non_pr_lane") is True:
@@ -15792,6 +15830,74 @@ def check_opt13_build_in_script_provenance(findings_path: Path | None) -> Check:
     for finding in findings:
         fid = str(finding.get("id") or "OPT13")
         jobs = [str(job) for job in _as_list(finding.get("affected_jobs")) if str(job)]
+        workflow_build = _as_dict(finding.get("opt13_workflow_build"))
+        if workflow_build:
+            kind = workflow_build.get("kind")
+            producer_wf = workflow_build.get("producer_workflow")
+            producer_job = workflow_build.get("producer_job")
+            workflow = finding.get("workflow_file")
+            graph = _as_dict(data.get("workflow_job_graph"))
+            producer_nodes = _as_dict(graph.get(producer_wf))
+            observed = [_num(value) for value in
+                        _as_list(workflow_build.get("sampled_step_seconds"))]
+            seconds = _num(workflow_build.get("step_p50_s"))
+            evidence = _as_list(workflow_build.get("sampled_run_ids"))
+            if (not observed or any(value is None or value <= 0 for value in observed)
+                    or seconds != round(statistics.median(observed), 1)
+                    or len(observed) != workflow_build.get("sampled_steps")
+                    or not evidence or any(not isinstance(run, str) for run in evidence)
+                    or len(set(evidence)) > len(observed)):
+                failures.append(f"{fid} repeated-build ceiling disagrees with its observed steps")
+            ceiling = finding.get("opt13_wall_clock_ceiling_s")
+            gating = workflow_build.get("on_gating_path")
+            if (gating is True and (kind != "repeat_after_needs" or seconds is None
+                                    or _num(ceiling) != seconds)) or (
+                    gating is not True and ceiling is not None):
+                failures.append(f"{fid} states a wall-clock ceiling off the gating path")
+            per_run = [_num(value) for value in
+                       _as_list(workflow_build.get("sampled_run_step_seconds"))]
+            if (not per_run or any(value is None or value <= 0 for value in per_run)
+                    or len(per_run) != len(set(evidence))
+                    or abs(sum(per_run) - sum(v for v in observed if v is not None)) > 0.01
+                    or _num(workflow_build.get("run_step_p50_s"))
+                    != round(statistics.median(per_run), 1)):
+                failures.append(f"{fid} per-run build totals disagree with its observed steps")
+            else:
+                monthly_runs = finding.get("workflow_runs_30d")
+                expected_monthly = (round(statistics.median(per_run) * monthly_runs / 60.0, 1)
+                                    if isinstance(monthly_runs, int) and monthly_runs > 0
+                                    else None)
+                if _num(finding.get("opt13_runner_min_ceiling")) != expected_monthly:
+                    failures.append(f"{fid} runner-minute ceiling is not every repeated leg "
+                                    "per run times the 30-day volume")
+            if (not any(key == producer_job or spec.get("name") == producer_job
+                        for key, spec in producer_nodes.items())
+                    or len(jobs) != 1 or "keep built-output tests on the built path"
+                    not in str(finding.get("fix_strategy") or "").lower()):
+                failures.append(f"{fid} lacks a build producer or a built-output safeguard")
+            if kind == "repeat_after_needs" and workflow == producer_wf:
+                nodes = _as_dict(graph.get(workflow))
+                origin = next((key for key, spec in nodes.items() if jobs and
+                               (key == jobs[0] or spec.get("name") == jobs[0])), None)
+                matches_producer = {key for key, spec in producer_nodes.items()
+                                    if key == producer_job or spec.get("name") == producer_job}
+                pending = list(_as_dict(nodes.get(origin)).get("needs") or [])
+                visited = set()
+                while pending:
+                    parent = pending.pop()
+                    if parent not in visited:
+                        visited.add(parent)
+                        pending.extend(_as_dict(nodes.get(parent)).get("needs") or [])
+                if not matches_producer & visited:
+                    failures.append(f"{fid} producer is not upstream in its workflow")
+            elif (kind != "cold_read_only_sibling" or workflow == producer_wf
+                  or (_num(workflow_build.get("cache_misses")) or 0) <= 0):
+                failures.append(f"{fid} lacks a correlated read-only cache miss")
+            if (_num(finding.get("wall_clock_p50_s")) is not None
+                    or _num(finding.get("runner_min_saving")) is not None
+                    or not finding.get("runner_min_unsized_reason")):
+                failures.append(f"{fid} credits an unbenchmarked duplicate-build replacement")
+            continue
         matches = [entry for entry in entries if isinstance(entry, dict)
                    and str(entry.get("workflow_file") or "")
                    == str(finding.get("workflow_file") or "")
