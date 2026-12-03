@@ -16430,6 +16430,8 @@ _VR_LEAF_STEP_CATEGORY: dict[str, str | frozenset[str]] = {
     "vitest-v8-coverage": "test",
     "vitest-isolate-pool": "test",
     "vitest-import-bound": "test",
+    "pytest-startup-collection": "test",
+    "pytest-startup-bound": "test",
     "playwright-parallel": "test",
     "pytest-no-xdist": "test",
     "per-invocation-startup": "test",
@@ -16478,6 +16480,114 @@ def _pole_dominant_categories(findings_path: Path | None) -> dict[tuple[str, str
     return out
 
 
+_VR_PYTEST_BANNER_RE = re.compile(r"^=+\s*test session starts\s*=+$")
+_VR_PYTEST_COLLECTED_RE = re.compile(
+    r"^(?:collected [1-9]\d* items?(?: / \d+ (?:errors?|deselected|skipped|selected))*"
+    r"|[1-9]\d* workers? \[[1-9]\d* items?\])$")
+_VR_PYTEST_FINISH_RE = re.compile(
+    r"^=+\s*[1-9]\d* .+\sin \d+(?:\.\d+)?s(?: \([^()=]*\))?\s*=+$")
+_VR_PYTEST_RAN_RE = re.compile(r"\b[1-9]\d* (?:passed|failed|skipped|xfailed|xpassed|errors?)\b")
+def _load_pytest_startup():
+    """The shipped pytest boundary reader, for its `strip_ansi` only: the detector and
+    this verifier strip colour with the same function. None when it cannot load."""
+    path = Path(__file__).resolve().parents[1] / "scripts" / "pytest_startup.py"
+    spec = importlib.util.spec_from_file_location(
+        "ci_speedup_pytest_startup_for_verify", path)
+    if not path.is_file() or spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:  # noqa: BLE001 - a broken reader fails this one check, not all
+        sys.modules.pop(spec.name, None)
+        return None
+    return mod
+
+
+_VR_PYTEST_STARTUP = _load_pytest_startup()
+
+
+def _vr_pytest_longest_session(raw: str) -> list[str] | None:
+    """Rebuild every timestamped pytest session in a captured job log, independently of
+    the engine, and return the boundary lines of the longest one (OPT78 selects it)."""
+    best: tuple[float, list[str]] | None = None
+    start = collected = None
+    for line in raw.splitlines():
+        stamp, _, rest = line.strip().partition(" ")
+        rest = _VR_PYTEST_STARTUP.strip_ansi(rest).strip()
+        line = f"{stamp} {rest}"
+        when = _vr_capture_time(stamp)
+        if rest.startswith("##[group]Run "):
+            start = collected = None
+        elif _VR_PYTEST_BANNER_RE.fullmatch(rest):
+            start, collected = (line, when), None
+        elif start and collected is None and _VR_PYTEST_COLLECTED_RE.fullmatch(rest):
+            collected = (line, when)
+        elif start and _VR_PYTEST_FINISH_RE.fullmatch(rest):
+            if (collected and _VR_PYTEST_RAN_RE.search(rest) and start[1] and collected[1]
+                    and when):
+                wall = (when[0] - start[1][0]).total_seconds()
+                if best is None or wall > best[0]:
+                    best = (wall, [start[0], collected[0], line])
+            start = collected = None
+    return best[1] if best else None
+
+
+def _pytest_startup_evidence_error(body: str, workflow: str, check: str,
+                                   findings_path: Path) -> str:
+    """Recompute the quoted pytest phase lengths and ground them in the stored run."""
+    evidence = re.search(
+        r"^\s*(\S+)\s+=+\s*test session starts\s*=+$\n"
+        r"^\s*(\S+)\s+(?:collected [1-9]\d* items?"
+        r"(?: / \d+ (?:errors?|deselected|skipped|selected))*|"
+        r"[1-9]\d* workers? \[[1-9]\d* items?\])$\n"
+        r"^\s*(\S+)\s+=+\s*[1-9]\d* .+\sin \d+(?:\.\d+)?s"
+        r"(?: \([^()=]*\))?\s*=+$",
+        body, flags=re.MULTILINE)
+    if evidence is None:
+        return "pytest startup is missing the quoted session, collection, or finish line"
+    times = [_vr_capture_time(evidence.group(i)) for i in (1, 2, 3)]
+    if any(time is None for time in times):
+        return "pytest startup evidence contains an unreadable timestamp"
+    start, collected, end = (time[0] for time in times)
+    startup_s = (collected - start).total_seconds()
+    test_s = (end - collected).total_seconds()
+    note = (f"pytest startup and collection observed at {startup_s:.1f}s, "
+            f"followed by {test_s:.1f}s of tests")
+    if note not in body or not startup_s > test_s > 0:
+        return "pytest startup phase times disagree with the quoted boundaries"
+    if not startup_s > 30.0:
+        return "pytest startup is at or under the 30s OPT78 floor"
+    data, err = _load_findings_doc(findings_path)
+    if err or uw is None:
+        return ""
+    bundle = _as_dict(data.get("data_bundle"))
+    for entry in _as_list(bundle.get("logs")):
+        entry = _as_dict(entry)
+        if (_cmp_name(str(entry.get("check", ""))) != _cmp_name(check)
+                or Path(str(entry.get("workflow_file", ""))).name != Path(workflow).name
+                or not bundle.get("logs_dir") or not entry.get("file")):
+            continue
+        path = Path(str(bundle["logs_dir"])) / Path(str(entry["file"])).name
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        if _VR_PYTEST_STARTUP is None:
+            return "pytest startup cannot be grounded: the shipped boundary reader did not load"
+        corpus = {_ground_transform(_VR_PYTEST_STARTUP.strip_ansi(line)).strip()
+                  for line in raw.splitlines()}
+        quoted = [line.strip() for line in evidence.group(0).strip().splitlines()]
+        if any(line not in corpus for line in quoted):
+            return "pytest startup quotes a boundary absent from the captured job log"
+        longest = _vr_pytest_longest_session(raw)
+        if longest is None or [_ground_transform(line).strip() for line in longest] != quoted:
+            return "pytest startup does not quote the longest session in the captured job log"
+        break
+    return ""
+
+
 def check_detector_leaf_agrees_with_dominant_category(report: str,
                                                       findings_path: Path | None) -> Check:
     """**The off-category leaf-hijack class (issue #16).** A rendered pole's crowned MEASURED
@@ -16502,6 +16612,11 @@ def check_detector_leaf_agrees_with_dominant_category(report: str,
     unmapped: list[str] = []
     for wf, check, body in _pole_header_sections(report):
         m = _VR_LEAF_CROWN_RE.search(body)
+        if ((m and m.group(1) == "pytest-startup-collection")
+                or "`pytest-startup-collection`" in body):
+            problem = _pytest_startup_evidence_error(body, wf, check, findings_path)
+            if problem:
+                bad.append(f"`{wf}` ▸ {check}: {problem}")
         if not m:
             continue
         fk = m.group(1)

@@ -5269,6 +5269,122 @@ def test_all_short_unscoped_sample_keeps_its_most_frequent_last_finisher(
     assert failures == [], [(check.name, check.detail) for check in failures]
 
 
+@pytest.mark.parametrize(("mode", "expected"), [
+    ("positive", "pytest-startup-collection"),
+    ("xdist", "pytest-startup-collection"),
+    ("short", None),
+    ("tests-dominate", None),
+    ("quiet", "pytest-startup-bound"),
+    ("build-dominant", "pytest-startup-collection"),
+    ("colored", "pytest-startup-collection"),
+    ("all-skipped", "pytest-startup-collection"),
+])
+def test_pytest_startup_leaf_distinguishes_observed_segments(
+        monkeypatch, tmp_path, mode, expected):
+    fixture = tmp_path / "pytest-startup"
+    shutil.copytree(FIXTURE_ROOT / "serial-chain", fixture)
+    (fixture / "pytest.ini").write_text(
+        "[pytest]\naddopts = -n 2 --dist load -p no:telemetry\n", encoding="utf-8")
+    (fixture / "conftest.py").write_text(
+        "from server import create_app\napp = create_app()\n", encoding="utf-8")
+    responses_path = fixture / "responses.json"
+    recorded = json.loads(responses_path.read_text(encoding="utf-8"))
+    renders = []
+    for jobs in recorded["jobs"].values():
+        for job in jobs:
+            if job["name"] != "t32":
+                continue
+            command = "npm run build" if mode == "build-dominant" else "pytest -q" if mode == "quiet" else "pytest"
+            job["steps"][0]["name"] = f"Run {command}"
+            start = datetime.fromisoformat(job["started_at"].replace("Z", "+00:00"))
+
+            def stamp(seconds):
+                return (start + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
+
+            startup = 20 if mode == "short" else 65
+            running = 80 if mode == "tests-dominate" else 12
+            banner = "============================= test session starts =============================="
+            collection = "2 workers [14 items]" if mode == "xdist" else "collected 14 items"
+            wall = startup + running
+            # Real pytest output: a session of 60s or more ends with `(H:MM:SS)`.
+            shown = f"{wall:.2f}s" + (f" ({timedelta(seconds=int(wall))})" if wall >= 60 else "")
+            outcome = "14 skipped" if mode == "all-skipped" else "14 passed"
+            summary = f"============================= {outcome} in {shown} =============================="
+            rows = [(0, f"##[group]Run {command}"), (0, command), (0, "##[endgroup]")]
+            if mode != "quiet":
+                rows.extend([(1, banner), (1 + startup, collection)])
+            rows.append((1 + startup + running, summary))
+            if mode == "positive":
+                rows.extend([(100, banner), (180, collection), (190, summary)])
+            if mode == "colored":
+                # `pytest --color=yes`: bold banner and collection, green summary.
+                rows = [(seconds, f"\x1b[1m{line}\x1b[0m" if line in {banner, collection}
+                         else f"\x1b[32m{line}\x1b[0m" if line == summary else line)
+                        for seconds, line in rows]
+            recorded["logs"][str(job["id"])] = "\n".join(
+                f"{stamp(seconds)} {line}" for seconds, line in rows)
+            renders.append({seconds: f"{stamp(seconds)} {line}" for seconds, line in rows})
+    responses_path.write_text(json.dumps(recorded), encoding="utf-8")
+    run_root = tmp_path / "run"
+    run_root.mkdir()
+
+    doc, report, checks = run_fixture(fixture, monkeypatch, run_root)
+    startup_leaves = [
+        entry["leaf_fix_key"] for entry in (doc.get("data_bundle") or {}).get("logs", [])
+        if str(entry.get("leaf_fix_key") or "").startswith("pytest-startup-")
+    ]
+    assert startup_leaves == ([expected] if expected else []), mode
+    if mode == "quiet":
+        assert "OPT78 withheld" in report
+        assert "collection boundary" in report
+    elif expected:
+        assert ("80.0s" if mode == "positive" else "65.0s") in report
+        if mode == "colored":
+            assert "[1m" not in report and "[32m" not in report and "[0m" not in report
+        if mode == "build-dominant":
+            assert "secondary observation" in report.lower()
+        else:
+            assert "no:telemetry" in report
+            assert "conftest.py" in report
+            # pytest imports the root conftest.py while configuring, before the session
+            # banner, so its cost is outside the measured startup segment.
+            assert "runs before the session banner" in report
+        assert "14 items" in report
+        findings_path = run_root / fixture.name / "findings.json"
+        tampered = report.replace("14 items", "141 items")
+        assert not vr.check_detector_leaf_agrees_with_dominant_category(tampered, findings_path).ok
+        if mode == "positive":
+            # Quoting the shorter session, with arithmetic that agrees with its own
+            # boundaries, must still fail: the verifier rebuilds the sessions from the
+            # captured log and requires the longest one.
+            shorter = report
+            rendered = next(r for r in renders if r[100] in report)
+            for longer_at, shorter_at in ((100, 1), (180, 66), (190, 78)):
+                assert rendered[longer_at] in shorter
+                shorter = shorter.replace(rendered[longer_at], rendered[shorter_at])
+            shorter = shorter.replace(
+                "observed at 80.0s, followed by 10.0s of tests",
+                "observed at 65.0s, followed by 12.0s of tests")
+            assert not vr.check_detector_leaf_agrees_with_dominant_category(
+                shorter, findings_path).ok
+    assert [check for check in checks if not check.skipped and not check.ok] == []
+
+
+def test_pytest_startup_verifier_enforces_the_thirty_second_floor(tmp_path):
+    body = "\n".join([
+        "- pytest startup and collection observed at 25.0s, followed by 10.0s of tests.",
+        "    2026-01-28T00:17:00Z ============================= test session starts ==============================",
+        "    2026-01-28T00:17:25Z collected 14 items",
+        "    2026-01-28T00:17:35Z ============================= 14 passed in 35.00s ==============================",
+    ])
+    problem = vr._pytest_startup_evidence_error(body, "ci.yml", "t32", tmp_path / "absent.json")
+    assert "30s" in problem
+    assert vr._pytest_startup_evidence_error(
+        body.replace("25.0s", "45.0s").replace("00:17:25Z", "00:17:45Z")
+            .replace("00:17:35Z", "00:17:55Z"),
+        "ci.yml", "t32", tmp_path / "absent.json") == ""
+
+
 def test_a_budget_reduced_job_read_cap_verifies_without_a_run_py_estimate(
         monkeypatch, tmp_path):
     """collect_runs.py alone stamps the reduced cap's disclosure facts (no
