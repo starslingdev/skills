@@ -1167,6 +1167,17 @@ def test_parse_log_vitest_jsdom_css_parse_ignores_a_crashed_earlier_run():
     assert bp._parse_log(crashed + "\n" + second) is None
 
 
+def test_parse_log_vitest_jsdom_css_parse_ignores_an_earlier_run_without_phases():
+    # An older vitest in another package prints a bare `Duration` line with no phase
+    # breakdown, so it is no run boundary; its errors still end at the next banner.
+    older = "\n".join([" RUN  v0.34.6 /repo/web",
+                       *(["Error: Could not parse CSS stylesheet"] * 150),
+                       " Test Files  12 passed (12)",
+                       "      Duration  5.00s"])
+    second = _css_flooded_vitest_log(errors=0, run_banner=" RUN  v3.2.4 /repo/api")
+    assert bp._parse_log(older + "\n" + second) is None
+
+
 def test_parse_log_detects_turbo_cold_cache():
     log = "\n".join([
         "   • Remote caching disabled",
