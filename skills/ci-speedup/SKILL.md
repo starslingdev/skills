@@ -130,8 +130,8 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    their real CI runs over the GitHub API, so without an authenticated `gh` the
    merge-wait numbers they came for are unavailable and only a config-pattern
    scan remains. Give the path (https://cli.github.com; then `gh auth login`); continue static-only ONLY
-   if they say so — that path skips every gh step below (`scan.py --root` on
-   the checkout is the whole run). Then resolve the target: `git -C . rev-parse --show-toplevel` is the
+   if they say so — that path skips every gh step below (`scan.py --root <ROOT>
+   --audit-default-tip` is the whole run; act on its `Checkout:` line the same way). Then resolve the target: `git -C . rev-parse --show-toplevel` is the
    clone root (`--root`), `gh repo view --json nameWithOwner -q .nameWithOwner`
    the `owner/repo` (`--repo`). **Always check with the user
    before scanning — the interaction contract above (AskUserQuestion where

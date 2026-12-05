@@ -53,8 +53,8 @@ def _write(root: Path, rel: str, text: str) -> None:
 def _origin_and_clone(tmp_path: Path) -> tuple[Path, Path, Path]:
     """A bare origin whose default branch is `main`, a maintainer clone that pushes to
     it, and the user's clone. Returns (origin, upstream_clone, user_clone)."""
-    origin = tmp_path / "origin.git"
-    origin.mkdir()
+    origin = tmp_path / "example" / "repo.git"  # the remote `--repo example/repo` names
+    origin.mkdir(parents=True)
     _git(origin, "init", "-q", "--bare")
     _git(origin, "symbolic-ref", "HEAD", "refs/heads/main")
     upstream = tmp_path / "upstream"
@@ -77,7 +77,8 @@ def _merge_speedup_upstream(upstream: Path) -> str:
     return _git(upstream, "rev-parse", "HEAD")
 
 
-def _drive(monkeypatch, user: Path, out: Path) -> dict:
+def _drive(monkeypatch, user: Path, out: Path, *, repo: str = "example/repo",
+           root: Path | None = None) -> dict:
     """Run `run.main` with the scan and collect steps stubbed. Each stubbed step
     records the tree it was pointed at while it still exists."""
     seen: dict = {"scan": None, "collect": None}
@@ -85,11 +86,13 @@ def _drive(monkeypatch, user: Path, out: Path) -> dict:
     def fake_step(cmd, *, capture_stdout):
         cmd = [str(c) for c in cmd]
         root = Path(cmd[cmd.index("--root") + 1])
+        test_sh = root / "scripts" / "test.sh"
         record = {
             "cmd": cmd,
             "root": root,
             "head": _git(root, "rev-parse", "HEAD"),
-            "test_sh": (root / "scripts" / "test.sh").read_text(encoding="utf-8"),
+            "test_sh": test_sh.read_text(encoding="utf-8") if test_sh.exists() else None,
+            "files": sorted(p.name for p in root.iterdir()),
         }
         if cmd[1].endswith("scan.py"):
             seen["scan"] = record
@@ -103,7 +106,7 @@ def _drive(monkeypatch, user: Path, out: Path) -> dict:
     monkeypatch.setattr(run_mod, "_step", fake_step)
     monkeypatch.setattr(run_mod, "_estimate_data_pass", no_estimate)
     monkeypatch.delenv("CI_SPEEDUP_GH_FIXTURES", raising=False)
-    rc = run_mod.main(["--root", str(user), "--out", str(out), "--repo", "example/repo",
+    rc = run_mod.main(["--root", str(root or user), "--out", str(out), "--repo", repo,
                        "--skill-commit-sha", "deadbee"])
     assert rc == 0
     return seen
@@ -163,7 +166,7 @@ def test_a_current_clean_checkout_is_scanned_in_place(monkeypatch, tmp_path):
 def test_a_failed_fetch_is_disclosed_not_silently_audited(monkeypatch, tmp_path, capsys):
     _origin, upstream, user = _origin_and_clone(tmp_path)
     _merge_speedup_upstream(upstream)
-    _git(user, "remote", "set-url", "origin", str(tmp_path / "missing.git"))
+    _git(user, "remote", "set-url", "origin", str(tmp_path / "moved" / "example" / "repo.git"))
     out = tmp_path / "scratch" / "findings.json"
     seen = _drive(monkeypatch, user, out)
     assert seen["scan"]["root"].resolve() == user.resolve()
@@ -249,3 +252,191 @@ def test_report_is_quiet_for_a_current_checkout(tmp_path):
     report = _render_with(tmp_path, {"status": "current", "default_branch": "main",
                                      "reason": "matches `origin/main`"})
     assert "| **Checkout** |" not in report
+
+
+# --- Hardening (#566) ------------------------------------------------------------------
+
+def test_a_stale_fork_origin_is_not_taken_for_the_audited_repo(monkeypatch, tmp_path):
+    """`origin` is the user's fork, not the audited repository. The fork's default
+    branch matches the checkout, but CI runs the upstream tip: comparing with `origin`
+    would call the stale checkout current."""
+    origin, upstream, user = _origin_and_clone(tmp_path)
+    fork = tmp_path / "someone" / "repo.git"
+    fork.parent.mkdir(parents=True)
+    _git(tmp_path, "clone", "-q", "--bare", str(origin), str(fork))
+    tip = _merge_speedup_upstream(upstream)
+    _git(user, "remote", "rename", "origin", "upstream")
+    _git(user, "remote", "add", "origin", str(fork))
+    _git(user, "fetch", "-q", "origin")
+    out = tmp_path / "scratch" / "findings.json"
+
+    seen = _drive(monkeypatch, user, out)
+
+    assert seen["scan"]["head"] == tip, "audited the fork's stale tip, not example/repo's"
+    assert seen["scan"]["test_sh"] == _FAST
+    fresh = json.loads(out.read_text(encoding="utf-8"))["checkout_freshness"]
+    assert fresh["status"] == "tip" and fresh["remote"] == "upstream"
+
+
+def test_no_remote_for_the_audited_repo_is_disclosed(monkeypatch, tmp_path):
+    _origin, upstream, user = _origin_and_clone(tmp_path)
+    _merge_speedup_upstream(upstream)
+    out = tmp_path / "scratch" / "findings.json"
+    seen = _drive(monkeypatch, user, out, repo="example/other")
+    assert seen["scan"]["root"].resolve() == user.resolve()
+    fresh = json.loads(out.read_text(encoding="utf-8"))["checkout_freshness"]
+    assert fresh["status"] == "unverified"
+    assert "example/other" in fresh["reason"]
+
+
+def test_the_run_writes_nothing_else_to_the_users_repository(monkeypatch, tmp_path):
+    """Only the fetched tracking ref and the temporary worktree may touch the user's
+    repository: no hook of theirs runs, no other worktree entry is pruned, and the
+    clean copy is not created inside their checkout even when `--out` is."""
+    _origin, upstream, user = _origin_and_clone(tmp_path)
+    _merge_speedup_upstream(upstream)
+    hook = user / ".git" / "hooks" / "post-checkout"
+    hook.write_text("#!/bin/sh\ntouch \"$(git rev-parse --git-common-dir)/../HOOK_RAN\"\n",
+                    encoding="utf-8")
+    hook.chmod(0o755)
+    elsewhere = tmp_path / "unmounted" / "wt"
+    _git(user, "worktree", "add", "-q", "--detach", "--no-checkout", str(elsewhere), "HEAD")
+    import shutil
+    shutil.rmtree(elsewhere.parent)          # e.g. a worktree on an unplugged drive
+    _write(user, ".git/info/exclude", "scratch/\n")
+    out = user / "scratch" / "findings.json"
+
+    seen = _drive(monkeypatch, user, out)
+
+    assert user.resolve() not in seen["scan"]["root"].resolve().parents
+    assert not (user / "HOOK_RAN").exists(), "the user's post-checkout hook ran"
+    listed = _git(user, "worktree", "list", "--porcelain")
+    assert str(elsewhere) in listed, "the user's own worktree entry was pruned"
+    assert len([ln for ln in listed.splitlines() if ln.startswith("worktree ")]) == 2
+
+
+def test_a_tip_copy_left_by_a_killed_run_is_removed_by_the_next(monkeypatch, tmp_path):
+    _origin, upstream, user = _origin_and_clone(tmp_path)
+    _merge_speedup_upstream(upstream)
+    out = tmp_path / "scratch" / "findings.json"
+    spec = importlib.util.spec_from_file_location("ci_speedup_cf_kill", _SCRIPTS / "checkout_freshness.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    leftover = mod.add_tip_copy(user, _git(user, "rev-parse", "HEAD"))
+    assert isinstance(leftover, Path) and leftover.exists()   # never cleaned: a hard kill
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    (leftover.parent / "owner.pid").write_text(str(dead.pid), encoding="utf-8")
+    _drive(monkeypatch, user, out)
+    assert str(leftover) not in _git(user, "worktree", "list", "--porcelain")
+    assert not leftover.exists()
+
+
+def test_a_subdirectory_root_scans_the_same_subdirectory_of_the_tip(monkeypatch, tmp_path):
+    _origin, upstream, user = _origin_and_clone(tmp_path)
+    tip = _merge_speedup_upstream(upstream)
+    out = tmp_path / "scratch" / "findings.json"
+    seen = _drive(monkeypatch, user, out, root=user / "scripts")
+    assert seen["scan"]["head"] == tip
+    assert seen["scan"]["root"].name == "scripts"
+    assert seen["scan"]["files"] == ["test.sh"]
+
+
+def test_static_only_scan_audits_the_tip_when_asked(tmp_path):
+    """The no-gh path runs scan.py alone; `--audit-default-tip` gives it the same
+    freshness check run.py does."""
+    _origin, upstream, user = _origin_and_clone(tmp_path)
+    tip = _merge_speedup_upstream(upstream)
+    _write(user, "scripts/test.sh", _FAST)
+    status_before = _git(user, "status", "--porcelain")
+    env = {**_ENV}
+    env.pop("CI_SPEEDUP_GH_FIXTURES", None)
+    r = subprocess.run([sys.executable, str(_SCRIPTS / "scan.py"), "--root", str(user),
+                        "--audit-default-tip"], capture_output=True, text=True,
+                       timeout=300, env=env)
+    assert r.returncode == 0, r.stderr
+    doc = json.loads(r.stdout)
+    fresh = doc["checkout_freshness"]
+    assert fresh["status"] == "tip" and fresh["tip_sha"] == tip
+    assert doc["commit_sha"] == tip
+    assert "Checkout: audited a clean copy" in r.stderr
+    assert _git(user, "status", "--porcelain") == status_before
+    assert len(_git(user, "worktree", "list").splitlines()) == 1
+
+
+def test_a_concurrent_runs_tip_copy_is_left_alone(monkeypatch, tmp_path):
+    """Another audit of the same checkout is still running: its copy must survive."""
+    _origin, upstream, user = _origin_and_clone(tmp_path)
+    _merge_speedup_upstream(upstream)
+    spec = importlib.util.spec_from_file_location("ci_speedup_cf_live", _SCRIPTS / "checkout_freshness.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    live = mod.add_tip_copy(user, _git(user, "rev-parse", "HEAD"))
+    try:
+        _drive(monkeypatch, user, tmp_path / "scratch" / "findings.json")
+        assert live.exists() and str(live) in _git(user, "worktree", "list", "--porcelain")
+    finally:
+        mod.remove_tip_copy(user, live)
+    assert not live.parent.exists()
+
+
+@pytest.mark.parametrize("url, slug", [
+    ("https://git.example.invalid/Example/Repo.git", "example/repo"),
+    ("git@git.example.invalid:example/repo.git", "example/repo"),
+    ("ssh://git@git.example.invalid/example/repo", "example/repo"),
+    ("http://proxy@127.0.0.1:8080/git/example/repo", "example/repo"),
+    ("/srv/mirrors/example/repo.git/", "example/repo"),
+    ("repo", None),
+])
+def test_repo_slug_of_url(url, slug):
+    spec = importlib.util.spec_from_file_location("ci_speedup_cf_slug", _SCRIPTS / "checkout_freshness.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.repo_slug_of_url(url) == slug
+
+
+def test_report_names_the_remote_that_was_fetched(tmp_path):
+    report = _render_with(tmp_path, {
+        "status": "tip", "remote": "upstream", "default_branch": "main",
+        "tip_sha": "b" * 40, "behind": 2, "ahead": 0, "dirty_count": 0,
+        "shipped_paths": [], "reason": "the local checkout is 2 commit(s) behind"})
+    row = next(line for line in report.splitlines() if line.startswith("| **Checkout** |"))
+    assert "tip of `upstream/main`" in row
+
+
+def test_a_failed_status_check_is_not_read_as_a_clean_checkout(monkeypatch, tmp_path):
+    """`git status` failing (or timing out) is not evidence of a clean tree: the
+    checkout's local edits must not be scanned under a `current` verdict."""
+    _origin, _upstream, user = _origin_and_clone(tmp_path)
+    _write(user, "scripts/test.sh", _FAST)                     # an uncommitted edit
+    spec = importlib.util.spec_from_file_location("ci_speedup_cf_status", _SCRIPTS / "checkout_freshness.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    real = mod._git
+
+    def flaky(root, *args, **kw):
+        if args and args[0] == "status":
+            return None                                        # timed out
+        return real(root, *args, **kw)
+
+    monkeypatch.setattr(mod, "_git", flaky)
+    verdict = mod.probe_checkout(user, "example/repo")
+    assert verdict["status"] == "tip" and verdict["scan_tip"] is True
+    assert "could not be checked" in verdict["reason"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="arbitrary filename bytes need Linux")
+def test_a_non_utf8_filename_does_not_crash_the_check(tmp_path):
+    _origin, upstream, user = _origin_and_clone(tmp_path)
+    tip = _merge_speedup_upstream(upstream)
+    with open(os.path.join(os.fsencode(user), b"notes-\xff.txt"), "wb") as fh:
+        fh.write(b"x")
+    spec = importlib.util.spec_from_file_location("ci_speedup_cf_bytes", _SCRIPTS / "checkout_freshness.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    verdict = mod.probe_checkout(user, "example/repo")
+    assert verdict["status"] == "tip" and verdict["tip_sha"] == tip
+    assert verdict["dirty_count"] == 1
+    line = mod.checkout_line(verdict)
+    line.encode("utf-8")                                       # printable as-is
+    json.dumps(mod.stamp(verdict), ensure_ascii=False).encode("utf-8")

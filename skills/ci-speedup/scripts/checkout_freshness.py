@@ -4,21 +4,32 @@ Phase 1 points `--root` at the user's checkout. A local default branch that was 
 pulled, or one carrying uncommitted edits, is not what CI runs and not what a fix
 would land on: auditing it as-is named an already-fixed check as the slowest gate.
 
-`run.py` therefore fetches the remote default branch first and, when the checkout
-differs from its tip, scans a clean detached copy of that tip instead. The user's
-checkout is never changed: no reset, no stash, no checkout of their branch. The only
-writes to their repository are the fetched tracking ref and a temporary worktree
-entry that is removed when the run ends.
+`run.py` (and `scan.py --audit-default-tip`, the static-only path) therefore fetches
+the default branch of the remote that IS the audited repository (`origin` when it
+is, else whichever remote's URL names `--repo`: a fork's `origin` is not what CI
+runs) and, when the checkout differs from its tip, scans a clean detached copy of
+that tip instead. The user's checkout is never changed: no reset, no stash, no
+checkout of their branch, none of their hooks run, no other worktree entry is
+pruned. The only writes to their repository are the fetched tracking ref and a
+temporary worktree entry, outside the checkout, removed when the run ends (and, if
+a hard kill skipped that, by the next run).
 
 `freshness_verdict` is the pure decision; `probe_checkout` gathers its facts with
-git; `add_tip_copy` / `remove_tip_copy` manage the clean copy.
+git; `add_tip_copy` / `remove_tip_copy` manage the clean copy; `audited_tree` wires
+them together for a caller.
 """
 from __future__ import annotations
 
+import contextlib
 import os
+import shutil
 import subprocess
+import sys
+import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+_TIP_PREFIX = "ci-speedup-tip-"
 
 _FETCH_TIMEOUT_S = 180  # report-defaults: internal
 _GIT_TIMEOUT_S = 30  # report-defaults: internal
@@ -29,8 +40,11 @@ def _git(root: Path, *args: str, timeout: int = _GIT_TIMEOUT_S) -> subprocess.Co
     """Run git non-interactively; None when git is missing or the call times out."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     try:
+        # Paths come back as raw bytes (`status -z`, `ls-tree -z`): surrogateescape
+        # keeps any filename round-trippable instead of raising UnicodeDecodeError.
         return subprocess.run(["git", "-C", str(root), *args], capture_output=True,
-                              text=True, timeout=timeout, env=env)
+                              encoding="utf-8", errors="surrogateescape",
+                              timeout=timeout, env=env)
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -45,26 +59,35 @@ def _out(root: Path, *args: str) -> str | None:
 def freshness_verdict(*, git_checkout: bool, fetch_error: str | None,
                       default_branch: str | None, head_sha: str | None,
                       tip_sha: str | None, ahead: int | None, behind: int | None,
-                      dirty_paths: list[str], shipped_paths: list[str]) -> dict[str, Any]:
+                      dirty_paths: list[str] | None, shipped_paths: list[str],
+                      remote: str = "origin",
+                      remote_error: str | None = None) -> dict[str, Any]:
     """Decide which tree the audit scans.
 
     status "current": the checkout is exactly the fetched tip, with no uncommitted
     changes, so scanning it in place is scanning what CI runs.
     status "tip": it differs (behind, ahead, or dirty), so scan a clean copy of the tip.
     status "unverified": the tip could not be established (not a git checkout, no
-    default branch, the fetch failed). The checkout is scanned as it stands and the
-    report says so; it is never presented as current."""
-    remote = f"origin/{default_branch}" if default_branch else "the remote default branch"
+    default branch, no remote is the audited repository, the fetch failed). The
+    checkout is scanned as it stands and the report says so; it is never presented
+    as current."""
+    remote_name = remote
+    remote = f"{remote}/{default_branch}" if default_branch else "the remote default branch"
     base: dict[str, Any] = {
+        "remote": remote_name,
         "default_branch": default_branch, "head_sha": head_sha, "tip_sha": tip_sha,
-        "ahead": ahead, "behind": behind, "dirty_count": len(dirty_paths),
+        "ahead": ahead, "behind": behind,
+        "dirty_count": len(dirty_paths) if dirty_paths is not None else None,
         "shipped_paths": list(shipped_paths),
     }
     if not git_checkout:
         return {**base, "status": "unverified", "scan_tip": False,
-                "reason": "the audited path is not a git checkout with an `origin` "
-                          "remote, so whether it matches the default branch could not "
-                          "be checked"}
+                "reason": "the audited path is not a git checkout with a remote for "
+                          "the audited repository, so whether it matches the default "
+                          "branch could not be checked"}
+    if remote_error:
+        return {**base, "status": "unverified", "scan_tip": False,
+                "reason": remote_error}
     if fetch_error or not default_branch or not tip_sha:
         why = fetch_error or "the default branch could not be determined"
         return {**base, "status": "unverified", "scan_tip": False,
@@ -77,7 +100,11 @@ def freshness_verdict(*, git_checkout: bool, fetch_error: str | None,
         parts.append(f"{ahead} local commit(s) not on `{remote}`")
     if head_sha != tip_sha and not parts:
         parts.append(f"on a different commit than `{remote}`")
-    if dirty_paths:
+    if dirty_paths is None:
+        # A failed or timed-out `git status` is not a clean tree: the tip copy is
+        # clean whatever the working tree holds, so scan that.
+        parts.append("its uncommitted changes could not be checked")
+    elif dirty_paths:
         dirty = f"{len(dirty_paths)} uncommitted change(s)"
         if shipped_paths:
             dirty += f", {len(shipped_paths)} of them already on `{remote}`"
@@ -89,11 +116,12 @@ def freshness_verdict(*, git_checkout: bool, fetch_error: str | None,
             "reason": "the local checkout is " + " with ".join(parts)}
 
 
-def _dirty_paths(root: Path) -> list[tuple[str, bool]]:
-    """(path, exists_in_working_tree) for every uncommitted change, untracked included."""
+def _dirty_paths(root: Path) -> list[tuple[str, bool]] | None:
+    """(path, exists_in_working_tree) for every uncommitted change, untracked included;
+    None when `git status` failed or timed out (unknown, never "clean")."""
     out = _git(root, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
     if out is None or out.returncode != 0:
-        return []
+        return None
     entries = out.stdout.split("\0")
     paths: list[tuple[str, bool]] = []
     i = 0
@@ -140,36 +168,68 @@ def _shipped(root: Path, tip_sha: str, dirty: list[tuple[str, bool]]) -> list[st
     return sorted(shipped)
 
 
-def _default_branch(root: Path) -> str | None:
-    """The remote's default branch: asked of the remote, else the local origin/HEAD."""
-    proc = _git(root, "ls-remote", "--symref", "origin", "HEAD", timeout=_FETCH_TIMEOUT_S)
+def _default_branch(root: Path, remote: str) -> str | None:
+    """The remote's default branch: asked of the remote, else the local <remote>/HEAD."""
+    proc = _git(root, "ls-remote", "--symref", remote, "HEAD", timeout=_FETCH_TIMEOUT_S)
     if proc is not None and proc.returncode == 0:
         for line in proc.stdout.splitlines():
             if line.startswith("ref: refs/heads/") and line.endswith("\tHEAD"):
                 return line[len("ref: refs/heads/"):-len("\tHEAD")]
-    ref = _out(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
-    if ref and ref.startswith("origin/"):
-        return ref[len("origin/"):]
+    ref = _out(root, "symbolic-ref", "--short", f"refs/remotes/{remote}/HEAD")
+    if ref and ref.startswith(f"{remote}/"):
+        return ref[len(remote) + 1:]
     return None
 
 
-def probe_checkout(root: Path) -> dict[str, Any]:
-    """Fetch the remote default branch and return the verdict for `root`."""
+def repo_slug_of_url(url: str) -> str | None:
+    """`owner/repo` from a git remote URL (https, ssh, scp-style, proxy, local path):
+    its last two path components, lower-cased, `.git` dropped."""
+    parts = [p for p in url.strip().rstrip("/").replace(":", "/").split("/") if p]
+    if len(parts) < 2:
+        return None
+    name = parts[-1][:-4] if parts[-1].endswith(".git") else parts[-1]
+    return f"{parts[-2]}/{name}".lower() if name else None
+
+
+def _remote_for(root: Path, repo: str | None) -> tuple[str | None, str | None]:
+    """(remote name, error). `origin` unless `repo` names another remote's repository:
+    a fork's `origin` is not the default branch CI runs."""
+    names = (_out(root, "remote") or "").split()
+    urls = {n: _out(root, "remote", "get-url", n) or "" for n in names}
+    if not repo:
+        return ("origin", None) if "origin" in urls else (None, None)
+    want = repo.strip().lower()
+    matching = [n for n in names if repo_slug_of_url(urls[n]) == want]
+    if not matching:
+        return None, (f"no remote of the checkout points at `{repo}`, so whether it "
+                      "matches that repository's default branch could not be checked")
+    return ("origin" if "origin" in matching else matching[0]), None
+
+
+def probe_checkout(root: Path, repo: str | None = None) -> dict[str, Any]:
+    """Fetch the audited repository's default branch and return the verdict for
+    `root`. The verdict also carries `toplevel`, the checkout's root."""
     toplevel = _out(root, "rev-parse", "--show-toplevel")
-    origin = _out(root, "remote", "get-url", "origin") if toplevel else None
+    remote, remote_error = _remote_for(root, repo) if toplevel else (None, None)
     head = _out(root, "rev-parse", "HEAD") if toplevel else None
-    if not toplevel or not origin or not head:
+    if not toplevel or not head or not (remote or remote_error):
         return freshness_verdict(git_checkout=False, fetch_error=None, default_branch=None,
                                  head_sha=head, tip_sha=None, ahead=None, behind=None,
                                  dirty_paths=[], shipped_paths=[])
     dirty = _dirty_paths(root)
-    dirty_names = [p for p, _ in dirty]
-    branch = _default_branch(root)
+    dirty_names = [p for p, _ in dirty] if dirty is not None else None
+    if remote is None:
+        verdict = freshness_verdict(git_checkout=True, fetch_error=None, default_branch=None,
+                                    head_sha=head, tip_sha=None, ahead=None, behind=None,
+                                    dirty_paths=dirty_names, shipped_paths=[],
+                                    remote_error=remote_error)
+        return {**verdict, "toplevel": toplevel}
+    branch = _default_branch(root, remote)
     fetch_error = None
     tip = None
     if branch:
-        fetched = _git(root, "fetch", "--quiet", "--no-tags", "origin",
-                       f"+refs/heads/{branch}:refs/remotes/origin/{branch}",
+        fetched = _git(root, "fetch", "--quiet", "--no-tags", remote,
+                       f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}",
                        timeout=_FETCH_TIMEOUT_S)
         if fetched is None:
             fetch_error = "the fetch timed out or git is unavailable"
@@ -177,7 +237,7 @@ def probe_checkout(root: Path) -> dict[str, Any]:
             fetch_error = "git fetch failed"
         else:
             tip = _out(root, "rev-parse", "--verify", "--quiet",
-                       f"refs/remotes/origin/{branch}^{{commit}}")
+                       f"refs/remotes/{remote}/{branch}^{{commit}}")
     ahead = behind = None
     shipped: list[str] = []
     if tip:
@@ -186,26 +246,129 @@ def probe_checkout(root: Path) -> dict[str, Any]:
             ahead, behind = (int(x) for x in (counts or "").split())
         except ValueError:
             ahead = behind = None
-        shipped = _shipped(root, tip, dirty)
-    return freshness_verdict(git_checkout=True, fetch_error=fetch_error,
-                             default_branch=branch, head_sha=head, tip_sha=tip,
-                             ahead=ahead, behind=behind, dirty_paths=dirty_names,
-                             shipped_paths=shipped)
+        shipped = _shipped(root, tip, dirty or [])
+    verdict = freshness_verdict(git_checkout=True, fetch_error=fetch_error,
+                                default_branch=branch, head_sha=head, tip_sha=tip,
+                                ahead=ahead, behind=behind, dirty_paths=dirty_names,
+                                shipped_paths=shipped, remote=remote)
+    return {**verdict, "toplevel": toplevel}
 
 
-def add_tip_copy(root: Path, tip_sha: str, dest: Path) -> str | None:
-    """Check the tip out, detached, into `dest`. Returns an error sentence or None."""
-    if dest.exists():
-        remove_tip_copy(root, dest)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    proc = _git(root, "worktree", "add", "--quiet", "--detach", str(dest), tip_sha,
-                timeout=_FETCH_TIMEOUT_S)
+def _is_our_tip_copy(path: Path) -> bool:
+    return path.name == "tip" and path.parent.name.startswith(_TIP_PREFIX)
+
+
+def _owner_alive(path: Path) -> bool:
+    """Is the run that created this tip copy still running? (A concurrent audit of the
+    same checkout must keep its copy.)"""
+    try:
+        pid = int((path.parent / "owner.pid").read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return False
+    if pid == os.getpid():
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # exists, owned by someone else
+    return True
+
+
+def _remove_leftover_copies(root: Path) -> None:
+    """Remove tip copies a hard-killed earlier run left registered. Only entries this
+    module created (`<tmp>/ci-speedup-tip-*/tip`) whose run is gone are touched; never
+    `worktree prune`, which would also drop the user's own entries for worktrees that
+    are offline."""
+    listing = _out(root, "worktree", "list", "--porcelain")
+    for line in (listing or "").splitlines():
+        if line.startswith("worktree "):
+            path = Path(line[len("worktree "):])
+            if _is_our_tip_copy(path) and not _owner_alive(path):
+                remove_tip_copy(root, path)
+
+
+def add_tip_copy(root: Path, tip_sha: str) -> Path | str:
+    """Check the tip out, detached, into a fresh temporary directory outside the
+    checkout. Returns that path, or an error sentence. The user's hooks do not run."""
+    _remove_leftover_copies(root)
+    try:
+        parent = Path(tempfile.mkdtemp(prefix=_TIP_PREFIX))
+        (parent / "owner.pid").write_text(str(os.getpid()), encoding="utf-8")
+        dest = parent / "tip"
+    except OSError:
+        return "a temporary directory for a clean copy of the default branch's tip could not be created"
+    with tempfile.TemporaryDirectory(prefix="ci-speedup-nohooks-") as no_hooks:
+        proc = _git(root, "-c", f"core.hooksPath={no_hooks}", "worktree", "add", "--quiet",
+                    "--detach", str(dest), tip_sha, timeout=_FETCH_TIMEOUT_S)
     if proc is None or proc.returncode != 0:
+        remove_tip_copy(root, dest)
         return "git could not create a clean copy of the default branch's tip"
-    return None
+    return dest
 
 
 def remove_tip_copy(root: Path, dest: Path) -> None:
-    """Remove the clean copy and its worktree registration. Never raises."""
+    """Remove the clean copy, its worktree registration and its temporary parent.
+    Never raises; touches no other worktree entry."""
     _git(root, "worktree", "remove", "--force", str(dest))
-    _git(root, "worktree", "prune")
+    if _is_our_tip_copy(dest):
+        shutil.rmtree(dest.parent, ignore_errors=True)
+
+
+def _shown(path: str) -> str:
+    """A path safe to print or write as UTF-8 (undecodable bytes as \\xNN)."""
+    return path.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+
+
+def checkout_line(fresh: dict[str, Any]) -> str:
+    """One agent-facing line naming which tree was audited (issue #561)."""
+    status = fresh.get("status")
+    if status == "tip":
+        line = (f"Checkout: audited a clean copy of the tip of "
+                f"`{fresh.get('remote') or 'origin'}/{fresh.get('default_branch')}` "
+                f"({str(fresh.get('tip_sha') or '')[:7]}) because {fresh.get('reason')}. "
+                "The local checkout was not modified.")
+        shipped = fresh.get("shipped_paths") or []
+        if shipped:
+            line += (" Already on the default branch, so shipped rather than unfinished "
+                     "work: " + ", ".join(_shown(p) for p in shipped[:20])
+                     + (f" (+{len(shipped) - 20} more)" if len(shipped) > 20 else "") + ".")
+        return line
+    if status == "unverified":
+        return (f"Checkout: WARNING {fresh.get('reason')}. Audited the local checkout as it "
+                "stands; tell the user before presenting numbers.")
+    return f"Checkout: {fresh.get('reason')}."
+
+
+def stamp(fresh: dict[str, Any]) -> dict[str, Any]:
+    """The verdict as stamped into the findings JSON: no local absolute paths."""
+    out = {k: v for k, v in fresh.items() if k not in ("scan_tip", "toplevel")}
+    out["shipped_paths"] = [_shown(p) for p in out.get("shipped_paths") or []]
+    return out
+
+
+@contextlib.contextmanager
+def audited_tree(root: str | Path, repo: str | None) -> Iterator[tuple[str, dict[str, Any] | str]]:
+    """Yield (tree to scan, verdict) for the checkout at `root`, or (root, error
+    sentence) when the tip copy could not be created: the caller must stop then,
+    never scan the stale checkout. A `root` below the checkout's top level maps to
+    the same subdirectory of the tip copy. The copy is removed on exit."""
+    fresh = probe_checkout(Path(root), repo)
+    if not fresh["scan_tip"]:
+        yield str(root), fresh
+        return
+    made = add_tip_copy(Path(root), fresh["tip_sha"])
+    if isinstance(made, str):
+        yield str(root), f"{fresh['reason']}, and {made}"
+        return
+    try:
+        rel = os.path.relpath(Path(root).resolve(), Path(fresh["toplevel"]).resolve())
+        target = made if rel == "." else made / rel
+        yield str(target), fresh
+    finally:
+        remove_tip_copy(Path(root), made)
+
+
+def print_checkout_line(fresh: dict[str, Any], *, stream=None) -> None:
+    print(checkout_line(fresh), file=stream or sys.stdout, flush=True)

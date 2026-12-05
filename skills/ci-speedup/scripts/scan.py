@@ -27,6 +27,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import json
 import logging
@@ -13941,16 +13942,39 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--default-branch", default=None,
                    help="Default branch name; if omitted, read from the checkout's origin/HEAD, "
                         "else assume main/master.")
+    p.add_argument("--audit-default-tip", action="store_true",
+                   help="Fetch the audited repository's default branch first and, when the "
+                        "checkout is behind, ahead or dirty, scan a clean temporary copy of "
+                        "its tip; the checkout is not modified (issue #561). The static-only "
+                        "path passes this; run.py does the same check itself.")
     args = p.parse_args(argv)
 
     catalog = args.catalog or (Path(__file__).resolve().parents[1]
                                / "references" / "patterns")
     t0 = time.time()
-    try:
-        result = scan(args.root, catalog, args.default_branch)
-    except FileNotFoundError as e:
-        print(f"ERROR: {e}", file=sys.stderr)
-        return 1
+    with contextlib.ExitStack() as stack:
+        freshness = None
+        scan_root = args.root
+        if args.audit_default_tip:
+            from checkout_freshness import audited_tree, print_checkout_line
+            tree, fresh = stack.enter_context(audited_tree(args.root, args.repo))
+            if isinstance(fresh, str):
+                print(f"ERROR: {fresh}. Stopping before the scan rather than auditing a "
+                      "tree CI does not run: tell the user, and re-run from a checkout of "
+                      "the default branch's tip.", file=sys.stderr)
+                return 1
+            freshness, scan_root = fresh, Path(tree)
+            print_checkout_line(freshness, stream=sys.stderr)
+        try:
+            result = scan(scan_root, catalog, args.default_branch)
+        except FileNotFoundError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            return 1
+    if freshness is not None:
+        from checkout_freshness import stamp
+        result["checkout_freshness"] = stamp(freshness)
+        if freshness.get("status") == "tip" and not args.commit_sha:
+            result["commit_sha"] = freshness.get("tip_sha")
     result["timings"] = {
         "static_scan_s": round(time.time() - t0, 2),
         "run_start_epoch": t0,

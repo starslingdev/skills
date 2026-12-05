@@ -10147,7 +10147,8 @@ def _checkout_freshness_cell(doc: dict[str, Any]) -> str:
     if not isinstance(fresh, dict):
         return ""
     branch = str(fresh.get("default_branch") or "")
-    remote = f"`origin/{branch}`" if branch else "the remote default branch"
+    remote_name = str(fresh.get("remote") or "origin")
+    remote = f"`{remote_name}/{branch}`" if branch else "the remote default branch"
     if fresh.get("status") == "tip":
         parts = []
         if isinstance(fresh.get("behind"), int) and fresh["behind"]:

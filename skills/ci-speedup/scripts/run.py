@@ -44,6 +44,7 @@ surface and stop on, never render over.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -64,7 +65,7 @@ from before_after import (  # noqa: E402
 )
 from pr_sample_contract import pr_sample_goal_text  # noqa: E402
 from installed_skill import has_extra_files, latest_release  # noqa: E402
-from checkout_freshness import add_tip_copy, probe_checkout, remove_tip_copy  # noqa: E402
+from checkout_freshness import audited_tree, print_checkout_line, stamp  # noqa: E402
 
 
 def _git_short_sha(repo_dir: Path, short: bool = True) -> str | None:
@@ -367,25 +368,6 @@ def main(argv: list[str] | None = None) -> int:
             undo()
 
 
-def _checkout_line(fresh: dict) -> str:
-    """One agent-facing line naming which tree was audited (issue #561)."""
-    status = fresh.get("status")
-    if status == "tip":
-        line = (f"Checkout: audited a clean copy of the tip of `origin/{fresh.get('default_branch')}` "
-                f"({str(fresh.get('tip_sha') or '')[:7]}) because {fresh.get('reason')}. "
-                "The local checkout was not modified.")
-        shipped = fresh.get("shipped_paths") or []
-        if shipped:
-            line += (" Already on the default branch, so shipped rather than unfinished "
-                     "work: " + ", ".join(shipped[:20])
-                     + (f" (+{len(shipped) - 20} more)" if len(shipped) > 20 else "") + ".")
-        return line
-    if status == "unverified":
-        return (f"Checkout: WARNING {fresh.get('reason')}. Audited the local checkout as it "
-                "stands; tell the user before presenting numbers.")
-    return f"Checkout: {fresh.get('reason')}."
-
-
 def _main(argv: list[str] | None, cleanup: list) -> int:
     parser = argparse.ArgumentParser(
         description="Run ci-speedup's scan → gh data phases "
@@ -503,19 +485,16 @@ def _main(argv: list[str] | None, cleanup: list) -> int:
     scan_root = args.root
     freshness = None
     if args.repo and not args.verify_branch and not os.environ.get("CI_SPEEDUP_GH_FIXTURES"):
-        freshness = probe_checkout(Path(args.root))
-        if freshness["scan_tip"]:
-            tip_dir = args.out.with_name(args.out.stem + ".tip").resolve()
-            error = add_tip_copy(Path(args.root), freshness["tip_sha"], tip_dir)
-            if error:
-                print(f"ERROR: {freshness['reason']}, and {error}. Stopping before the "
-                      "scan rather than auditing a tree CI does not run: tell the user, "
-                      "and re-run from a checkout of the default branch's tip.",
-                      file=sys.stderr)
-                return 1
-            cleanup.append(lambda: remove_tip_copy(Path(args.root), tip_dir))
-            scan_root = str(tip_dir)
-        print(_checkout_line(freshness), flush=True)
+        stack = contextlib.ExitStack()
+        cleanup.append(stack.close)
+        scan_root, fresh = stack.enter_context(audited_tree(args.root, args.repo))
+        if isinstance(fresh, str):
+            print(f"ERROR: {fresh}. Stopping before the scan rather than auditing a "
+                  "tree CI does not run: tell the user, and re-run from a checkout of "
+                  "the default branch's tip.", file=sys.stderr)
+            return 1
+        freshness = fresh
+        print_checkout_line(freshness)
 
     # Price the bulk data pass only after every local input is valid, so a
     # malformed account export never costs the user preflight API reads.
@@ -757,8 +736,7 @@ def _main(argv: list[str] | None, cleanup: list) -> int:
         if skill_release is not None:
             data["skill_release"] = skill_release
         if freshness is not None:
-            data["checkout_freshness"] = {
-                k: v for k, v in freshness.items() if k != "scan_tip"}
+            data["checkout_freshness"] = stamp(freshness)
         timings = data.get("timings") if isinstance(data.get("timings"), dict) else {}
         # `run_start_epoch` is set by scan.py (the always-runs anchor); don't
         # override it here. The driver only adds its own scripted-phase span.
