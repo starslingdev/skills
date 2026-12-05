@@ -75,6 +75,7 @@ _EXPECTED_PARSE_LOG_LEAF_ORDER = (
     "vitest-v8-coverage",
     "vitest-isolate-pool",
     "vitest-import-bound",
+    "vitest-jsdom-css-parse",
     "pytest-startup-collection",
     "playwright-parallel",
     "install-lifecycle-build",
