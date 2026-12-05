@@ -1,8 +1,10 @@
 """Sling-first run timings for the data pass (issue #562).
 
 When the `sling` CLI is installed, signed in (`sling whoami`), and can read the
-target repository's organization, the data pass takes the run-timing families
-`sling` documents from `sling`. Without it, every family stays on `gh`.
+target repository's organization, the data pass records the run-timing
+families `sling` documents in findings.json (`sling_timings`). Every number the
+report renders is still computed from `gh` (see `GH_ONLY_FAMILIES`), and the
+report's Timing source row says so. Without sling, every family stays on `gh`.
 
 Only the families whose JSON shape the sling skill's verified command reference
 (`skills/sling/references/command-reference.md`) documents are taken from
@@ -320,16 +322,26 @@ def build_timing_sources(repo: str, decision: SourceDecision, *,
 
 
 def timing_source_cell(sources: Mapping[str, Any]) -> str:
-    """The Coverage cell of the report's Timing source row, from fixed labels."""
+    """The Coverage cell of the report's Timing source row, from fixed labels.
+
+    Every number the report renders is computed from gh's per-run job timelines,
+    required checks and job logs: the sling families are recorded in
+    findings.json (`sling_timings`) and never feed a rendered number, so the row
+    never credits sling with one. A sling read that failed is named too."""
     families = sources.get("families") if isinstance(sources.get("families"), dict) else {}
-    on_sling = [FAMILY_LABELS.get(f, f) for f in FAMILY_LABELS
+    on_sling = [FAMILY_LABELS[f] for f in SLING_FAMILIES
                 if families.get(f) == SOURCE_SLING]
-    on_gh = [FAMILY_LABELS.get(f, f) for f in FAMILY_LABELS
-             if families.get(f, SOURCE_GH) != SOURCE_SLING]
-    if on_sling:
-        return f"sling: {', '.join(on_sling)}; gh: {', '.join(on_gh)}"
-    why = REASON_LABELS.get(str(sources.get("reason")), "sling not used")
-    return f"gh for every timing ({why})"
+    if not on_sling:
+        why = REASON_LABELS.get(str(sources.get("reason")), "sling not used")
+        return f"gh for every timing ({why})"
+    on_gh = [FAMILY_LABELS[f] for f in GH_ONLY_FAMILIES]
+    failed = [FAMILY_LABELS[f] for f in SLING_FAMILIES
+              if families.get(f) != SOURCE_SLING]
+    cell = (f"gh: {', '.join(on_gh)} (every number in this report); "
+            f"sling, recorded in findings.json only: {', '.join(on_sling)}")
+    if failed:
+        cell += f"; sling read failed: {', '.join(failed)}"
+    return cell
 
 
 def verification_timing_source(baseline_doc: Any) -> dict[str, str]:

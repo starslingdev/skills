@@ -372,14 +372,30 @@ def _gh_sources():
                                    runner=FakeRunner({}), workflows=[])["timing_sources"]
 
 
-def test_report_row_names_sling_families_and_what_stayed_on_gh():
+def test_report_row_says_every_rendered_number_comes_from_gh():
+    # sling's families are recorded in findings.json; nothing the report renders
+    # is computed from them, so the row must not credit sling for report numbers.
     row = bp._timing_source_row(_doc_with(_sling_sources()))
     assert row is not None
     label, cov, used = row
     assert label == "Timing source"
-    assert cov.startswith("sling: ")
-    assert "gh: " in cov
-    assert "required checks" in cov and "job logs" in cov
+    assert cov == ("gh: per-run job timelines, required checks, job logs (every "
+                   "number in this report); sling, recorded in findings.json only: "
+                   "workflow hotspots, job hotspots, phase percentiles, workflow "
+                   "critical path")
+
+
+def _fallback_sources():
+    runner = _ready({("top",): (0, _top), ("time",): (5, "")})
+    return ss.build_timing_sources(REPO, ss.SourceDecision("sling", "sling_ready"),
+                                   runner=runner, workflows=["CI"])["timing_sources"]
+
+
+def test_report_row_names_sling_reads_that_failed():
+    _label, cov, _used = bp._timing_source_row(_doc_with(_fallback_sources()))
+    assert cov.endswith("sling, recorded in findings.json only: workflow hotspots, "
+                        "job hotspots; sling read failed: phase percentiles, "
+                        "workflow critical path"), cov
 
 
 def test_report_row_for_gh_names_the_reason():
@@ -402,7 +418,7 @@ def _write(tmp_path, sources, row):
     return report, findings
 
 
-@pytest.mark.parametrize("sources_fn", [_sling_sources, _gh_sources])
+@pytest.mark.parametrize("sources_fn", [_sling_sources, _gh_sources, _fallback_sources])
 def test_verify_accepts_the_rendered_row(tmp_path, sources_fn):
     sources = sources_fn()
     report, findings = _write(tmp_path, sources, bp._timing_source_row(_doc_with(sources)))
@@ -418,6 +434,20 @@ def test_verify_rejects_a_missing_row(tmp_path):
 def test_verify_rejects_a_row_that_claims_sling_for_gh_numbers(tmp_path):
     sling_row = bp._timing_source_row(_doc_with(_sling_sources()))
     report, findings = _write(tmp_path, _gh_sources(), sling_row)
+    assert not vr.check_timing_source_row(report, findings).ok
+
+
+def test_verify_rejects_a_row_crediting_sling_with_report_numbers(tmp_path):
+    row = ("Timing source", "sling: workflow hotspots, job hotspots, phase "
+           "percentiles, workflow critical path; gh: per-run job timelines, "
+           "required checks, job logs", "Where each run-timing family came from")
+    report, findings = _write(tmp_path, _sling_sources(), row)
+    assert not vr.check_timing_source_row(report, findings).ok
+
+
+def test_verify_rejects_a_row_that_hides_a_failed_sling_read(tmp_path):
+    row = bp._timing_source_row(_doc_with(_sling_sources()))
+    report, findings = _write(tmp_path, _fallback_sources(), row)
     assert not vr.check_timing_source_row(report, findings).ok
 
 
@@ -474,6 +504,7 @@ def test_advance_verification_refuses_to_compare_across_sources(tmp_path):
 
 def test_verify_label_mirror_matches_the_renderer():
     assert vr._VR_TIMING_FAMILY_LABELS == ss.FAMILY_LABELS
+    assert vr._VR_SLING_TIMING_FAMILIES == ss.SLING_FAMILIES
 
 
 # --- the data pass stamps the source ---------------------------------------------------

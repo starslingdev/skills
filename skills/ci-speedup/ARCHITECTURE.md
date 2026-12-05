@@ -724,9 +724,13 @@ job rows carry durations without start and finish timestamps.
 `findings.json` carries `timing_sources` (`timing_source`, `reason`, per-family
 `families`, `fallbacks`, `partial_families`, `sling_rows_dropped_other_repo`)
 and, when sling supplied a family, `sling_timings`. Names from sling are masked
-like log evidence and only documented numeric fields are kept. The report
-renders one **Timing source** row in the Data sources table from fixed labels,
-and `verify_report.check_timing_source_row` re-derives it. Post-push
+like log evidence and only documented numeric fields are kept. No rendered
+number is computed from `sling_timings`: the spine, the long poles and every
+lever are built from gh's per-run timelines. The report renders one **Timing
+source** row in the Data sources table from fixed labels, naming gh as the source
+of every report number, the sling families as recorded in `findings.json` only,
+and any sling read that failed; `verify_report.check_timing_source_row`
+re-derives it. Post-push
 verification refuses to compare an audit whose per-run timelines came from a
 different source (`timing-source-mismatch`).
 
