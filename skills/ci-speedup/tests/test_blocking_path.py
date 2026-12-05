@@ -16,6 +16,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 _SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(_SCRIPTS))
 
@@ -1094,6 +1096,65 @@ def test_parse_log_detects_vitest_import_bound_without_coverage():
     assert leaf is not None and leaf["fix_key"] == "vitest-isolate-pool"
     rows = leaf["deeper"][-1]["rows"]
     assert rows[0][0].startswith("import")  # import is the blocker (first) row
+
+
+def _css_flooded_vitest_log(errors=120, duration="48.20s", tests="140.10s",
+                            run_banner=" RUN  v3.2.4 /repo/web", imports="31.70s"):
+    return "\n".join([
+        run_banner,
+        *(["stderr | src/Widget.test.tsx > renders", "Error: Could not parse CSS stylesheet",
+           "    at exports.createStylesheet (jsdom/lib/living/helpers/stylesheets.js:37:21)"]
+          * errors),
+        " Test Files  212 passed (212)",
+        f" Duration  {duration} (transform 6.10s, setup 2.40s, import {imports}, "
+        f"tests {tests}, environment 22.30s)",
+    ])
+
+
+def test_parse_log_detects_vitest_jsdom_css_parse_flood():
+    leaf = bp._parse_log(_css_flooded_vitest_log())
+    assert leaf is not None and leaf["fix_key"] == "vitest-jsdom-css-parse"
+    assert leaf["magnitude"] == {
+        "label": "wall of the CSS-parse-flooded vitest run (upper bound)",
+        "value": 48.2, "unit": "s"}
+    assert leaf["evidence"] == [
+        "Duration  48.20s (transform 6.10s, setup 2.40s, import 31.70s, "
+        "tests 140.10s, environment 22.30s)",
+        "Error: Could not parse CSS stylesheet",
+        "Test Files  212 passed (212)",
+    ]
+    rows = leaf["deeper"][-1]["rows"]
+    assert rows[0][0].startswith("tests")
+    assert "120 jsdom" in leaf["deeper"][-1]["blocker_note"]
+    assert leaf["fix_key"] in bp._FIX_META
+    assert bp._LEAF_STEP_CATEGORY[leaf["fix_key"]] == "test"
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"errors": 99},                       # a handful of stray stylesheet warnings
+    {"duration": "14.90s"},               # a fast suite
+    # import dominates tests, kept under OPT78's floor so the import-bound leaf
+    # stays silent too and nothing else answers for this log
+    {"tests": "20.10s", "imports": "25.00s"},
+    {"tests": "20.10s", "imports": "25.00s", "duration": "60.00s"},
+])
+def test_parse_log_vitest_jsdom_css_parse_stays_silent_below_its_floors(kwargs):
+    assert bp._parse_log(_css_flooded_vitest_log(**kwargs)) is None
+
+
+def test_parse_log_vitest_jsdom_css_parse_counts_full_lines_only():
+    log = _css_flooded_vitest_log(errors=0).replace(
+        " Test Files", "\n".join(
+            ["  ✓ src/theme.test.ts > warns Could not parse CSS stylesheet"] * 150)
+        + "\n Test Files")
+    assert bp._parse_log(log) is None
+
+
+def test_parse_log_vitest_jsdom_css_parse_counts_only_its_own_run():
+    # 150 errors belong to a short earlier run; the slow run after it has none.
+    first = _css_flooded_vitest_log(errors=150, duration="5.00s", tests="4.00s")
+    second = _css_flooded_vitest_log(errors=0, run_banner=" RUN  v3.2.4 /repo/api")
+    assert bp._parse_log(first + "\n" + second) is None
 
 
 def test_parse_log_detects_turbo_cold_cache():
