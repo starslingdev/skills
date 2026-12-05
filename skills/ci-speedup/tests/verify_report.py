@@ -2446,6 +2446,62 @@ def check_pr_sample_stop_reason(report: str, findings_path: Path | None = None) 
 _SAMPLE_GAP_KEYS = ("run_list_fetch_failures", "job_fetch_failures")
 
 
+# Mirror of `sling_source.FAMILY_LABELS` (parity pinned in test_sling_timing_source.py).
+_VR_TIMING_FAMILY_LABELS = {
+    "workflow_hotspots": "workflow hotspots",
+    "job_hotspots": "job hotspots",
+    "phase_percentiles": "phase percentiles",
+    "critical_path": "workflow critical path",
+    "per_run_timelines": "per-run job timelines",
+    "required_checks": "required checks",
+    "job_logs": "job logs",
+}
+_DS_TIMING_SOURCE_ROW_RE = re.compile(r"^\|\s*Timing source\s*\|\s*(.+?)\s*\|", re.MULTILINE)
+
+
+def check_timing_source_row(report: str, findings_path: Path | None = None) -> Check:
+    """The Data sources `Timing source` row must say where the numbers came from,
+    re-derived from `timing_sources.families` in findings.json (issue #562): every
+    family sling supplied is listed under `sling:` and nothing else is, every other
+    family is listed under `gh:`, and a run where nothing came from sling never
+    claims sling. Skips a findings file written before the stamp existed."""
+    name = "timing source row matches findings.timing_sources"
+    if not findings_path:
+        return Check(name, True, "no findings file", skipped=True)
+    try:
+        data = json.loads(Path(findings_path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return Check(name, True, "findings unreadable", skipped=True)
+    sources = _as_dict(data).get("timing_sources")
+    if not isinstance(sources, dict):
+        return Check(name, True, "findings predate the timing_sources stamp", skipped=True)
+    families = _as_dict(sources.get("families"))
+    m = _DS_TIMING_SOURCE_ROW_RE.search(report)
+    if not m:
+        return Check(name, False, "findings record timing_sources but the Data sources "
+                     "table has no `Timing source` row")
+    cell = _strip_render_artifacts(m.group(1))
+    on_sling = {f for f, src in families.items() if src == "sling"}
+    if not on_sling:
+        ok = cell.startswith("gh") and "sling:" not in cell
+        return Check(name, ok, "every family on gh" if ok else
+                     f"row {cell!r} claims sling, but no family came from sling")
+    if sources.get("timing_source") != "sling":
+        return Check(name, False, "families name sling but timing_source is not sling")
+    if not cell.startswith("sling: ") or "; gh: " not in cell:
+        return Check(name, False, f"row {cell!r} does not split sling and gh families")
+    sling_part, _, gh_part = cell[len("sling: "):].partition("; gh: ")
+    listed_sling = {x.strip() for x in sling_part.split(",")}
+    listed_gh = {x.strip() for x in gh_part.split(",")}
+    want_sling = {_VR_TIMING_FAMILY_LABELS.get(f, f) for f in on_sling}
+    want_gh = {_VR_TIMING_FAMILY_LABELS.get(f, f) for f in families if f not in on_sling}
+    if listed_sling != want_sling or not want_gh <= listed_gh:
+        return Check(name, False, f"row lists sling={sorted(listed_sling)} gh="
+                     f"{sorted(listed_gh)}; findings say sling={sorted(want_sling)} "
+                     f"gh={sorted(want_gh)}")
+    return Check(name, True, f"sling: {len(want_sling)} family(ies), gh: {len(want_gh)}")
+
+
 def check_run_list_gaps_named(report: str, findings_path: Path | None = None) -> Check:
     """A workflow whose RUN-LIST fetch failed — or whose per-run JOB fetches ALL
     failed — is MISSING from the sample, and the critical path is then computed from
@@ -19386,6 +19442,7 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_coverage_disclosed(report, findings_path),
         check_pr_sample_stop_reason(report, findings_path),
         check_run_list_gaps_named(report, findings_path),
+        check_timing_source_row(report, findings_path),
         check_required_check_advice_proof(report, findings_path),
         check_prefetch_plan_consumed(report, findings_path),
         check_cost_spine_shallow_disclosed(report, findings_path),

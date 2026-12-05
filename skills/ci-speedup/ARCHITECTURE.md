@@ -11,7 +11,7 @@ developer's wait. It gets its own prominent section below.
 ## Contents
 
 1. Purpose & scope
-2. Pipeline overview (scan → collect_runs → render → gap-fill → verify) — incl. §2.1 adaptive run sampling, §2.1a config-era boundary, §2.2 fetch orchestration
+2. Pipeline overview (scan → collect_runs → render → gap-fill → verify) — incl. §2.1 adaptive run sampling, §2.1a config-era boundary, §2.1b timing source (sling first), §2.2 fetch orchestration
 3. Data model — findings.json
 4. The two metric axes
 5. The wall-clock lever model — a cascade of physical bounds — incl. §5.4 OPT81, a runner-class gap and the last-resort runner advisory
@@ -699,6 +699,41 @@ bind offline in three legs: `chain_summary.n ≤ sampled_pr_count`; no chain fac
 content-classified *dropped* head carries a kept-era chain member; and a pre-claiming makespan may
 not sit below a kept gate present on EVERY kept sampled PR (the unanimous-presence restriction keeps
 it false-positive-free; a non-unanimous kept gate is left to the first two legs + the engine door).
+
+### 2.1b Timing source: sling first, gh for what sling cannot supply (issues #562, #565)
+
+`scripts/sling_source.py` picks the timing source once per data pass. `sling` is
+used when it is installed, `sling whoami --agent` returns an identity, and a
+one-row `sling runs list --repo <owner/repo> --limit 1 --agent` succeeds and
+returns only that repository's runs (exit 4 means the StarSling app cannot read
+the owner's organization). An offline replay, a recording, a test double, or
+`CI_SPEEDUP_TIMING_SOURCE=gh` never reaches `sling`. The selection is a pure
+function over an injected runner, fixture-tested without a binary.
+
+Only families whose JSON shape the sling skill's verified command reference
+documents come from `sling`: workflow and job hotspots (`sling top --by
+workflow|job --repo`, rows filtered to the target repository because `top`
+ranks across the active organization), phase percentiles (`sling time
+--repo`), and the long-pole workflows' critical paths (`sling time --repo
+--workflow`). Each one falls back to gh on any failure, and the fallback is
+recorded. Per-run job timelines (the spine, the long poles, the step drill,
+the config-era boundary and post-push verification), required checks
+(rulesets and branch protection) and job logs stay on gh: sling's documented
+job rows carry durations without start and finish timestamps.
+
+`findings.json` carries `timing_sources` (`timing_source`, `reason`, per-family
+`families`, `fallbacks`, `partial_families`, `sling_rows_dropped_other_repo`)
+and, when sling supplied a family, `sling_timings`. Names from sling are masked
+like log evidence and only documented numeric fields are kept. The report
+renders one **Timing source** row in the Data sources table from fixed labels,
+and `verify_report.check_timing_source_row` re-derives it. Post-push
+verification refuses to compare an audit whose per-run timelines came from a
+different source (`timing-source-mismatch`).
+
+The stamp never touches findings or measurements, so admission, the 5%
+runner-minute budget and the held-back list (`--bmf` opt-in) run on one path
+whatever the source; `tests/test_cost_guardrails_any_source.py` renders the same
+document stamped each way and requires identical reports apart from that row.
 
 ### 2.2 Fetch orchestration (one pool, bounded prefetch waves, a token-wide governor)
 
