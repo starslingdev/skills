@@ -10137,6 +10137,36 @@ def _run_window(end_iso: str) -> str:
         return "rolling 30-day window at scan time"
 
 
+def _checkout_freshness_cell(doc: dict[str, Any]) -> str:
+    """Which tree the static scan read, when it was not simply the user's checkout
+    (issue #561). run.py fetches the default branch and scans a clean copy of its tip
+    when the checkout is behind, ahead or dirty; when the fetch fails it scans the
+    checkout as it stands, which must not read as current. Counts and the branch name
+    only: no local file names reach the report."""
+    fresh = doc.get("checkout_freshness")
+    if not isinstance(fresh, dict):
+        return ""
+    branch = str(fresh.get("default_branch") or "")
+    remote_name = str(fresh.get("remote") or "origin")
+    remote = f"`{remote_name}/{branch}`" if branch else "the remote default branch"
+    if fresh.get("status") == "tip":
+        parts = []
+        if isinstance(fresh.get("behind"), int) and fresh["behind"]:
+            parts.append(f"{fresh['behind']} commit(s) behind")
+        if isinstance(fresh.get("ahead"), int) and fresh["ahead"]:
+            parts.append(f"{fresh['ahead']} local commit(s) ahead")
+        dirty = fresh.get("dirty_count")
+        if isinstance(dirty, int) and dirty:
+            parts.append(f"{dirty} uncommitted change(s)")
+        why = (", ".join(parts)) if parts else "on a different commit"
+        return (f"the fetched tip of {remote}, which is what CI runs; the local checkout "
+                f"({why}) was not modified")
+    if fresh.get("status") == "unverified":
+        return (f"⚠️ {remote} could not be fetched or compared, so the local checkout "
+                "was audited as it stands and may be behind what CI runs")
+    return ""
+
+
 def _metadata_table(doc: dict[str, Any], repo: str) -> list[str]:
     """A compact, scannable header table of what the audit is anchored on: the
     audited commit (so file/line refs have a home), the runs analyzed + their
@@ -10166,6 +10196,9 @@ def _metadata_table(doc: dict[str, Any], repo: str) -> list[str]:
                    "the working tree, not this commit, while the timings are this "
                    "branch's runs")
     rows = [("Audited commit", commit)]
+    checkout = _checkout_freshness_cell(doc)
+    if checkout:
+        rows.append(("Checkout", checkout))
     if isinstance(runs, int) and isinstance(jobs, int):
         wf_part = f" across {_count_noun(wfs, 'workflow')}" if isinstance(wfs, int) else ""
         rows.append(("Runs analyzed",
