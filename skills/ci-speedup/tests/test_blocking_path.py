@@ -1157,6 +1157,16 @@ def test_parse_log_vitest_jsdom_css_parse_counts_only_its_own_run():
     assert bp._parse_log(first + "\n" + second) is None
 
 
+def test_parse_log_vitest_jsdom_css_parse_ignores_a_crashed_earlier_run():
+    # The earlier run printed 150 errors and died before its Duration line, so the
+    # slow run's block starts at its own ` RUN ` banner, not at the log's start.
+    crashed = "\n".join([" RUN  v3.2.4 /repo/web",
+                         *(["Error: Could not parse CSS stylesheet"] * 150),
+                         "Error: process exited unexpectedly"])
+    second = _css_flooded_vitest_log(errors=0, run_banner=" RUN  v3.2.4 /repo/api")
+    assert bp._parse_log(crashed + "\n" + second) is None
+
+
 def test_parse_log_detects_turbo_cold_cache():
     log = "\n".join([
         "   • Remote caching disabled",

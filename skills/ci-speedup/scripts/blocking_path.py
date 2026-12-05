@@ -3402,16 +3402,19 @@ def _parse_log(text: str,
     # jsdom parses every `<style>`/stylesheet in each HTML document a test builds;
     # a stylesheet its CSSOM cannot read prints a full-line `Could not parse CSS
     # stylesheet` error. Counted strictly within each run's own block (after the
-    # previous run's Duration line), on full lines only, so a test name or an
-    # assertion string quoting the phrase never counts. jsdom does not time CSS
-    # parsing apart from the tests, so the magnitude is the run's wall, an upper
-    # bound.
+    # previous run's Duration line and after this run's own ` RUN ` banner, so a run
+    # that died before printing its Duration lends its errors to nobody), on full
+    # lines only, so a test name or an assertion string quoting the phrase never
+    # counts. jsdom does not time CSS parsing apart from the tests, so the magnitude
+    # is the run's wall, an upper bound.
     if vd and not istanbul:
         d_order = sorted(j for *_x, j in vd)
         css_idx = [i for i, l in enumerate(lines) if _JSDOM_CSS_PARSE_ERROR.match(l)]
+        banners = [i for i, l in enumerate(lines) if re.search(r"(?:^|\s)RUN\s+v?\d", l)]
         best = None
         for pos, d_idx in enumerate(d_order):
-            floor = d_order[pos - 1] if pos else -1
+            floor = max([d_order[pos - 1] if pos else -1,
+                         *(b for b in banners if b < d_idx)])
             run_css = [i for i in css_idx if floor < i < d_idx]
             m = _vitest_duration(lines[d_idx])
             env = m["environment"] or 0.0
