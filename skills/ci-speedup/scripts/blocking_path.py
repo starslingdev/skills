@@ -5418,7 +5418,7 @@ _LEGACY_FIX_META: dict[str, dict[str, Any]] = {
     },
     "vitest-jsdom-css-parse": {
         "cause": "The gating vitest run is dominated by `tests`, and its own log "
-                 "block carries hundreds of jsdom `Could not parse CSS stylesheet` "
+                 "block carries 100 or more jsdom `Could not parse CSS stylesheet` "
                  "errors: the DOM environment is parsing stylesheets its CSSOM "
                  "cannot read, in the documents the tests build. jsdom does not time "
                  "CSS parsing apart from the tests, so the run's wall is an upper "
