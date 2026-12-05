@@ -4494,6 +4494,31 @@ _CHAIN_BOTTOM_WIN_RE = re.compile(
     re.IGNORECASE)
 
 
+def _is_chain_member(check: str, facts: list[dict]) -> bool:
+    """True when `check` is a stage of any per-PR chain fact."""
+    want = _cmp_name(check)
+    return any(_cmp_name(str(member)) == want
+               for fact in facts for member in _as_list(fact.get("chain")))
+
+
+def _chain_bottom_line_bound(name: str, bottom: str, facts: list[dict], lead: str) -> Check:
+    """Bound a chain Bottom line's own figure by the chain headroom."""
+    chain_win = _CHAIN_BOTTOM_WIN_RE.search(bottom)
+    rendered = _parse_clock_to_s(chain_win.group(1)) if chain_win else None
+    if rendered is None:
+        return Check(name, False,
+                     "chain Bottom line rendered without a parseable chain win figure")
+    headroom = _chain_headroom_s(facts)
+    if rendered > headroom + 0.5:
+        return Check(name, False,
+                     f"Bottom-line chain win {_fmt_clock(rendered)} exceeds the re-derived "
+                     f"chain headroom {_fmt_clock(headroom)} (median per-PR chain_s - "
+                     "runner_up_s)")
+    return Check(name, True,
+                 f"{lead}Bottom-line chain win {_fmt_clock(rendered)} <= chain headroom "
+                 f"{_fmt_clock(headroom)}")
+
+
 def _verify_per_pr_floor_split(
     name: str, report: str, cp: dict, data: dict | None = None,
 ) -> Check | None:
@@ -4656,6 +4681,16 @@ def _verify_per_pr_floor_split(
         expected.append(
             f"unknown on {legacy_unknown_n} of {total_n} PRs with a missing sibling observation")
     missing = [claim for claim in expected if claim not in report]
+    if missing and chain_bottom and _is_chain_member(stamp, chain_facts) and not any(
+            "Per-PR split:" in body for _wf, check, body in _pole_header_sections(report)
+            if _cmp_name(check) == target):
+        # A chain member's pole renders the chain-stage note, not a per-PR
+        # sibling split (the chain-member figure is bounded by the chain
+        # headline check). The Bottom line it crowns is the chain's, so the
+        # chain headroom is the bound that applies.
+        return _chain_bottom_line_bound(
+            name, bottom, chain_facts,
+            f"stamped chain member `{_strip_scope(stamp)}` renders no per-PR split; ")
     if missing:
         return Check(name, False,
                      "per-PR sibling-floor split disagrees with populations; missing: "
@@ -4665,20 +4700,9 @@ def _verify_per_pr_floor_split(
     if rendered is None:
         return Check(name, False, "per-PR split rendered without a parseable Bottom-line win")
     if chain_bottom:
-        chain_win = _CHAIN_BOTTOM_WIN_RE.search(bottom)
-        rendered = _parse_clock_to_s(chain_win.group(1)) if chain_win else None
-        if rendered is None:
-            return Check(name, False,
-                         "chain Bottom line rendered without a parseable chain win figure")
-        headroom = _chain_headroom_s(chain_facts)
-        if rendered > headroom + 0.5:
-            return Check(name, False,
-                         f"Bottom-line chain win {_fmt_clock(rendered)} exceeds the re-derived "
-                         f"chain headroom {_fmt_clock(headroom)} (median per-PR chain_s - "
-                         "runner_up_s)")
-        return Check(name, True,
-                     f"per-PR split matches {total_n} sampled populations and Bottom-line "
-                     f"chain win {_fmt_clock(rendered)} <= chain headroom {_fmt_clock(headroom)}")
+        return _chain_bottom_line_bound(
+            name, bottom, chain_facts,
+            f"per-PR split matches {total_n} sampled populations and ")
     if rendered > max_saving + 0.5:
         return Check(name, False,
                      f"Bottom-line win {_fmt_clock(rendered)} exceeds the independently re-derived "

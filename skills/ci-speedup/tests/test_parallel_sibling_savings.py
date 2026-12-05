@@ -503,3 +503,53 @@ def test_chain_bottom_line_overclaim_is_not_masked_by_the_appended_work_win():
     check = vr._verify_per_pr_floor_split("split", report, cp, data)
     assert check is not None and not check.ok
     assert "chain headroom" in check.detail and "50s" in check.detail
+
+
+def _chain_member_pole_without_split(win: str):
+    """Live eval 2026-12-05 (b19fe34): the stamped critical-path check is the
+    chain's first member, so its pole renders the chain-stage note and no
+    per-PR split, while a later pole renders its own split."""
+    report, cp, data = _homonym_matrix_split(_CHAIN_BOTTOM.format(win=win))
+    lines = [line for line in report.splitlines()
+             if not line.startswith("Per-PR split: up to")]
+    idx = lines.index(next(line for line in lines if "Long pole 1" in line))
+    lines.insert(idx + 1, "> **What a change here can buy (wall-clock):** this is stage 1 "
+                          "of the chain; fixing the whole chain is worth up to **~34s**.")
+    return "\n".join(lines), cp, data
+
+
+def test_chain_member_crown_without_its_own_split_is_bounded_by_chain_headroom():
+    vr = _verify_report()
+    report, cp, data = _chain_member_pole_without_split("34s")
+    check = vr._verify_per_pr_floor_split("split", report, cp, data)
+    assert check is not None and check.ok, check and check.detail
+
+
+def test_chain_member_crown_without_its_own_split_still_fails_an_overclaim():
+    vr = _verify_report()
+    report, cp, data = _chain_member_pole_without_split("50s")
+    check = vr._verify_per_pr_floor_split("split", report, cp, data)
+    assert check is not None and not check.ok
+    assert "chain headroom" in check.detail
+
+
+def test_chain_member_crown_with_a_wrong_rendered_split_still_fails():
+    """When the stamped chain member does render a split, it must still match."""
+    vr = _verify_report()
+    report, cp, data = _homonym_matrix_split(_CHAIN_BOTTOM.format(win="34s"))
+    report = report.replace("Per-PR split: up to 3s on 10 of 10 PRs.",
+                            "Per-PR split: up to 9s on 10 of 10 PRs.")
+    check = vr._verify_per_pr_floor_split("split", report, cp, data)
+    assert check is not None and not check.ok
+    assert "disagrees with populations" in check.detail
+
+
+def test_non_member_stamp_without_its_split_still_fails_under_a_chain_bottom_line():
+    """Only a chain member is exempt from rendering its own split."""
+    vr = _verify_report()
+    report, cp, data = _chain_member_pole_without_split("34s")
+    for fact in cp["chain_facts"]:
+        fact["chain"] = ["other-stage", "e2e"]
+    check = vr._verify_per_pr_floor_split("split", report, cp, data)
+    assert check is not None and not check.ok
+    assert "disagrees with populations" in check.detail
