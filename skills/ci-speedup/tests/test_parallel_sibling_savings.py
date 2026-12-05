@@ -471,3 +471,35 @@ def test_affected_job_resolution_does_not_case_fold_onto_a_different_check():
     data["findings"][0]["wall_clock_p50_s"] = 40.0
     check = vr._verify_per_pr_floor_split("split", report, cp, data)
     assert check is not None and not check.ok
+
+
+def _chain_bottom_with_commit_work(chain_win: str, work_saving_s: float) -> str:
+    """The chain Bottom line as the renderer emits it when a queue/work commit
+    wall is stamped: the chain framing is kept and the full-wait decomposition,
+    with its own "biggest credited code finding removes **~X**" figure, is
+    appended after it."""
+    commit = bp._commit_wait_bottom_line(
+        {"p50_s": 400.0, "queue_p50_s": 60.0},
+        [{"pattern": "OPT25", "wall_clock_p50_s": work_saving_s}])
+    prefix = "> **Bottom line.** "
+    assert commit.startswith(prefix) and "biggest credited code finding" in commit
+    return _CHAIN_BOTTOM.format(win=chain_win) + " " + commit[len(prefix):]
+
+
+def test_chain_bottom_line_bound_reads_the_chain_figure_not_the_appended_work_win():
+    """A correct ~34s chain claim passes even when the appended commit-work
+    figure (50s) is larger than the chain headroom."""
+    vr = _verify_report()
+    report, cp, data = _homonym_matrix_split(_chain_bottom_with_commit_work("34s", 50.0))
+    check = vr._verify_per_pr_floor_split("split", report, cp, data)
+    assert check is not None and check.ok, check and check.detail
+
+
+def test_chain_bottom_line_overclaim_is_not_masked_by_the_appended_work_win():
+    """A ~50s chain claim over its 34s headroom fails even when the appended
+    commit-work figure (20s) is within the headroom."""
+    vr = _verify_report()
+    report, cp, data = _homonym_matrix_split(_chain_bottom_with_commit_work("50s", 20.0))
+    check = vr._verify_per_pr_floor_split("split", report, cp, data)
+    assert check is not None and not check.ok
+    assert "chain headroom" in check.detail and "50s" in check.detail

@@ -4486,6 +4486,12 @@ def _chain_headroom_s(facts: list[dict]) -> float:
 # The renderer's chain Bottom lines (chained and queue-divergent arms) size the
 # whole chain, not one check: "fixing the whole chain is worth up to **~X**".
 _CHAIN_BOTTOM_LINE_RE = re.compile(r"fixing the whole chain is worth up to", re.IGNORECASE)
+# The chain's own figure. A stamped queue/work commit wall appends "The biggest
+# credited code finding removes **~X**" to the same line, and the generic
+# headline parser reads that figure first, so the chain bound parses this one.
+_CHAIN_BOTTOM_WIN_RE = re.compile(
+    r"fixing the whole chain is worth up to\s+\*\*~\s*([0-9hms \u00a0]+?)\*\*",
+    re.IGNORECASE)
 
 
 def _verify_per_pr_floor_split(
@@ -4659,6 +4665,11 @@ def _verify_per_pr_floor_split(
     if rendered is None:
         return Check(name, False, "per-PR split rendered without a parseable Bottom-line win")
     if chain_bottom:
+        chain_win = _CHAIN_BOTTOM_WIN_RE.search(bottom)
+        rendered = _parse_clock_to_s(chain_win.group(1)) if chain_win else None
+        if rendered is None:
+            return Check(name, False,
+                         "chain Bottom line rendered without a parseable chain win figure")
         headroom = _chain_headroom_s(chain_facts)
         if rendered > headroom + 0.5:
             return Check(name, False,
