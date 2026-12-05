@@ -141,7 +141,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    only if ambiguous. When the chosen target is an `owner/repo` that is NOT the
    local checkout — or the working directory isn't a git repo — `gh repo view
    <owner>/<repo>` confirms access and you clone it shallow to a temp path for
-   `--root`. Do not start the scan until the target is settled.
+   `--root`. Do not start the scan until the target is settled. `run.py` fetches the default branch and audits its tip when the checkout is behind or dirty, never changing the checkout: act on its `Checkout:` line per [checkout freshness](references/checkout-freshness.md).
 2. **Static scan** — `scripts/scan.py` emits the findings JSON from all
    deterministic detector layers (per-file, declarative, cross-workflow,
    repo-file, source-grep). Its output also lists
@@ -262,7 +262,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    the config BEFORE it; re-audit as runs accumulate"); post_only_thin (numbers are
    PROVISIONAL: the new config on too few post-change runs — "treat as provisional;
    re-audit"). Never present a retired-era or provisional number as current (live
-   miss 2026-07-30). **Fast-CI preface (owner UX):** when that merge-wait figure is
+   miss 2026-07-30). A `Checkout` warning, or a merge in the window that changed files a gating check runs, is disclosed the same way ([checkout freshness](references/checkout-freshness.md) §§ 1–2). **Fast-CI preface (owner UX):** when that merge-wait figure is
    under 2m 00s (the report's 🟡 tier; 2m 00s+ is 🟠) AND carries no such era caveat, say on that first line, after the figure, that their CI is in good
    shape — nothing to change unless a finding is a cheap, glaring easy win — then the
    same options, menu unchanged. Then state
@@ -302,7 +302,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    the file's intent and **makes the change**; it is **verified** only when exactly the commands
    that gate CI pass (a scoped local run is pre-flight only; if they need a commit or push, say
    verification awaits authorization; after an authorized push, the repository's own CI gate
-   passing on that branch also verifies it). It checks with the user **before committing or opening a PR**. On their pick, run that pole's agent prompt verbatim through that same pause; the
+   passing on that branch also verifies it). It checks with the user **before committing or opening a PR**. On their pick, run that pole's agent prompt verbatim through that same pause, first comparing local edits with `origin/<default>` so shipped changes are not read as unfinished work (§ 3 of that page); the
    bill-savings pick runs the Tier-2 R-row prompts (or, with only the modeled pointer, the "Also noticed" bill prompts). **When a picked fix
    completes** — it lands, or the user closes it out (the completion point, *not* the
    pre-commit pause) — restate the report's remaining findings as the next-step
