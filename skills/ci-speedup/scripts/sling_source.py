@@ -151,6 +151,20 @@ def _text(value: Any) -> str:
     return redact_secrets(str(value))[:200]
 
 
+def _dicts(value: Any) -> list[dict[str, Any]]:
+    """The dict items of a documented list field; raises on any other shape so
+    the caller records the family as `unexpected_shape` and falls back."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise _Shape
+    return [v for v in value if isinstance(v, dict)]
+
+
+class _Shape(ValueError):
+    """A sling response whose nested fields are not the documented shape."""
+
+
 def _numbers(row: Mapping[str, Any], fields: Iterable[str]) -> dict[str, float]:
     return {k: row[k] for k in fields
             if isinstance(row.get(k), (int, float)) and not isinstance(row.get(k), bool)}
@@ -232,14 +246,40 @@ def _phase_family(repo: str, runner: Runner, window: str
              **_numbers(p, _PHASE_FIELDS)}
             for p in phases if isinstance(p, dict)]
     meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
-    truncated = [_text(t.get("key")) for t in (meta.get("truncated") or [])
-                 if isinstance(t, dict) and t.get("key") is not None]
+    try:
+        truncated = [_text(t.get("key")) for t in _dicts(meta.get("truncated"))
+                     if t.get("key") is not None]
+    except _Shape:
+        return None, "unexpected_shape", False
     return {"phases": kept, "truncated_phases": truncated}, None, partial
 
 
+def _critical_path_one(name: str, cp: Mapping[str, Any]) -> dict[str, Any]:
+    """One workflow's critical path, documented fields only; raises `_Shape`
+    when a nested field is not the documented list."""
+    path = cp.get("path")
+    if path is not None and not isinstance(path, list):
+        raise _Shape
+    hops = [{"job_name": _text(hop.get("job_name")), "label": _text(hop.get("label")),
+             "cells": [{"group": _text(c.get("group")), **_numbers(c, ("p50_ms", "n"))}
+                       for c in _dicts(hop.get("cells"))]}
+            for hop in _dicts(cp.get("hops"))]
+    return {
+        "workflow": _text(name),
+        "path": [_text(p) for p in (path or [])],
+        **_numbers(cp, ("runs", "path_runs", "min_sample")),
+        "hops": hops,
+        "total": [{"group": _text(t.get("group")), **_numbers(t, ("p50_ms",))}
+                  for t in _dicts(cp.get("total"))],
+    }
+
+
 def _critical_path_family(repo: str, workflows: list[str], runner: Runner, window: str
-                          ) -> "tuple[list[dict[str, Any]] | None, str | None, bool]":
+                          ) -> "tuple[list[dict[str, Any]] | None, str | None, bool, list[dict[str, str]]]":
+    """(paths, failure, partial, missing). `missing` names each workflow whose
+    read failed while another answered, so a dropped workflow is recorded."""
     paths: list[dict[str, Any]] = []
+    missing: list[dict[str, str]] = []
     any_partial = False
     last_failure: "str | None" = None
     for name in workflows[:_SLING_CRITICAL_PATH_WORKFLOWS_MAX]:
@@ -247,29 +287,21 @@ def _critical_path_family(repo: str, workflows: list[str], runner: Runner, windo
             ["sling", "time", "--repo", repo, "--workflow", name, "--window", window,
              "--agent"]))
         cp = (doc or {}).get("critical_path")
-        if failure or not isinstance(cp, dict):
-            last_failure = failure or "unexpected_shape"
+        if not failure and not isinstance(cp, dict):
+            failure = "unexpected_shape"
+        if not failure:
+            try:
+                paths.append(_critical_path_one(name, cp))
+            except _Shape:
+                failure = "unexpected_shape"
+        if failure:
+            last_failure = failure
+            missing.append({"workflow": _text(name), "reason": failure})
             continue
         any_partial = any_partial or partial
-        hops = []
-        for hop in cp.get("hops") or []:
-            if not isinstance(hop, dict):
-                continue
-            cells = [{"group": _text(c.get("group")), **_numbers(c, ("p50_ms", "n"))}
-                     for c in (hop.get("cells") or []) if isinstance(c, dict)]
-            hops.append({"job_name": _text(hop.get("job_name")),
-                         "label": _text(hop.get("label")), "cells": cells})
-        paths.append({
-            "workflow": _text(name),
-            "path": [_text(p) for p in (cp.get("path") or [])],
-            **_numbers(cp, ("runs", "path_runs", "min_sample")),
-            "hops": hops,
-            "total": [{"group": _text(t.get("group")), **_numbers(t, ("p50_ms",))}
-                      for t in (cp.get("total") or []) if isinstance(t, dict)],
-        })
     if not paths:
-        return None, last_failure or "no_workflows", False
-    return paths, None, any_partial
+        return None, last_failure or "no_workflows", False, []
+    return paths, None, any_partial or bool(missing), missing
 
 
 def build_timing_sources(repo: str, decision: SourceDecision, *,
@@ -292,8 +324,12 @@ def build_timing_sources(repo: str, decision: SourceDecision, *,
             dropped += n
             results[fam] = (rows, failure, part)
         results["phase_percentiles"] = _phase_family(repo, runner, window)
-        results["critical_path"] = _critical_path_family(
+        *cp_result, cp_missing = _critical_path_family(
             repo, [w for w in workflows if isinstance(w, str) and w], runner, window)
+        results["critical_path"] = tuple(cp_result)
+        # A long-pole workflow whose read failed while another answered: the
+        # family stays on sling for the rest, and the missing one is recorded.
+        fallbacks.extend({"family": "critical_path", **m} for m in cp_missing)
         for fam in SLING_FAMILIES:
             value, failure, part = results[fam]
             if failure is not None:

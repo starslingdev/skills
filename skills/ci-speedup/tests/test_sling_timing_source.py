@@ -271,6 +271,53 @@ def test_every_sling_family_failing_moves_the_whole_selection_to_gh():
     assert reasons["phase_percentiles"] == "timeout"
 
 
+def test_a_workflow_critical_path_read_that_fails_is_recorded():
+    # One long-pole workflow's read fails while another succeeds: the family
+    # stays on sling for the workflow that answered, and the missing workflow is
+    # recorded by name with its reason, never silently dropped.
+    def one_fails(argv):
+        if "--workflow" in argv and argv[argv.index("--workflow") + 1] == "CI":
+            return "not json"
+        return _time(argv)
+    runner = _ready({("top",): (0, _top), ("time",): (0, one_fails)})
+    stamp = ss.build_timing_sources(REPO, ss.SourceDecision("sling", "sling_ready"),
+                                    runner=runner, workflows=["CI", "Docs"])
+    sources = stamp["timing_sources"]
+    assert [p["workflow"] for p in stamp["sling_timings"]["critical_path"]] == ["Docs"]
+    assert sources["families"]["critical_path"] == "sling"
+    assert {"family": "critical_path", "workflow": "CI",
+            "reason": "unparseable"} in sources["fallbacks"]
+    assert "critical_path" in sources["partial_families"]
+
+
+@pytest.mark.parametrize("bad_cp", [
+    {"hops": 1}, {"path": 1}, {"total": 1}, {"hops": [{"cells": 1}]},
+])
+def test_a_malformed_critical_path_falls_back_instead_of_raising(bad_cp):
+    def bad(argv):
+        if "--workflow" in argv:
+            return {"level": "repo", "critical_path": bad_cp}
+        return _TIME_REPO
+    runner = _ready({("top",): (0, _top), ("time",): (0, bad)})
+    stamp = ss.build_timing_sources(REPO, ss.SourceDecision("sling", "sling_ready"),
+                                    runner=runner, workflows=["CI"])
+    sources = stamp["timing_sources"]
+    assert sources["families"]["critical_path"] == "gh"
+    assert {"family": "critical_path", "reason": "unexpected_shape"} in sources["fallbacks"]
+
+
+def test_a_malformed_phase_meta_falls_back_instead_of_raising():
+    def bad(argv):
+        return {**_TIME_REPO, "meta": {"truncated": 1}}
+    runner = _ready({("top",): (0, _top), ("time",): (0, bad)})
+    stamp = ss.build_timing_sources(REPO, ss.SourceDecision("sling", "sling_ready"),
+                                    runner=runner, workflows=[])
+    sources = stamp["timing_sources"]
+    assert sources["families"]["phase_percentiles"] == "gh"
+    assert {"family": "phase_percentiles", "reason": "unexpected_shape"} in sources[
+        "fallbacks"]
+
+
 def test_top_with_no_rows_for_the_repository_falls_back():
     only_other = {"rows": [{"key": "ci", "repo": "acme/other", "p50_ms": 1}]}
     runner = _ready({("top",): (0, only_other), ("time",): (0, _time)})
