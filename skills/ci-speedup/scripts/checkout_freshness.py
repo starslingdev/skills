@@ -228,7 +228,11 @@ def probe_checkout(root: Path, repo: str | None = None) -> dict[str, Any]:
     fetch_error = None
     tip = None
     if branch:
-        fetched = _git(root, "fetch", "--quiet", "--no-tags", remote,
+        # No auto-maintenance: `git fetch` otherwise runs `gc --auto` / `maintenance
+        # run --auto`, which repacks the user's repository and can prune their
+        # worktree entries. The fetched ref is the only write this run makes there.
+        fetched = _git(root, "-c", "maintenance.auto=false", "-c", "gc.auto=0",
+                       "fetch", "--quiet", "--no-tags", remote,
                        f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}",
                        timeout=_FETCH_TIMEOUT_S)
         if fetched is None:

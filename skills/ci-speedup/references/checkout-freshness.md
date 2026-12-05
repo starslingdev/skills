@@ -20,8 +20,9 @@ uses `origin` and prints its `Checkout:` line on stderr.
 | `unverified` | not a git checkout, no remote is the audited repository, or the fetch failed (offline, no access) | the checkout as it stands | `Checkout: WARNING ...` |
 
 If the clean copy cannot be created, the run stops before the scan. The user's
-checkout is never reset, stashed or switched, none of their git hooks run, and no
-other worktree entry is pruned; the only writes to their repository are the updated
+checkout is never reset, stashed or switched, none of their git hooks run, the fetch
+does not trigger git's automatic gc or maintenance, and no other worktree entry is
+pruned; the only writes to their repository are the updated
 `<remote>/<default>` tracking ref and the temporary worktree entry. A copy left by a
 hard-killed run is removed by the next run on that checkout.
 

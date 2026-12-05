@@ -289,6 +289,25 @@ def test_no_remote_for_the_audited_repo_is_disclosed(monkeypatch, tmp_path):
     assert "example/other" in fresh["reason"]
 
 
+def _arm_auto_gc(repo: Path) -> None:
+    """Make the next automatic `gc --auto` in `repo` fire and prune worktrees at once:
+    two loose objects in `objects/17/` exceed `gc.auto=1`, and the prune expiry is now."""
+    import hashlib
+    found = 0
+    i = 0
+    while found < 2:
+        body = f"loose {i}\n".encode()
+        i += 1
+        if hashlib.sha1(b"blob %d\0" % len(body) + body,
+                        usedforsecurity=False).hexdigest().startswith("17"):
+            subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=repo, input=body,
+                           check=True, env=_ENV, capture_output=True)
+            found += 1
+    for key, value in (("gc.auto", "1"), ("gc.autoDetach", "false"),
+                       ("gc.worktreePruneExpire", "now")):
+        _git(repo, "config", key, value)
+
+
 def test_the_run_writes_nothing_else_to_the_users_repository(monkeypatch, tmp_path):
     """Only the fetched tracking ref and the temporary worktree may touch the user's
     repository: no hook of theirs runs, no other worktree entry is pruned, and the
@@ -304,6 +323,7 @@ def test_the_run_writes_nothing_else_to_the_users_repository(monkeypatch, tmp_pa
     import shutil
     shutil.rmtree(elsewhere.parent)          # e.g. a worktree on an unplugged drive
     _write(user, ".git/info/exclude", "scratch/\n")
+    _arm_auto_gc(user)       # any `gc --auto` / auto-maintenance now prunes and repacks
     out = user / "scratch" / "findings.json"
 
     seen = _drive(monkeypatch, user, out)

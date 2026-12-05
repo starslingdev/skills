@@ -143,7 +143,8 @@ that branch, so the static scan must read the same tree. Before the scan, `run.p
 - **The user's checkout is read-only** apart from the fetched tracking ref and the
   temporary worktree entry. The copy lives in `<tmp>/ci-speedup-tip-*/tip`, outside
   the checkout, is created with the user's hooks disabled, and is removed on exit.
-  `git worktree prune` is never run (it would drop the user's own entries for
+  `git worktree prune` is never run, and the fetch runs with auto-maintenance off
+  (`gc --auto` would repack the repository and can drop the user's own entries for
   offline worktrees); a copy a hard kill left behind is removed by the next run,
   unless the pid that made it is still alive (a concurrent audit).
 - A `--root` below the checkout's top level maps to the same subdirectory of the
