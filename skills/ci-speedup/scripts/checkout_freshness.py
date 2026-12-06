@@ -21,6 +21,7 @@ them together for a caller.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import shutil
 import subprocess
@@ -30,6 +31,9 @@ from pathlib import Path
 from typing import Any, Iterator
 
 _TIP_PREFIX = "ci-speedup-tip-"
+# Written beside every tip copy this module creates; the only proof the sweep accepts.
+_TIP_MARKER = "ci-speedup-tip-owner.json"
+_TIP_MARKER_OWNER = "ci-speedup checkout_freshness"
 
 _FETCH_TIMEOUT_S = 180  # report-defaults: internal
 _GIT_TIMEOUT_S = 30  # report-defaults: internal
@@ -258,17 +262,37 @@ def probe_checkout(root: Path, repo: str | None = None) -> dict[str, Any]:
     return {**verdict, "toplevel": toplevel}
 
 
+def _owner_record(path: Path) -> "int | None":
+    """The pid this module wrote beside a tip copy it created, or None when `path` is
+    not provably one: the name must match, the parent must sit directly in the system
+    temporary directory, and the marker must be the one `add_tip_copy` writes. A
+    matching name alone, or a stray `owner.pid`, is never proof."""
+    try:
+        parent = path.parent
+        if path.name != "tip" or not parent.name.startswith(_TIP_PREFIX):
+            return None
+        if parent.parent.resolve() != Path(tempfile.gettempdir()).resolve():
+            return None
+        doc = json.loads((parent / _TIP_MARKER).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(doc, dict) or doc.get("created_by") != _TIP_MARKER_OWNER:
+        return None
+    pid = doc.get("pid")
+    return pid if isinstance(pid, int) and not isinstance(pid, bool) else None
+
+
 def _is_our_tip_copy(path: Path) -> bool:
-    return path.name == "tip" and path.parent.name.startswith(_TIP_PREFIX)
+    return _owner_record(path) is not None
 
 
 def _owner_alive(path: Path) -> bool:
     """Is the run that created this tip copy still running? (A concurrent audit of the
-    same checkout must keep its copy.)"""
-    try:
-        pid = int((path.parent / "owner.pid").read_text(encoding="utf-8").strip())
-    except (OSError, ValueError):
-        return False
+    same checkout must keep its copy.) A copy with no provable owner counts as alive,
+    so it is never removed."""
+    pid = _owner_record(path)
+    if pid is None:
+        return True
     if pid == os.getpid():
         return True
     try:
@@ -282,7 +306,8 @@ def _owner_alive(path: Path) -> bool:
 
 def _remove_leftover_copies(root: Path) -> None:
     """Remove tip copies a hard-killed earlier run left registered. Only entries this
-    module created (`<tmp>/ci-speedup-tip-*/tip`) whose run is gone are touched; never
+    module provably created (`<tmp>/ci-speedup-tip-*/tip` carrying its marker file)
+    whose run is gone are touched; never
     `worktree prune`, which would also drop the user's own entries for worktrees that
     are offline."""
     listing = _out(root, "worktree", "list", "--porcelain")
@@ -299,7 +324,9 @@ def add_tip_copy(root: Path, tip_sha: str) -> Path | str:
     _remove_leftover_copies(root)
     try:
         parent = Path(tempfile.mkdtemp(prefix=_TIP_PREFIX))
-        (parent / "owner.pid").write_text(str(os.getpid()), encoding="utf-8")
+        (parent / _TIP_MARKER).write_text(
+            json.dumps({"created_by": _TIP_MARKER_OWNER, "pid": os.getpid()}),
+            encoding="utf-8")
         dest = parent / "tip"
     except OSError:
         return "a temporary directory for a clean copy of the default branch's tip could not be created"
@@ -314,10 +341,11 @@ def add_tip_copy(root: Path, tip_sha: str) -> Path | str:
 
 def remove_tip_copy(root: Path, dest: Path) -> None:
     """Remove the clean copy, its worktree registration and its temporary parent.
-    Never raises; touches no other worktree entry."""
+    Never raises; touches nothing it cannot prove this module created."""
+    if not _is_our_tip_copy(dest):
+        return
     _git(root, "worktree", "remove", "--force", str(dest))
-    if _is_our_tip_copy(dest):
-        shutil.rmtree(dest.parent, ignore_errors=True)
+    shutil.rmtree(dest.parent, ignore_errors=True)
 
 
 def _shown(path: str) -> str:

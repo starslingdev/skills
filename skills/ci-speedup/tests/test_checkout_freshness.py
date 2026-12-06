@@ -346,10 +346,44 @@ def test_a_tip_copy_left_by_a_killed_run_is_removed_by_the_next(monkeypatch, tmp
     assert isinstance(leftover, Path) and leftover.exists()   # never cleaned: a hard kill
     dead = subprocess.Popen([sys.executable, "-c", "pass"])
     dead.wait()
-    (leftover.parent / "owner.pid").write_text(str(dead.pid), encoding="utf-8")
+    marker = leftover.parent / mod._TIP_MARKER
+    marker.write_text(json.dumps({**json.loads(marker.read_text(encoding="utf-8")),
+                                  "pid": dead.pid}), encoding="utf-8")
     _drive(monkeypatch, user, out)
     assert str(leftover) not in _git(user, "worktree", "list", "--porcelain")
     assert not leftover.exists()
+
+
+@pytest.mark.parametrize("in_system_tmp", [False, True])
+def test_a_user_worktree_that_only_looks_like_a_tip_copy_is_never_swept(
+        monkeypatch, tmp_path, in_system_tmp):
+    """A matching name and a missing or stale owner file are not proof the audit made
+    the directory: the user's worktree and its siblings must survive the sweep."""
+    import shutil
+    import tempfile
+    _origin, upstream, user = _origin_and_clone(tmp_path)
+    _merge_speedup_upstream(upstream)
+    base = Path(tempfile.mkdtemp()) if in_system_tmp else tmp_path / "projects"
+    parent = (Path(tempfile.gettempdir()) / f"ci-speedup-tip-review-{os.getpid()}"
+              if in_system_tmp else base / "ci-speedup-tip-review")
+    parent.mkdir(parents=True)
+    try:
+        mine = parent / "tip"
+        _git(user, "worktree", "add", "-q", "--detach", str(mine), "HEAD")
+        _write(mine, "WIP.txt", "uncommitted work\n")
+        _write(parent, "notes.md", "a sibling file\n")
+        if in_system_tmp:   # the old shape of the owner file, naming a dead process
+            dead = subprocess.Popen([sys.executable, "-c", "pass"])
+            dead.wait()
+            (parent / "owner.pid").write_text(str(dead.pid), encoding="utf-8")
+        _drive(monkeypatch, user, tmp_path / "scratch" / "findings.json")
+        assert (mine / "WIP.txt").exists(), "the user's worktree was deleted"
+        assert (parent / "notes.md").exists(), "a sibling of the worktree was deleted"
+        assert str(mine) in _git(user, "worktree", "list", "--porcelain")
+    finally:
+        shutil.rmtree(parent, ignore_errors=True)
+        if in_system_tmp:
+            shutil.rmtree(base, ignore_errors=True)
 
 
 def test_a_subdirectory_root_scans_the_same_subdirectory_of_the_tip(monkeypatch, tmp_path):

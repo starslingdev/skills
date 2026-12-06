@@ -24,7 +24,10 @@ checkout is never reset, stashed or switched, none of their git hooks run, the f
 does not trigger git's automatic gc or maintenance, and no other worktree entry is
 pruned; the only writes to their repository are the updated
 `<remote>/<default>` tracking ref and the temporary worktree entry. A copy left by a
-hard-killed run is removed by the next run on that checkout.
+hard-killed run is removed by the next run on that checkout. Only a copy that
+carries the marker file the run wrote, in a directory it created in the system
+temporary directory, is ever removed; any other worktree is left alone, whatever its
+name.
 
 The verdict is stamped as `checkout_freshness` in the findings JSON, and the report's
 header table gets a **Checkout** row for `tip` and `unverified`.
