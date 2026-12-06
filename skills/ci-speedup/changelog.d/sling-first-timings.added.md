@@ -6,7 +6,9 @@
   job timelines, required checks and job logs, because sling's documented job
   rows carry no start or finish times. `findings.json` records the source per
   timing family in `timing_sources`, any per-family fallback to `gh` is recorded
-  (a long-pole workflow whose sling read failed is named, and a malformed sling
+  (a long-pole workflow whose sling read failed is named, a read never attempted
+  because no long-pole workflow had a name is shown as not asked rather than as
+  failed, and a malformed sling
   response falls back rather than stopping the audit), the report's Data sources
   table gains a Timing source row that says so and that `verify_report.py`
   re-derives, and post-push verification refuses to compare timings from two

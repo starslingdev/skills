@@ -90,6 +90,12 @@ REASON_LABELS: dict[str, str] = {
     "sling_families_failed": "every sling timing read failed",
 }
 
+# A family whose read was never attempted (no long-pole workflow had a usable
+# name) is skipped, not failed: it is recorded apart from the fallbacks, and the
+# report row names it apart from the failed reads.
+_SKIPPED_REASONS = frozenset({"no_workflows"})
+SKIPPED_LABEL = "sling not asked (no long-pole workflow)"
+
 _SLING_WINDOW_DAYS = 30  # report-defaults: internal
 _SLING_CRITICAL_PATH_WORKFLOWS_MAX = 3  # report-defaults: internal
 _SLING_TIMEOUT_S = 60  # report-defaults: internal
@@ -313,6 +319,7 @@ def build_timing_sources(repo: str, decision: SourceDecision, *,
     families.update({f: SOURCE_GH for f in GH_ONLY_FAMILIES})
     fallbacks: list[dict[str, str]] = []
     partial: list[str] = []
+    skipped: list[str] = []
     data: dict[str, Any] = {}
     dropped = 0
     source, reason = decision.source, decision.reason
@@ -332,6 +339,10 @@ def build_timing_sources(repo: str, decision: SourceDecision, *,
         fallbacks.extend({"family": "critical_path", **m} for m in cp_missing)
         for fam in SLING_FAMILIES:
             value, failure, part = results[fam]
+            if failure in _SKIPPED_REASONS:
+                skipped.append(fam)
+                logger.debug("sling %s not asked: %s", fam, failure)
+                continue
             if failure is not None:
                 fallbacks.append({"family": fam, "reason": failure})
                 logger.debug("sling %s fell back to gh: %s", fam, failure)
@@ -349,6 +360,7 @@ def build_timing_sources(repo: str, decision: SourceDecision, *,
         "gh_only_reasons": dict(GH_ONLY_FAMILIES),
         "fallbacks": fallbacks,
         "partial_families": partial,
+        "skipped_families": skipped,
         "sling_rows_dropped_other_repo": dropped,
         "window_days": _SLING_WINDOW_DAYS if decision.source == SOURCE_SLING else None,
     }}
@@ -363,7 +375,8 @@ def timing_source_cell(sources: Mapping[str, Any]) -> str:
     Every number the report renders is computed from gh's per-run job timelines,
     required checks and job logs: the sling families are recorded in
     findings.json (`sling_timings`) and never feed a rendered number, so the row
-    never credits sling with one. A sling read that failed is named too."""
+    never credits sling with one. A sling read that failed is named too, and a
+    read that was never attempted is named as not asked, never as failed."""
     families = sources.get("families") if isinstance(sources.get("families"), dict) else {}
     on_sling = [FAMILY_LABELS[f] for f in SLING_FAMILIES
                 if families.get(f) == SOURCE_SLING]
@@ -371,12 +384,18 @@ def timing_source_cell(sources: Mapping[str, Any]) -> str:
         why = REASON_LABELS.get(str(sources.get("reason")), "sling not used")
         return f"gh for every timing ({why})"
     on_gh = [FAMILY_LABELS[f] for f in GH_ONLY_FAMILIES]
+    skipped_set = {f for f in (sources.get("skipped_families") or [])
+                   if f in SLING_FAMILIES}
     failed = [FAMILY_LABELS[f] for f in SLING_FAMILIES
-              if families.get(f) != SOURCE_SLING]
+              if families.get(f) != SOURCE_SLING and f not in skipped_set]
+    skipped = [FAMILY_LABELS[f] for f in SLING_FAMILIES
+               if families.get(f) != SOURCE_SLING and f in skipped_set]
     cell = (f"gh: {', '.join(on_gh)} (every number in this report); "
             f"sling, recorded in findings.json only: {', '.join(on_sling)}")
     if failed:
         cell += f"; sling read failed: {', '.join(failed)}"
+    if skipped:
+        cell += f"; {SKIPPED_LABEL}: {', '.join(skipped)}"
     return cell
 
 

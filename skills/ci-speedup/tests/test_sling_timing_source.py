@@ -445,6 +445,43 @@ def test_report_row_names_sling_reads_that_failed():
                         "workflow critical path"), cov
 
 
+def _skipped_sources():
+    # No long-pole workflow has a usable name: the critical-path family issues no
+    # request at all, while the other families answer.
+    runner = _ready({("top",): (0, _top), ("time",): (0, _time)})
+    return ss.build_timing_sources(REPO, ss.SourceDecision("sling", "sling_ready"),
+                                   runner=runner, workflows=[])["timing_sources"]
+
+
+def test_a_critical_path_read_never_attempted_is_skipped_not_failed():
+    sources = _skipped_sources()
+    assert sources["skipped_families"] == ["critical_path"]
+    assert all(f["family"] != "critical_path" for f in sources["fallbacks"])
+
+
+def test_report_row_names_a_skipped_read_as_skipped_not_failed():
+    _label, cov, _used = bp._timing_source_row(_doc_with(_skipped_sources()))
+    assert "read failed" not in cov, cov
+    assert cov.endswith("sling, recorded in findings.json only: workflow hotspots, "
+                        "job hotspots, phase percentiles; sling not asked (no "
+                        "long-pole workflow): workflow critical path"), cov
+
+
+def test_verify_rejects_a_row_calling_a_skipped_read_failed(tmp_path):
+    row = ("Timing source", "gh: per-run job timelines, required checks, job logs "
+           "(every number in this report); sling, recorded in findings.json only: "
+           "workflow hotspots, job hotspots, phase percentiles; sling read failed: "
+           "workflow critical path", "Where each run-timing family came from")
+    report, findings = _write(tmp_path, _skipped_sources(), row)
+    assert not vr.check_timing_source_row(report, findings).ok
+
+
+def test_verify_rejects_a_row_calling_a_failed_read_skipped(tmp_path):
+    row = bp._timing_source_row(_doc_with(_skipped_sources()))
+    report, findings = _write(tmp_path, _fallback_sources(), row)
+    assert not vr.check_timing_source_row(report, findings).ok
+
+
 def test_report_row_for_gh_names_the_reason():
     label, cov, _used = bp._timing_source_row(_doc_with(_gh_sources()))
     assert cov.startswith("gh")
@@ -465,7 +502,8 @@ def _write(tmp_path, sources, row):
     return report, findings
 
 
-@pytest.mark.parametrize("sources_fn", [_sling_sources, _gh_sources, _fallback_sources])
+@pytest.mark.parametrize("sources_fn", [_sling_sources, _gh_sources, _fallback_sources,
+                                        _skipped_sources])
 def test_verify_accepts_the_rendered_row(tmp_path, sources_fn):
     sources = sources_fn()
     report, findings = _write(tmp_path, sources, bp._timing_source_row(_doc_with(sources)))

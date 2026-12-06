@@ -2461,7 +2461,8 @@ _VR_SLING_TIMING_FAMILIES = ("workflow_hotspots", "job_hotspots", "phase_percent
 _DS_TIMING_SOURCE_ROW_RE = re.compile(r"^\|\s*Timing source\s*\|\s*(.+?)\s*\|", re.MULTILINE)
 _DS_TIMING_SLING_CELL_RE = re.compile(
     r"^gh: (?P<gh>.+?) \(every number in this report\); sling, recorded in "
-    r"findings\.json only: (?P<sling>.+?)(?:; sling read failed: (?P<failed>.+))?$")
+    r"findings\.json only: (?P<sling>.+?)(?:; sling read failed: (?P<failed>.+?))?"
+    r"(?:; sling not asked \(no long-pole workflow\): (?P<skipped>.+))?$")
 
 
 def check_timing_source_row(report: str, findings_path: Path | None = None) -> Check:
@@ -2470,7 +2471,8 @@ def check_timing_source_row(report: str, findings_path: Path | None = None) -> C
     rendered number comes from gh, so the row names the gh families as the
     report's source; the families sling supplied are named as recorded in
     findings.json only, and nothing else is; a sling read that fell back is
-    named as failed; a run where nothing came from sling never claims sling.
+    named as failed, a read never attempted (`skipped_families`) as not asked and
+    never as failed; a run where nothing came from sling never claims sling.
     Skips a findings file written before the stamp existed."""
     name = "timing source row matches findings.timing_sources"
     if not findings_path:
@@ -2504,15 +2506,20 @@ def check_timing_source_row(report: str, findings_path: Path | None = None) -> C
         return {x.strip() for x in (part or "").split(",") if x.strip()}
 
     want_sling = {_VR_TIMING_FAMILY_LABELS[f] for f in on_sling}
+    skipped = {f for f in (sources.get("skipped_families") or [])
+               if f in _VR_SLING_TIMING_FAMILIES and f not in on_sling}
     want_failed = {_VR_TIMING_FAMILY_LABELS[f] for f in _VR_SLING_TIMING_FAMILIES
-                   if f not in on_sling}
+                   if f not in on_sling and f not in skipped}
+    want_skipped = {_VR_TIMING_FAMILY_LABELS[f] for f in skipped}
     want_gh = {_VR_TIMING_FAMILY_LABELS[f] for f in _VR_TIMING_FAMILY_LABELS
                if f not in _VR_SLING_TIMING_FAMILIES}
-    got = (_labels(cm.group("gh")), _labels(cm.group("sling")), _labels(cm.group("failed")))
-    if got != (want_gh, want_sling, want_failed):
+    got = (_labels(cm.group("gh")), _labels(cm.group("sling")), _labels(cm.group("failed")),
+           _labels(cm.group("skipped")))
+    if got != (want_gh, want_sling, want_failed, want_skipped):
         return Check(name, False, f"row lists gh={sorted(got[0])} sling={sorted(got[1])} "
-                     f"failed={sorted(got[2])}; findings say gh={sorted(want_gh)} "
-                     f"sling={sorted(want_sling)} failed={sorted(want_failed)}")
+                     f"failed={sorted(got[2])} not-asked={sorted(got[3])}; findings say "
+                     f"gh={sorted(want_gh)} sling={sorted(want_sling)} "
+                     f"failed={sorted(want_failed)} not-asked={sorted(want_skipped)}")
     return Check(name, True, f"sling: {len(want_sling)} family(ies) recorded, "
                  f"{len(want_failed)} failed; report numbers from gh")
 
