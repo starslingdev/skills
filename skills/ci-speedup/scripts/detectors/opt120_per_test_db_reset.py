@@ -19,15 +19,43 @@ _ANCHOR = "opt120--tests-reset-the-database-with-per-case-truncation-or-flush"  
 _TEARDOWN = re.compile(r"^([0-9]+(?:\.[0-9]+)?)s\s+teardown\s+(\S+::\S+)$")  # report-defaults: internal
 _PASSED = re.compile(r"^=*\s*(\d+) passed(?:, \d+ warnings?)? in [0-9.]+s\s*=*$")  # report-defaults: internal
 _TRUNCATE = re.compile(r"^\s*TRUNCATE\s+(?:TABLE\s+)?[\w\"\x60]", re.I)  # report-defaults: internal
-_JS_HOOK = re.compile(r"\bafterEach\s*\(\s*(?:async\s+)?(?:\([^)]*\)\s*=>|function\s*\([^)]*\))\s*(\{)")  # report-defaults: internal
-_JS_SQL = re.compile(r"\b(?:query|execute|raw)\s*\(\s*[`'\"\x60]\s*TRUNCATE\s+", re.I)  # report-defaults: internal
+_JS_HOOK = re.compile(r"(?<![\w$])(?:after|before)Each\s*\(")  # report-defaults: internal
+_JS_SQL = re.compile(
+    r"(?:(?<![\w$])(?:query|execute|raw|\$?executeRaw(?:Unsafe)?)\s*\(\s*(?:sql\s*)?"
+    r"|(?<![\w$])\$executeRaw\s*|(?<![\w$])sql\s*)[\x60'\"]\s*TRUNCATE\s",
+    re.I,
+)  # report-defaults: internal
+_JS_TEST = re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$")  # report-defaults: internal
+_JS_CONFIG = re.compile(r"^(?:vitest|vite|jest)\.config\.[cm]?[jt]s$")  # report-defaults: internal
+_JS_SETUP_KEY = re.compile(
+    r"""\bsetupFiles(?:AfterEnv)?["']?\s*:\s*(\[[^\]]*\]|["'][^"'\n]+["'])"""
+)  # report-defaults: internal
+_PY_TEST = re.compile(r"^(?:test_\w*|\w+_test|tests|conftest)\.py$")  # report-defaults: internal
+_RUNNERS = (
+    ("python", re.compile(r"\b(?:pytest|unittest)\b|\bmanage\.py\s+test\b|\bdjango-admin\s+test\b")),
+    ("js", re.compile(r"\b(?:vitest|jest|bun test)\b")),
+    ("ruby", re.compile(r"\brspec\b")),
+)  # report-defaults: internal
+_TOOL = {"python": {"pytest", "unittest", "test"}, "js": {"vitest", "jest", "test"},
+         "ruby": {"rspec"}}  # report-defaults: internal
+_VALUE_OPTIONS = {
+    "-k", "-m", "-c", "-p", "-o", "-n", "-t", "--rootdir", "--confcutdir", "--basetemp",
+    "--junitxml", "--junit-xml", "--cov", "--cov-report", "--cov-config", "--dist",
+    "--durations", "--deselect", "--ignore-glob", "--config", "--project", "--reporter",
+    "--shard", "--testNamePattern", "--maxWorkers", "--environment", "--outputFile",
+    "--settings", "--pattern", "--tag", "--format", "--out", "--seed", "--require",
+}  # report-defaults: internal
 _PROFILE_ROW = re.compile(
     r"^\s*\d+(?:/\d+)?\s+[0-9.]+\s+[0-9.]+\s+([0-9.]+)\s+[0-9.]+\s+"
     r"(.+\.py):\d+\((\w+)\)\s*$"
 )  # report-defaults: internal
 _RAILS_RESET = re.compile(
-    r"\b(?:after|around)\s*\(\s*:(?:each|example)\s*\)"
-    r"\s*(?:\{|do\b)\s*DatabaseCleaner\.clean(?:ing)?\b"
+    r"\b(?:(?:append|prepend)_)?(?:after|around)\b\s*"
+    r"(?:\(\s*(?::(?:each|example))?\s*\)|:(?:each|example)\b)?"
+    r"\s*(?:\{|do\b)(?:\s*\|[^|\n]*\|)?\s*DatabaseCleaner\.clean(?:ing)?\b"
+)  # report-defaults: internal
+_RAILS_STRATEGY = re.compile(
+    r"(?m)^\s*DatabaseCleaner(?:\[[^\]\n]*\])?\.strategy\s*=\s*:truncation\b"
 )  # report-defaults: internal
 
 
@@ -95,35 +123,177 @@ def _python_resets(text: str) -> list[tuple[str, bool]]:
     return results
 
 
-def _scope_sources(root: Path, runners: set[str]) -> Iterable[tuple[Path, str, bool]]:
-    from scan import _OPT19_SKIP_DIRS, _tal_balanced, _tal_strip_js_comments
+def _string_mask(text: str) -> bytearray:
+    """1 at each offset inside a JavaScript string or template literal (comment-free text)."""
+    mask, i, n = bytearray(len(text)), 0, len(text)
+    while i < n:
+        if text[i] in "'\"\x60":
+            quote, start = text[i], i
+            i += 1
+            while i < n and text[i] != quote:
+                i += 2 if text[i] == "\\" else 1
+            mask[start:min(i + 1, n)] = b"\x01" * (min(i + 1, n) - start)
+        i += 1
+    return mask
 
+
+def _call_region(text: str, mask: bytearray, start: int) -> str:
+    """The argument text of the call whose `(` is at `start`, skipping string contents."""
+    depth = 0
+    for index in range(start, len(text)):
+        if mask[index]:
+            continue
+        depth += {"(": 1, ")": -1}.get(text[index], 0)
+        if depth == 0:
+            return text[start:index + 1]
+    return text[start:]
+
+
+def _js_resets(source: str) -> bool:
+    from scan import _tal_strip_js_comments
+
+    clean = _tal_strip_js_comments(source)
+    mask = _string_mask(clean)
+    for hook in _JS_HOOK.finditer(clean):
+        if mask[hook.start()]:
+            continue
+        opening = hook.end() - 1
+        region = _call_region(clean, mask, opening)
+        if any(not mask[opening + call.start()] for call in _JS_SQL.finditer(region)):
+            return True
+    return False
+
+
+def _js_setup_files(root: Path) -> set[Path]:
+    """Files a Jest or Vitest config literally names as per-run setup files."""
+    from scan import _OPT19_SKIP_DIRS
+
+    found: set[Path] = set()
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in _OPT19_SKIP_DIRS)
+        for name in files:
+            if not (_JS_CONFIG.match(name) or name == "package.json"):
+                continue
+            text = _read(root, Path(folder) / name) or ""
+            for value in _JS_SETUP_KEY.findall(text):
+                for literal in re.findall(r"""["']([^"'\n]+)["']""", value):
+                    literal = literal.replace("<rootDir>/", "")
+                    target = (Path(folder) / literal).resolve()
+                    if target.is_relative_to(root.resolve()) and target.is_file():
+                        found.add(target.relative_to(root.resolve()))
+    return found
+
+
+def _scope_sources(root: Path, runner: str) -> Iterable[tuple[Path, str, bool, bool]]:
+    """`(path, hook, autouse conftest, shared)` for every per-test reset in test code.
+
+    A shared source (a conftest, a Ruby helper or support file, a JavaScript setup
+    file) applies to every test below its directory rather than only to itself."""
+    from scan import _OPT19_SKIP_DIRS
+
+    setup = _js_setup_files(root) if runner == "js" else set()
     for folder, dirs, files in os.walk(root):
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in _OPT19_SKIP_DIRS)
         for name in sorted(files):
             path = Path(folder) / name
             relative = path.relative_to(root)
             under_tests = bool(set(relative.parts[:-1]) & {"tests", "test", "spec"})
-            if "python" in runners and (
-                    name == "conftest.py" or (name.endswith(".py") and under_tests)):
+            if runner == "python" and (_PY_TEST.match(name) or (name.endswith(".py") and under_tests)):
                 source = _read(root, path)
-                if source:
-                    for fixture, auto in _python_resets(source):
-                        yield relative, fixture, auto and name == "conftest.py"
-            elif "js" in runners and re.search(r"\.(?:test|spec)\.[cm]?[jt]sx?$", name):
+                for fixture, auto in _python_resets(source) if source else []:
+                    yield relative, fixture, auto and name == "conftest.py", name == "conftest.py"
+            elif runner == "js" and (_JS_TEST.search(name) or relative in setup):
                 source = _read(root, path)
-                if not source:
-                    continue
-                clean = _tal_strip_js_comments(source)
-                if any(_JS_SQL.search(_tal_balanced(clean, hit.start(1)))
-                       for hit in _JS_HOOK.finditer(clean)):
-                    yield relative, "afterEach", False
-            elif "ruby" in runners and under_tests and name.endswith(".rb"):
+                if source and _js_resets(source):
+                    yield relative, "afterEach", False, relative in setup
+            elif runner == "ruby" and under_tests and name.endswith(".rb"):
                 source = _read(root, path)
                 if source:
                     clean = "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("#"))
-                    if re.search(r"(?m)^\s*DatabaseCleaner\.strategy\s*=\s*:truncation\b", clean) and _RAILS_RESET.search(clean):
-                        yield relative, "DatabaseCleaner per-example cleanup", False
+                    if _RAILS_STRATEGY.search(clean) and _RAILS_RESET.search(clean):
+                        shared = name.endswith("_helper.rb") or "support" in relative.parts
+                        yield relative, "DatabaseCleaner per-example cleanup", False, shared
+
+
+def _selections(root: Path, cwd: Path, command: str, runner: str) -> list[Any]:
+    """One `(selected paths or None, ignored paths, JS filters)` per test invocation.
+
+    Each shell segment that runs the runner is one invocation; a segment that only
+    installs the runner selects nothing. An unreadable command line selects everything
+    (`[None]`)."""
+    import shlex
+
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return [None]
+    segments: list[list[str]] = [[]]
+    for token in tokens:
+        if token in {"&&", "||", ";", "|"}:
+            segments.append([])
+            continue
+        segments[-1].append(token.rstrip(";"))
+        if token.endswith(";"):
+            segments.append([])
+    root_path = root.resolve()
+    out: list[Any] = []
+    for segment in segments:
+        start = next((i for i, token in enumerate(segment)
+                      if token.rsplit("/", 1)[-1] in _TOOL[runner]), None)
+        if start is None or {"install", "add", "i"} & set(segment[:start]):
+            continue
+        args = segment[start + 1:]
+        selected: list[Path] = []
+        ignored: list[Path] = []
+        filters: list[str] = []
+        index = 0
+        while index < len(args):
+            arg = args[index]
+            index += 1
+            key, sep, value = arg.partition("=")
+            if key == "--ignore":
+                if not sep:
+                    value = args[index] if index < len(args) else ""
+                    index += 1
+                ignored.append((cwd / value).resolve())
+                continue
+            if arg.startswith("-"):
+                index += 1 if arg in _VALUE_OPTIONS else 0
+                continue
+            if runner == "js":
+                if arg not in {"run", "watch", "dev"}:
+                    filters.append(arg)
+                continue
+            candidate = (cwd / re.split(r"::|:(?=\d+$)", arg)[0]).resolve()
+            if candidate.is_relative_to(root_path) and candidate.exists():
+                selected.append(candidate)
+        out.append((
+            [p.relative_to(root_path) for p in selected] or None,
+            [p.relative_to(root_path) for p in ignored if p.is_relative_to(root_path)],
+            filters,
+        ))
+    return out
+
+
+def _applies(source: Path, shared: bool, cwd: Path, selection, runner: str) -> bool:
+    """Whether the job's test command loads the source's reset hook."""
+    inside = cwd == source.parent or cwd in source.parents
+    if not inside and not (shared and (source.parent == cwd or source.parent in cwd.parents)):
+        return False
+    if selection is None:
+        return True
+    selected, ignored, filters = selection
+    if any(path == source or path in source.parents for path in ignored):
+        return False
+    if runner == "js":
+        return shared or not filters or any(f in source.relative_to(cwd).as_posix() for f in filters)
+    if selected is None:
+        return True
+    return any(
+        path == source or path in source.parents
+        or (shared and (runner == "ruby" or source.parent == path or source.parent in path.parents))
+        for path in selected
+    )
 
 
 def _measured_teardown(lines: list[str], scope: Path) -> tuple[int, float] | None:
@@ -169,22 +339,32 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
 
     if context.root is None or context.log_dir is None:
         return
-    matches_by_runner: dict[str, list[tuple[Path, str, bool]]] = {}
+    from .opt118_dom_environment import _declared_cwd
+
+    root = context.root.resolve()
+    sources_by_runner: dict[str, list[tuple[Path, str, bool, bool]]] = {}
     for entry in context.pole_logs:
         lines, _steps = _read_capture(context.log_dir, entry)
-        commands = [line for line in lines if line.startswith("##[group]Run ")]
-        runner = next((
-            label for label, marker in (
-                ("python", r"\b(?:pytest|unittest)\b"),
-                ("js", r"\b(?:vitest|jest|bun test)\b"),
-                ("ruby", r"\brspec\b"),
-            ) if any(re.search(marker, command) for command in commands)
-        ), None)
+        commands = [line[len("##[group]Run "):].strip() for line in lines
+                    if line.startswith("##[group]Run ")]
+        runner, marker = next(((label, marker) for label, marker in _RUNNERS
+                               if any(marker.search(command) for command in commands)), (None, None))
         if runner is None:
             continue
-        if runner not in matches_by_runner:
-            matches_by_runner[runner] = list(_scope_sources(context.root, {runner}))
-        matches = matches_by_runner[runner]
+        if runner not in sources_by_runner:
+            sources_by_runner[runner] = list(_scope_sources(context.root, runner))
+        # Keep only the reset hooks the job's own test commands load: the command's
+        # working directory, selected paths, ignored paths and (for JS) file filters.
+        matches = []
+        for command in (c for c in commands if marker.search(c)):
+            declared = _declared_cwd(context, entry, command)
+            cwd = declared if declared is not None else root
+            cwd_rel = cwd.relative_to(root)
+            for selection in _selections(root, cwd, command, runner):
+                matches.extend(
+                    (path, hook, auto) for path, hook, auto, shared in sources_by_runner[runner]
+                    if (path, hook, auto) not in matches
+                    and _applies(path, shared, cwd_rel, selection, runner))
         if not matches:
             continue
         measure = None

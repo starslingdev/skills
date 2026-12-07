@@ -85,7 +85,99 @@ def test_cprofile_row_must_match_the_reset_hook(tmp_path, monkeypatch, profile_p
     assert hits[0]["runner_min_saving"] is None
 
 
-def _replay(tmp_path, monkeypatch, source, source_path, command, report_lines=()):
+_SQLALCHEMY_LOOP = """import pytest
+from sqlalchemy import text
+
+@pytest.fixture(autouse=True)
+def clean_tables(session):
+    yield
+    for table in reversed(Base.metadata.sorted_tables):
+        session.execute(text(f"TRUNCATE TABLE {table.name} RESTART IDENTITY CASCADE"))
+"""
+
+_JS_RESET = "afterEach(async () => { await db.query('TRUNCATE TABLE items'); });\n"
+
+
+@pytest.mark.parametrize("source,path,command,extra", [
+    # A SQLAlchemy metadata loop builds each TRUNCATE with an f-string.
+    (_SQLALCHEMY_LOOP, "tests/conftest.py", "pytest", None),
+    # Python test modules outside a tests/ directory, and Django's own runner.
+    ("from django.test import TransactionTestCase\n\nclass DbTests(TransactionTestCase):\n"
+     "    def test_write(self): pass\n", "test_models.py", "pytest", None),
+    ("from django.test import TransactionTestCase\n\nclass DbTests(TransactionTestCase):\n"
+     "    def test_write(self): pass\n", "shop/tests.py", "python manage.py test", None),
+    ("from django.test import TransactionTestCase\n\nclass DbTests(TransactionTestCase):\n"
+     "    def test_write(self): pass\n", "shop/tests.py", "django-admin test", None),
+    # Shared per-test cleanup registered by the runner's setup file.
+    (_JS_RESET, "tests/db-setup.ts", "pnpm vitest run",
+     {"vitest.config.ts": "export default defineConfig({ test: { setupFiles: ['./tests/db-setup.ts'] } })\n"}),
+    (_JS_RESET, "jest.setup.js", "npx jest",
+     {"jest.config.js": "module.exports = { setupFilesAfterEnv: ['<rootDir>/jest.setup.js'] };\n"}),
+    # Expression-bodied hooks, beforeEach, and Prisma raw SQL.
+    ("afterEach(() => db.query('TRUNCATE TABLE items'));\n", "tests/db.test.ts", "pnpm vitest run", None),
+    ("beforeEach(async () => { await db.query('TRUNCATE TABLE items'); });\n",
+     "tests/db.test.ts", "pnpm vitest run", None),
+    ("afterEach(async () => { await prisma.$executeRawUnsafe('TRUNCATE TABLE items CASCADE'); });\n",
+     "tests/db.test.ts", "pnpm vitest run", None),
+    ("test.afterEach(async () => { await db.execute(sql`TRUNCATE TABLE items`); });\n",
+     "tests/db.spec.ts", "pnpm vitest run", None),
+    # DatabaseCleaner's documented around hook, and a per-ORM strategy.
+    ("DatabaseCleaner.strategy = :truncation\nRSpec.configure do |config|\n"
+     "  config.around(:each) do |example|\n    DatabaseCleaner.cleaning { example.run }\n  end\nend\n",
+     "spec/support/database_cleaner.rb", "bundle exec rspec", None),
+    ("DatabaseCleaner[:active_record].strategy = :truncation\nRSpec.configure do |config|\n"
+     "  config.after(:each) { DatabaseCleaner.clean }\nend\n",
+     "spec/support/database_cleaner.rb", "bundle exec rspec", None),
+    # The selected suite holds the resetting conftest.
+    (_FIXTURE, "tests/integration/conftest.py", "pytest tests/integration",
+     {"tests/integration/test_db.py": "def test_db(): pass\n"}),
+    (_FIXTURE, "tests/integration/conftest.py", "pip install pytest && pytest tests/integration/test_db.py::test_db",
+     {"tests/integration/test_db.py": "def test_db(): pass\n"}),
+])
+def test_common_reset_shapes_emit_a_lead(tmp_path, monkeypatch, source, path, command, extra):
+    hits, _ = _replay(tmp_path, monkeypatch, source, path, command, extra=extra)
+    assert len(hits) == 1, "expected an OPT120 lead for repeated database reset"
+    assert hits[0]["runner_min_saving"] is None
+
+
+@pytest.mark.parametrize("source,path,command,extra", [
+    # A job that selects a different suite does not load the resetting conftest.
+    (_FIXTURE, "tests/integration/conftest.py", "pytest tests/unit",
+     {"tests/unit/test_math.py": "def test_add(): pass\n"}),
+    (_FIXTURE, "tests/integration/conftest.py", "pip install pytest && pytest tests/unit",
+     {"tests/unit/test_math.py": "def test_add(): pass\n"}),
+    (_FIXTURE, "tests/integration/conftest.py", "pytest --ignore tests/integration",
+     {"tests/unit/test_math.py": "def test_add(): pass\n"}),
+    (_FIXTURE, "tests/integration/conftest.py", "pytest --ignore=tests/integration tests",
+     {"tests/unit/test_math.py": "def test_add(): pass\n"}),
+    # Module scope and one-time class setup reset once, not per test.
+    (_FIXTURE.replace("autouse=True", "scope='module', autouse=True"), "tests/conftest.py", "pytest", None),
+    ("import unittest\n\nclass DbTests(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n"
+     "        cls.conn.execute('TRUNCATE TABLE items')\n", "tests/test_models.py", "pytest", None),
+    # TRUNCATE in application code, not in a test hook.
+    ("class Maintenance:\n    def tearDown(self):\n        self.conn.execute('TRUNCATE TABLE items')\n",
+     "app/maintenance.py", "pytest", None),
+    # A hook quoted inside a string registers nothing.
+    ('const snippet = "afterEach(() => { db.query(\'TRUNCATE TABLE items\'); });";\n',
+     "tests/docs.test.ts", "pnpm vitest run", None),
+    ("const snippet = `afterEach(() => { db.query('TRUNCATE TABLE items'); })`;\n",
+     "tests/docs.test.ts", "pnpm vitest run", None),
+    # `truncate` as an ordinary function, not SQL.
+    ("afterEach(() => { truncate(log, 10); text.truncate(); });\n",
+     "tests/log.test.ts", "pnpm vitest run", None),
+    # An unreferenced setup-like file is not loaded by the runner.
+    (_JS_RESET, "tests/db-setup.ts", "pnpm vitest run", None),
+    # Suite-scoped DatabaseCleaner work.
+    ("DatabaseCleaner.strategy = :truncation\nRSpec.configure do |config|\n"
+     "  config.after(:suite) do\n    DatabaseCleaner.clean\n  end\nend\n",
+     "spec/support/database_cleaner.rb", "bundle exec rspec", None),
+])
+def test_one_time_or_unrelated_reset_stays_quiet(tmp_path, monkeypatch, source, path, command, extra):
+    hits, _ = _replay(tmp_path, monkeypatch, source, path, command, extra=extra)
+    assert hits == []
+
+
+def _replay(tmp_path, monkeypatch, source, source_path, command, report_lines=(), extra=None):
     fixture = tmp_path / "per-test-db-reset"
     shutil.copytree(FIXTURE_ROOT / "serial-chain", fixture)
     workflow = fixture / "workflows" / "ci.yml"
@@ -93,6 +185,10 @@ def _replay(tmp_path, monkeypatch, source, source_path, command, report_lines=()
     path = fixture / source_path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(source)
+    for relative, text in (extra or {}).items():
+        target = fixture / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
     responses = fixture / "responses.json"
     data = json.loads(responses.read_text())
     for jobs in data["jobs"].values():

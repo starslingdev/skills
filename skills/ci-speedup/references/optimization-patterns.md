@@ -1220,9 +1220,12 @@ title_template: "Tests reset the database with per-case truncation or flush"
 -->
 
 **Detection:** Look for a function-scoped pytest fixture, unittest teardown,
-Django transaction test case, JavaScript `afterEach` hook, or Rails per-case
-cleanup that truncates tables or flushes the database. A suite-scoped cleanup
-or fixture that rolls back a transaction stays quiet.
+Django transaction test case, JavaScript `beforeEach` or `afterEach` hook (in
+a test file or a configured setup file), or Rails per-case cleanup that
+truncates tables or flushes the database. Count only hooks that the drilled
+job's test command loads: its working directory, selected paths and ignored
+paths decide which suites run. A suite-scoped cleanup or fixture that rolls
+back a transaction stays quiet.
 
 **Sizing:** Source alone gives an unsized lead. Use a profile that isolates
 reset time or a complete per-test teardown table. Multiply the measured
