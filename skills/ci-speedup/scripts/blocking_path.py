@@ -13427,6 +13427,43 @@ def _opt83_card(f: dict[str, Any], catalog_url: str) -> list[str]:
     listing = " · ".join(f"`{_flatten_cell(str(s.get('step')))}` "
                          f"{_num(s.get('p50_s')) or 0:.0f}s" for s in steps)
     ceiling = _num(st.get("ceiling_s")) or 0.0
+    if st.get("kind") == "opt83_database_overlap":
+        recipe = {
+            "compose": ("Start the service before install with `docker compose up -d <db>`. "
+                        "Run `docker compose up --wait <db>` after install and before tests. "
+                        "`--wait` waits for health only when the service has a health check: "
+                        "if it has none, add a `healthcheck` that probes the database "
+                        "(for example `pg_isready`), or keep a bounded readiness probe "
+                        "after the wait. Moving it to job-level `services:` with equivalent "
+                        "settings and a health check is the alternative."),
+            "docker": ("Move the detached database start before install. "
+                       "Keep a bounded health check immediately before tests. "
+                       "Moving it to job-level `services:` with equivalent settings and a "
+                       "health check is the alternative."),
+            "action": ("Check whether the database can use job-level `services:` with "
+                       "equivalent settings, or start it detached before install and "
+                       "wait for health immediately before tests."),
+        }.get(st.get("source"), "")
+        prompt = [
+            "Re-check that dependency installation and database startup are independent.",
+            "Read the workflow and install lifecycle hooks for outputs, files or mounts "
+            "used by the database, and for install hooks that use the database.",
+            recipe, "Keep the same tests and fail the job if the database is unhealthy.",
+            "Compare the wait step and total job time over the same commits.",
+            f"Read the pattern and its guardrails at {url}.",
+            "", *_NO_WEAKENING_LINES, "", *_VERIFICATION_BAR_LINES,
+        ]
+        return [
+            f'<a id="opt83-{fid}"></a>', "",
+            f"**🔀 OPT83 · {title}** - risk **MEDIUM** · {_OPT83_SUMMARY}", "",
+            f"- **Where:** `{wf}` ▸ `{job}`",
+            f"- **Steps that run one after another** (workflow order, p50): {listing}",
+            f"- **Overlap ceiling:** up to {ceiling:g}s (the lesser of measured install and database time).",
+            "- **Runner-minute effect:** unsized (same-runner overlap has not been benchmarked).",
+            f"- **Catalog (background + fix recipe):** {url}", "",
+            "#### 🤖 Prompt for your coding agent (OPT83)", "", "```text",
+            *[_fence_safe(line) for line in prompt], "```", "",
+        ]
     if st.get("kind") == "opt83_separate_jobs":
         setup = _num(st.get("setup_s")) or 0.0
         moved = _flatten_cell(str(st.get("moved_step") or ""))

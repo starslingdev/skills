@@ -7328,6 +7328,30 @@ steps:
 
 The extension sizes merge wait, re-derived from measured step p50s, as up to the serial candidate sum minus the slower of (a) the remaining candidates in the original job and (b) the moved candidate plus measured setup; the aggregator job's own pickup comes off it. Its runner-minute effect is an **added cost** stated as a floor, at least +(duplicated setup) runner-min per run, since the aggregator job and per-job minute rounding add more, and it states that the workflow uses one additional concurrent runner. Public evidence: openclaw/crabbox#2645 split a Windows gate; openclaw/crabbox#1722 moved an all-module pass beside the race job; openclaw/crabbox#1639 moved coverage out of the serial Go job.
 
+**Database startup extension**: when a measured dependency install immediately
+precedes a measured database startup on a drilled job, look for an independent
+official database image in a literal Docker command or readable Compose file,
+or a recognized database setup action. Withhold when Compose builds an image,
+the database mounts files from the install, or the audited configuration
+cannot establish independence. The overlap ceiling is the lesser of the install p50 and the startup p50, including a separate
+measured Compose wait on the same service when present, and an overlap under
+10s is not reported. It leaves runner-minute savings unsized until benchmarked.
+
+For Compose, start the existing service before install with
+`docker compose up -d <db>` and run `docker compose up --wait <db>` after
+install, before tests. `--wait` waits for health only when the service defines
+a `healthcheck`; without one it returns once the container runs, so add a
+`healthcheck` that probes the database (for example `pg_isready`) or keep a
+bounded readiness probe. For a detached container, retain a bounded health check
+after install. Job-level `services:` with equivalent settings can also start
+the database before the first step. Confirm install hooks do not use the
+database and that startup does not read files created by install. Keep the
+same tests and make the health check fail the job when the database is
+unhealthy. Compare both the wait step and job duration on the same commits.
+
+**Public evidence:** [How we made our CI 3x faster](https://glass.ramp.com/news/how-we-made-our-ci-3x-faster)
+describes starting the database while dependencies install.
+
 Parallel steps (changelog 2026-06-25) run the group's children concurrently with an implicit wait at the group's end. Sources: [GitHub changelog](https://github.blog/changelog/2026-06-25-actions-steps-can-now-be-run-in-parallel/) and [workflow syntax: `jobs.<job_id>.steps.parallel`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepsparallel). **Runner caveat**: GitHub-hosted runners support it; on self-hosted runners, run actions/runner 2.336.0 or newer: its release notes list background steps in 2.335.0 and, in 2.336.0, a fix that stops a cancelled background step from affecting the job result. GitHub publishes no minimum runner version for the feature itself. The feature is documented for github.com and GitHub Enterprise Cloud, not GitHub Enterprise Server. At most 10 background steps run at once (more queue for a free slot); a background step's outputs are visible only after a `wait` or `wait-all` that covers it (this audit assumes the same of its `GITHUB_ENV` and `GITHUB_PATH` writes); the syntax is not usable inside composite actions.
 
 **Mandatory guardrail (this pattern is invalid without it)**: the independence checklist above, a CPU and memory headroom check on the runner, and each step keeping its own log so a failure still names its step.

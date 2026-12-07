@@ -23691,6 +23691,185 @@ def _opt83_same_tree(a: str, b: str) -> bool:
     return a == b or a == "." or b == "." or b.startswith(a + "/") or a.startswith(b + "/")
 
 
+_OPT83_DATABASE_IMAGE_RE = _re.compile(
+    r"(?:(?:docker\.io/)?library/)?(?:postgres|mysql|redis)(?::[\w.-]+)?"
+)
+_OPT83_DATABASE_ACTION_RE = _re.compile(
+    r"(?:supercharge/redis-github-action|harmon758/postgresql-action|"
+    r"mirromutth/mysql-action)@[\w.-]+"
+)
+# Below this, a same-runner overlap is noise next to a long pole's run-to-run
+# spread. VERBATIM-SYNC: `verify_report._VR_OPT83_DATABASE_MIN_OVERLAP_S`.
+_OPT83_DATABASE_MIN_OVERLAP_S = 10.0
+_OPT83_OVERLAP_INSTALL_RE = _re.compile(
+    r"(?:npm (?:ci|install)|pnpm install|yarn install|bun install|"
+    r"uv sync|pip install -r [\w./-]+)(?: --(?:frozen-lockfile|ignore-scripts|immutable))*"
+)
+
+
+def _opt83_compose_database(root: Path | None, args: list[str]) -> bool:
+    """Only a single literal service in the default, readable Compose file."""
+    if root is None or not args or not _re.fullmatch(r"[\w.-]+", args[-1]):
+        return False
+    if any(arg not in {"-d", "--wait", "--no-build"} for arg in args[:-1]):
+        return False
+    if not {"--wait", "-d"}.intersection(args[:-1]):
+        return False
+    files = [root / name for name in (
+        "compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"
+    ) if (root / name).exists()]
+    if len(files) != 1 or any(
+        (root / name).exists() for name in (
+            ".env", "compose.override.yaml", "compose.override.yml",
+            "docker-compose.override.yaml", "docker-compose.override.yml"
+        )
+    ):
+        return False
+    import yaml
+
+    try:
+        path = files[0].resolve()
+        if path.parent != root.resolve() or not path.is_file():
+            return False
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, yaml.YAMLError):
+        return False
+    if not isinstance(doc, dict) or set(doc) - {"services", "version", "name"}:
+        return False
+    services = doc.get("services")
+    service = services.get(args[-1]) if isinstance(services, dict) else None
+    # A build, mount, side service, custom entrypoint or external input can
+    # make the install a prerequisite. Only accept the plain image case.
+    return (isinstance(service, dict)
+            and not (set(service) - {"image", "environment", "ports", "healthcheck"})
+            and "${" not in str(service)
+            and bool(_OPT83_DATABASE_IMAGE_RE.fullmatch(str(service.get("image", "")))))
+
+
+def _opt83_database_start(step: dict[str, Any], root: Path | None) -> str | None:
+    action = step.get("uses")
+    if isinstance(action, str):
+        allowed_inputs = {"redis-version", "redis-port", "postgresql version",
+                          "postgresql db", "postgresql user", "postgresql password",
+                          "mysql version", "mysql database", "mysql user", "mysql password"}
+        inputs = step.get("with") or {}
+        if (_OPT83_DATABASE_ACTION_RE.fullmatch(action) and isinstance(inputs, dict)
+                and set(inputs) <= allowed_inputs):
+            return "action"
+        return None
+    run = str(step.get("run") or "").strip()
+    if not _re.fullmatch(r"[\w./:@ =,-]+", run):
+        return None
+    args = run.split()
+    if args[:3] == ["docker", "compose", "up"]:
+        return "compose" if _opt83_compose_database(root, args[3:]) else None
+    if args[:2] != ["docker", "run"] or "-d" not in args:
+        return None
+    # Check every option rather than relying on the image name alone.
+    flags = iter(args[2:-1])
+    for flag in flags:
+        if flag in {"-d", "--rm"}:
+            continue
+        if flag not in {"--name", "-p", "--publish", "-e", "--env"}:
+            return None
+        value = next(flags, None)
+        if not value or value.startswith("-") or (flag in {"-e", "--env"} and "=" not in value):
+            return None
+    return "docker" if _OPT83_DATABASE_IMAGE_RE.fullmatch(args[-1]) else None
+
+
+def _opt83_database_overlap(
+    spec: dict[str, Any], doc: dict[str, Any], root: Path | None,
+    measured: dict[str, tuple[str, float]],
+) -> tuple[list[str], str] | None:
+    top = spec.get("steps")
+    if not isinstance(top, list) or spec.get("services") or spec.get("container"):
+        return None
+    if any("COMPOSE_" in str(scope.get("env") or {}) for scope in (doc, spec)):
+        return None
+    walk = job_walk(spec)
+    names = [_opt79_yaml_step_display(leaf.step) for leaf in walk.leaves]
+    for index, (install, start) in enumerate(zip(top, top[1:])):
+        if not isinstance(install, dict) or not isinstance(start, dict):
+            continue
+        if not _OPT83_OVERLAP_INSTALL_RE.fullmatch(str(install.get("run") or "").strip()):
+            continue
+        if any(set(step) - {"run", "uses", "name", "id", "with", "working-directory"}
+               or "$" in str({k: v for k, v in step.items() if k != "name"})
+               or _opt83_effective_wd(step, spec, doc) != "."
+               or step.get("working-directory") not in (None, ".", "./")
+               for step in (install, start)):
+            continue
+        if any(scope.get("defaults", {}).get("run", {}).get("working-directory")
+               not in (None, ".", "./") for scope in (doc, spec)
+               if isinstance(scope.get("defaults"), dict)
+               and isinstance(scope["defaults"].get("run"), dict)):
+            continue
+        install_name = _opt79_yaml_step_display(install)
+        start_name = _opt79_yaml_step_display(start)
+        if any(names.count(name) != 1 or measured.get(name, ("", 0))[1] <= 0
+               for name in (install_name, start_name)):
+            continue
+        kind = _opt83_database_start(start, root)
+        # A prior container command can already have started the database.
+        if not kind or any(
+            _OPT83_DOCKER_RE.search(str(leaf.step.get("run") or ""))
+            or _OPT83_CONTAINER_ACTION_RE.search(str(leaf.step.get("uses") or ""))
+            or _OPT83_DATABASE_ACTION_RE.fullmatch(str(leaf.step.get("uses") or ""))
+            for step in top[:index] if isinstance(step, dict)
+            for leaf in job_walk({"steps": [step]}).leaves
+        ):
+            continue
+        step_names = [install_name, start_name]
+        # Count a separately measured readiness step only when it immediately
+        # follows the start and explicitly waits on the same Compose service.
+        start_args = str(start.get("run") or "").split()
+        if kind == "compose" and "--wait" not in start_args and index + 2 < len(top):
+            wait = top[index + 2]
+            if isinstance(wait, dict):
+                wait_args = str(wait.get("run") or "").split()
+                if (wait_args == ["docker", "compose", "up", "--wait", start_args[-1]]
+                        and not set(wait) - {"run", "name", "id"}):
+                    wait_name = _opt79_yaml_step_display(wait)
+                    if names.count(wait_name) == 1 and measured.get(wait_name, ("", 0))[1] > 0:
+                        step_names.append(wait_name)
+        install_s, *database_s = [measured[name][1] for name in step_names]
+        if min(install_s, sum(database_s)) < _OPT83_DATABASE_MIN_OVERLAP_S:
+            return None
+        return step_names, kind
+    return None
+
+
+def _opt83_database_finding(
+    overlap: tuple[list[str], str], measured: dict[str, tuple[str, float]],
+    wf: str, job: str, yaml_key: str, pole: dict[str, Any], index: int,
+) -> dict[str, Any]:
+    step_names, source = overlap
+    install_s, *database_s = [measured[name][1] for name in step_names]
+    ceiling = round(min(install_s, sum(database_s)), 1)
+    evidence = "Dependency installation and database startup run in sequence on the same runner."
+    f = _new_finding(
+        "OPT83", "MEDIUM", "Test database startup waits for dependency installation",
+        wf, job, evidence, _OPT83_FIX_STRATEGY, _catalog_anchor("OPT83", _OPT83_TITLE),
+        index, size_note=f"Up to {ceiling:g}s of overlap from measured step timings.",
+        realization="none",
+    )
+    f.update(
+        pattern_class="structural", sizing_basis="uncredited", risk="MEDIUM",
+        runner_min_unsized_reason="the overlap has not been benchmarked on the same runner",
+        guardrail="Keep the same tests and fail the job if the database is unhealthy.",
+        rollout="Compare the wait step and total job time over the same commits.",
+        independent_steps={
+            "kind": "opt83_database_overlap", "source": source, "job": job,
+            "yaml_job": yaml_key, "workflow_file": wf, "pole_check": pole.get("check"),
+            "steps": [{"step": name, "category": measured[name][0],
+                       "p50_s": measured[name][1]} for name in step_names],
+            "ceiling_s": ceiling,
+        },
+    )
+    return f
+
+
 def _detect_opt83_parallel_steps(
     poles: list[dict[str, Any]],
     wf_docs: dict[str, Any],
@@ -23699,6 +23878,7 @@ def _detect_opt83_parallel_steps(
     withheld: dict[str, int] | None = None,
     withheld_candidates: list[dict[str, Any]] | None = None,
     seen: "set[tuple[str, str]] | None" = None,
+    *, root: Path | None = None,
 ) -> list[dict[str, Any]]:
     """OPT83: on a drilled long pole, two or more compute steps that run one
     after another and that the workflow YAML shows to be independent. Uncredited.
@@ -23780,17 +23960,16 @@ def _detect_opt83_parallel_steps(
             continue
         qualifying = {n for n, (c, d) in measured.items()
                       if _opt83_step_qualifies(n, c, d, job_p50)}
-        if len(qualifying) < 2:
-            _no("fewer_than_two_qualifying_steps", wf, job, n=len(qualifying))
-            continue
         doc = wf_docs.get(wf) if isinstance(wf_docs, dict) else None
         jobs = doc.get("jobs") if isinstance(doc, dict) else None
         if not isinstance(jobs, dict):
-            _no("workflow_yaml_unavailable", wf, job)
+            _no("workflow_yaml_unavailable" if len(qualifying) >= 2 else
+                "fewer_than_two_qualifying_steps", wf, job)
             continue
         hit = _opt83_match_yaml_job(jobs, job)
         if hit is None:
-            _no("pole_job_not_matched_in_yaml", wf, job)
+            _no("pole_job_not_matched_in_yaml" if len(qualifying) >= 2 else
+                "fewer_than_two_qualifying_steps", wf, job)
             continue
         yaml_key, spec = hit
         walk = job_walk(spec)
@@ -23799,7 +23978,16 @@ def _detect_opt83_parallel_steps(
             # one of them writes the build tree, starts a server or sets
             # GITHUB_ENV cannot be ruled out: the independence read is
             # incomplete. Held back with the scan's reason, never reported.
-            _no("job_has_an_unreadable_parallel_group", wf, job)
+            _no("job_has_an_unreadable_parallel_group" if len(qualifying) >= 2 else
+                "fewer_than_two_qualifying_steps", wf, job)
+            continue
+        overlap = _opt83_database_overlap(spec, doc, root, measured)
+        if overlap:
+            out.append(_opt83_database_finding(
+                overlap, measured, wf, job, yaml_key, p, start_idx + len(out) + 1))
+            continue
+        if len(qualifying) < 2:
+            _no("fewer_than_two_qualifying_steps", wf, job, n=len(qualifying))
             continue
         names = [_opt79_yaml_step_display(lf.step) for lf in walk.leaves]
         by_name: dict[str, list[int]] = {}
@@ -40573,7 +40761,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                 [_o83_pole], _wf_docs, crit_by_wf, _o83_next,
                 withheld=findings_doc.setdefault("opt83_withheld_by_gate", {}),
                 withheld_candidates=findings_doc.setdefault(_OPT83_WITHHELD_DOC_KEY, []),
-                seen=_o83_seen)
+                seen=_o83_seen, root=root)
         except Exception as e:  # noqa: BLE001 — never take the data pass down
             _o83_p = _o83_pole if isinstance(_o83_pole, dict) else {}
             _o83_wf = str(_o83_p.get("workflow_file") or "")
