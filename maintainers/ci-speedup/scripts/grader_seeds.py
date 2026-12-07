@@ -86,6 +86,7 @@ TRIAGE_ALLOWLIST = {
     "every data-driven finding carries a measured signal (no unsupported claims)": AUTO_SEED,       # check_data_driven_have_signal
     "OPT13 build-in-script findings retain measured safety provenance": AUTO_SEED,
     "OPT106 runtime-loader findings retain measured pole provenance": AUTO_SEED,
+    "test schema-build evidence matches the captured job": AUTO_SEED,       # check_test_schema_build
     "report drills every gating pole, each with a hand-off prompt": AUTO_SEED,                      # check_speed_poles_complete
     "aggregation-gate poles tell the upstream story, never an optimize-this prompt": AUTO_SEED,    # check_aggregation_gate_poles_never_prescribe
     "each rendered pole's drill belongs to its own job (no cross-job log leak)": AUTO_SEED,         # check_pole_drill_belongs_to_its_job
@@ -226,6 +227,7 @@ CHECK_CLASS = {
     "every data-driven finding carries a measured signal (no unsupported claims)": "estimated-not-measured",  # exact match
     "OPT13 build-in-script findings retain measured safety provenance": "fabricated-or-unsupported-finding",
     "OPT106 runtime-loader findings retain measured pole provenance": "fabricated-or-unsupported-finding",
+    "test schema-build evidence matches the captured job": "fabricated-or-unsupported-finding",
     "report drills every gating pole, each with a hand-off prompt": "missing-second-pole-or-finding",  # a required pole/finding is missing
     "aggregation-gate poles tell the upstream story, never an optimize-this prompt": "prescribed-a-fix",  # an "optimize this step" prompt over a `needs:`-only success sink that runs no work
     "each rendered pole's drill belongs to its own job (no cross-job log leak)": "fabricated-or-unsupported-finding",  # a drill misattributed to the wrong job's evidence

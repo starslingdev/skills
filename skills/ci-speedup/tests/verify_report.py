@@ -4468,6 +4468,57 @@ def _vr_gate_counts(cp: dict) -> tuple[dict, int]:
     return present, n
 
 
+def _chain_headroom_s(facts: list[dict]) -> float:
+    """Median over per-PR chain facts of max(chain_s - runner_up_s, 0).
+
+    The headroom a whole `needs:` chain has over the next-longest competing
+    path: what the renderer's chain Bottom line and every chain member's
+    "What a change here can buy" figure may claim at most.
+    """
+    wins = sorted(max(float(f.get("chain_s") or 0.0)
+                      - float(f.get("runner_up_s") or 0.0), 0.0) for f in facts)
+    mid = len(wins) // 2
+    if not wins:
+        return 0.0
+    return wins[mid] if len(wins) % 2 else (wins[mid - 1] + wins[mid]) / 2.0
+
+
+# The renderer's chain Bottom lines (chained and queue-divergent arms) size the
+# whole chain, not one check: "fixing the whole chain is worth up to **~X**".
+_CHAIN_BOTTOM_LINE_RE = re.compile(r"fixing the whole chain is worth up to", re.IGNORECASE)
+# The chain's own figure. A stamped queue/work commit wall appends "The biggest
+# credited code finding removes **~X**" to the same line, and the generic
+# headline parser reads that figure first, so the chain bound parses this one.
+_CHAIN_BOTTOM_WIN_RE = re.compile(
+    r"fixing the whole chain is worth up to\s+\*\*~\s*([0-9hms \u00a0]+?)\*\*",
+    re.IGNORECASE)
+
+
+def _is_chain_member(check: str, facts: list[dict]) -> bool:
+    """True when `check` is a stage of any per-PR chain fact."""
+    want = _cmp_name(check)
+    return any(_cmp_name(str(member)) == want
+               for fact in facts for member in _as_list(fact.get("chain")))
+
+
+def _chain_bottom_line_bound(name: str, bottom: str, facts: list[dict], lead: str) -> Check:
+    """Bound a chain Bottom line's own figure by the chain headroom."""
+    chain_win = _CHAIN_BOTTOM_WIN_RE.search(bottom)
+    rendered = _parse_clock_to_s(chain_win.group(1)) if chain_win else None
+    if rendered is None:
+        return Check(name, False,
+                     "chain Bottom line rendered without a parseable chain win figure")
+    headroom = _chain_headroom_s(facts)
+    if rendered > headroom + 0.5:
+        return Check(name, False,
+                     f"Bottom-line chain win {_fmt_clock(rendered)} exceeds the re-derived "
+                     f"chain headroom {_fmt_clock(headroom)} (median per-PR chain_s - "
+                     "runner_up_s)")
+    return Check(name, True,
+                 f"{lead}Bottom-line chain win {_fmt_clock(rendered)} <= chain headroom "
+                 f"{_fmt_clock(headroom)}")
+
+
 def _verify_per_pr_floor_split(
     name: str, report: str, cp: dict, data: dict | None = None,
 ) -> Check | None:
@@ -4482,6 +4533,11 @@ def _verify_per_pr_floor_split(
     stamp = str(cp.get("critical_path_check") or "")
     bottom = next((line for line in report.splitlines() if "**Bottom line.**" in line), "")
     bottom_s = _headline_win_s(bottom)
+    # A chain Bottom line's win is the chain's headroom over the next competing
+    # path. It is bounded below by the chain facts, so it is never bound to a
+    # finding whose own win only happens to round to the same clock.
+    chain_facts = [f for f in _as_list(cp.get("chain_facts")) if isinstance(f, dict)]
+    chain_bottom = bool(_CHAIN_BOTTOM_LINE_RE.search(bottom)) and bool(chain_facts)
     # A bimodal crown sizes the slow share of Long pole 1, not the blended-p50
     # critical_path_check. Bind the split to that rendered pole before applying
     # the ordinary critical-path fallback below.
@@ -4492,7 +4548,8 @@ def _verify_per_pr_floor_split(
     populations = _as_list(cp.get("populations"))
     completeness = _as_list(cp.get("population_check_runs_complete"))
     completion_aligned = len(completeness) == len(populations) and bool(populations)
-    if data is not None and bottom_s is not None and completion_aligned:
+    if (data is not None and bottom_s is not None and completion_aligned
+            and not chain_bottom):
         crowned = [
             f for f in _as_list(_as_dict(data).get("findings"))
             if isinstance(f, dict)
@@ -4513,7 +4570,10 @@ def _verify_per_pr_floor_split(
             resolved: list[str] = []
             for affected in _as_list(finding.get("affected_jobs")):
                 job_key = str(affected or "")
-                direct = [name for name in sampled if _cmp_name(name) == _cmp_name(job_key)]
+                # Check-run names are case-sensitive: OPT25's suffix-family
+                # label `Integration Test` is not the plain job `Integration test`.
+                direct = [name for name in sampled
+                          if _strip_scope(name).strip() == _strip_scope(job_key).strip()]
                 if direct:
                     resolved.extend(direct)
                     continue
@@ -4621,6 +4681,16 @@ def _verify_per_pr_floor_split(
         expected.append(
             f"unknown on {legacy_unknown_n} of {total_n} PRs with a missing sibling observation")
     missing = [claim for claim in expected if claim not in report]
+    if missing and chain_bottom and _is_chain_member(stamp, chain_facts) and not any(
+            "Per-PR split:" in body for _wf, check, body in _pole_header_sections(report)
+            if _cmp_name(check) == target):
+        # A chain member's pole renders the chain-stage note, not a per-PR
+        # sibling split (the chain-member figure is bounded by the chain
+        # headline check). The Bottom line it crowns is the chain's, so the
+        # chain headroom is the bound that applies.
+        return _chain_bottom_line_bound(
+            name, bottom, chain_facts,
+            f"stamped chain member `{_strip_scope(stamp)}` renders no per-PR split; ")
     if missing:
         return Check(name, False,
                      "per-PR sibling-floor split disagrees with populations; missing: "
@@ -4629,6 +4699,10 @@ def _verify_per_pr_floor_split(
     rendered = _headline_win_s(bottom)
     if rendered is None:
         return Check(name, False, "per-PR split rendered without a parseable Bottom-line win")
+    if chain_bottom:
+        return _chain_bottom_line_bound(
+            name, bottom, chain_facts,
+            f"per-PR split matches {total_n} sampled populations and ")
     if rendered > max_saving + 0.5:
         return Check(name, False,
                      f"Bottom-line win {_fmt_clock(rendered)} exceeds the independently re-derived "
@@ -5619,11 +5693,7 @@ def check_headline_chain_matches_stamp(report: str, findings_path: Path | None,
     # whole-chain-zeroed re-walk, so a co-longest competitor nets a PR's win to
     # 0). Never read from `chain_summary` (the renderer's input must not vouch
     # for itself) and never from the rendered text (L1).
-    wins = sorted(max(float(f.get("chain_s") or 0.0)
-                      - float(f.get("runner_up_s") or 0.0), 0.0) for f in facts)
-    _wmid = len(wins) // 2
-    win_bound = (wins[_wmid] if len(wins) % 2 else
-                 (wins[_wmid - 1] + wins[_wmid]) / 2.0) if wins else 0.0
+    win_bound = _chain_headroom_s(facts)
     # Cell 3c: a modal member with its own rendered Long pole section must
     # carry the chain-stage role — a serialized member framed as concurrent is
     # the contradiction this whole model exists to kill.
@@ -11208,6 +11278,10 @@ def _opt82_card_where_keys(card: str) -> set[tuple[str, str]]:
 # pin every copy equal to its source).
 _VR_OPT83_MIN_SHARE = 0.15
 _VR_OPT83_MIN_STEP_S = 20.0
+# VERBATIM-SYNC: `collect_runs._OPT83_DATABASE_MIN_OVERLAP_S`.
+_VR_OPT83_DATABASE_MIN_OVERLAP_S = 10.0
+_VR_OPT83_DATABASE_UNSIZED_LINE = ("- **Runner-minute effect:** unsized (same-runner "
+                                   "overlap has not been benchmarked).")
 _VR_OPT83_COMPUTE_CATEGORIES = frozenset({"build", "test", "scan", "package"})
 _VR_OPT83_NOT_COMPUTE_RE = re.compile(
     r"\b(sleep|sleeping|wait|waits|waiting|wait-all|cancel)\b", re.I)
@@ -11330,6 +11404,7 @@ def check_opt83_parallel_steps(report: str, findings_path: Path | None) -> Check
         ids.add(cid)
         st = _as_dict(f.get("independent_steps"))
         separate = st.get("kind") == "opt83_separate_jobs"
+        database = st.get("kind") == "opt83_database_overlap"
         wc = _num(f.get("wall_clock_p50_s"))
         if wc and not separate:
             bad.append(f"{fid}: OPT83 carries wall_clock_p50_s {wc} - it is uncredited")
@@ -11340,10 +11415,10 @@ def check_opt83_parallel_steps(report: str, findings_path: Path | None) -> Check
         if f.get("sizing_basis") != expected_basis:
             bad.append(f"{fid}: OPT83 sizing_basis {f.get('sizing_basis')!r}, "
                        f"not {expected_basis!r}")
-        if st.get("kind") not in {"opt83_independent_steps", "opt83_separate_jobs"}:
+        if st.get("kind") not in {"opt83_independent_steps", "opt83_separate_jobs", "opt83_database_overlap"}:
             bad.append(f"{fid}: missing its opt83_independent_steps block")
             continue
-        if not separate:
+        if not separate and not database:
             ind = _as_dict(st.get("independence"))
             missing = [k for k in _VR_OPT83_INDEPENDENCE_KEYS if ind.get(k) is not True]
             if missing:
@@ -11379,12 +11454,24 @@ def check_opt83_parallel_steps(report: str, findings_path: Path | None) -> Check
             if _num(s.get("p50_s")) != d:
                 bad.append(f"{fid}: step `{sn}` p50 {s.get('p50_s')!r} != the pole's "
                            f"measured {d}")
-            if not _vr_opt83_step_qualifies(sn, str(ps.get("category") or ""), d,
-                                            job_p50):
+            if not database and not _vr_opt83_step_qualifies(
+                    sn, str(ps.get("category") or ""), d, job_p50):
                 bad.append(f"{fid}: step `{sn}` ({ps.get('category')}, {d}s of "
                            f"{job_p50}s) does not qualify as a candidate")
             p50s.append(d)
-        if separate and len(p50s) >= 2:
+        if database:
+            want = round(min(p50s[0], sum(p50s[1:])), 1) if len(p50s) in (2, 3) else 0.0
+            # The install comes first and the database steps follow it: the
+            # ceiling is only re-derivable in the order the job ran them.
+            order = [list(stamped).index(n) for n in names if n in stamped]
+            if order != sorted(order):
+                bad.append(f"{fid}: database overlap steps are not in workflow order")
+            if (want < _VR_OPT83_DATABASE_MIN_OVERLAP_S or st.get("source") not in {"compose", "docker", "action"}
+                    or (len(cand) == 3 and st.get("source") != "compose")
+                    or any(d <= 0 for d in p50s) or wc is not None
+                    or not f.get("runner_min_unsized_reason")):
+                bad.append(f"{fid}: database overlap requires measured install and startup with no credit")
+        elif separate and len(p50s) >= 2:
             moved = str(st.get("moved_step") or "")
             moved_s = next((d for name, d in zip(names, p50s) if name == moved), None)
             setup_s = _num(st.get("setup_s"))
@@ -11441,7 +11528,13 @@ def check_opt83_parallel_steps(report: str, findings_path: Path | None) -> Check
                 bad.append(f"{fid}: its anchor is named outside its own section")
                 break
         flat = " ".join(body.split())
-        if separate:
+        if database:
+            for text in (f"up to {want:g}s (the lesser of measured install and database time)",
+                         "fail the job if the database is unhealthy",
+                         _VR_OPT83_DATABASE_UNSIZED_LINE):
+                if text not in flat:
+                    bad.append(f"{fid}: database overlap card is missing {text}")
+        elif separate:
             effect = _as_dict(f.get("runner_minute_effect"))
             added = _num(effect.get("runner_min_per_run")) or 0.0
             for need, what in (
@@ -11458,19 +11551,20 @@ def check_opt83_parallel_steps(report: str, findings_path: Path | None) -> Check
                 if need not in flat:
                     bad.append(f"{fid}: separate-job card is missing {what}")
             continue
-        # The label sits on the line that states the bound: the prompt's copy of
-        # it does not label a bare number on the card.
-        bound_line = next((" ".join(ln.split()) for ln in body.splitlines()
-                           if f"up to {want:.0f}s sooner" in ln), "")
-        if bound_line and " ".join(_VR_OPT83_SIZING_LABEL.split()) not in bound_line:
-            bad.append(f"{fid}: card is missing its label beside the upper bound")
-        for need, what in ((f"up to {want:.0f}s sooner", "the upper bound"),
-                           (" ".join(_VR_OPT83_SIZING_LABEL.split()), "its label"),
-                           (" ".join(_VR_OPT83_RAIL.split()), "the parallel: rail"),
-                           (" ".join(_VR_OPT83_RUNNER_CAVEAT.split()),
-                            "the runner caveat")):
-            if need not in flat:
-                bad.append(f"{fid}: card is missing {what}")
+        if not database:
+            # The label sits on the line that states the bound: the prompt's copy of
+            # it does not label a bare number on the card.
+            bound_line = next((" ".join(ln.split()) for ln in body.splitlines()
+                               if f"up to {want:.0f}s sooner" in ln), "")
+            if bound_line and " ".join(_VR_OPT83_SIZING_LABEL.split()) not in bound_line:
+                bad.append(f"{fid}: card is missing its label beside the upper bound")
+            for need, what in ((f"up to {want:.0f}s sooner", "the upper bound"),
+                               (" ".join(_VR_OPT83_SIZING_LABEL.split()), "its label"),
+                               (" ".join(_VR_OPT83_RAIL.split()), "the parallel: rail"),
+                               (" ".join(_VR_OPT83_RUNNER_CAVEAT.split()),
+                                "the runner caveat")):
+                if need not in flat:
+                    bad.append(f"{fid}: card is missing {what}")
         # The measured facts the card restates (each step's p50, the pole's own
         # decomposed p50) and the labelled upper bound. Anything else is a number
         # nobody measured.
@@ -11503,7 +11597,10 @@ def check_opt83_parallel_steps(report: str, findings_path: Path | None) -> Check
         if others:
             bad.append(f"{fid}: card carries duration(s) {others} other than the "
                        f"candidate steps' p50s, the pole's {job_p50:.0f}s and the {want:.0f}s upper bound")
-        if re.search(r"\bsaves?\b|\*\*Saving:\*\*|min/mo|runner-minute", flat, re.I):
+        # The database card's one runner-minute line states it is unsized.
+        claim_text = (flat.replace(_VR_OPT83_DATABASE_UNSIZED_LINE, "", 1)
+                      if database else flat)
+        if re.search(r"\bsaves?\b|\*\*Saving:\*\*|min/mo|runner-minute", claim_text, re.I):
             bad.append(f"{fid}: card claims a saving")
         # A share is a saving claim too ("~40% faster"), and none is measured.
         pct = re.findall(r"(?<![\w.])\d+(?:\.\d+)?\s?%", unquoted)
@@ -11535,7 +11632,7 @@ _VR_OPT84_INSTALL_CATEGORY = "install"
 _VR_OPT84_INSTALL_MIN_SHARE = 0.15
 _VR_OPT84_TEST_CATEGORY = "test"
 _VR_OPT84_TEST_MIN_SHARE = 0.15
-_VR_OPT84_ROWS = frozenset({"prettier", "eslint", "tsc", "install", "test"})
+_VR_OPT84_ROWS = frozenset({"prettier", "eslint", "tsc", "install", "test", "oxlint"})
 _VR_OPT84_FITS = frozenset({"drop-in", "dual-run", "deferred_to_opt82"})
 # The ESLint fits that raise severity and risk to HIGH (collect_runs'
 # `_opt84_finding`: a live ESLint row, i.e. one not deferred to OPT82).
@@ -11589,16 +11686,45 @@ _VR_OPT84_INSTALL_RECIPE = (
 _VR_OPT84_REPLACEMENT = "is the native replacement"
 _VR_OPT84_TEST_REPLACEMENT = "changes both the runner and the runtime under test"
 _VR_OPT84_SOURCE_NAME = {"prettier": "Prettier", "eslint": "ESLint", "tsc": "tsc",
-                         "install": "npm / pnpm / Yarn install", "test": "Vitest / Jest"}
+                         "install": "npm / pnpm / Yarn install", "test": "Vitest / Jest",
+                         "oxlint": "oxlint"}
 _VR_OPT84_TARGET_NAME = {"prettier": "oxfmt", "eslint": "oxlint",
                          "tsc": "TypeScript 7 (`typescript@^7`)",
-                         "install": "`bun install`", "test": "`bun test`"}
+                         "install": "`bun install`", "test": "`bun test`",
+                         "oxlint": "`bun lint`"}
+# The renderer's `_OPT84_UNRANGED_ROWS`, `_OPT84_TEST_FAILURE_CLASSES`,
+# `_OPT84_OXLINT_RECIPE`, `_OPT84_BUN_ROWS` and `_OPT84_PRERELEASE_RAIL`, copied.
+_VR_OPT84_UNRANGED_ROWS = frozenset({"test", "oxlint"})
+_VR_OPT84_TEST_FAILURE_CLASSES = (
+    "Side-by-side failures: classify each failure that differs between the two "
+    "runners as (a) a runner incompatibility (an API, mock, environment or setup "
+    "the new runner handles differently), kept on the old runner in its own step "
+    "until it matches, or (b) a real leak or an order dependency that the faster "
+    "runner or the random order exposes (a test that asserts state before an "
+    "earlier test's request has arrived, or module state shared between files). "
+    "Fix (b) in the test, never by retries, longer timeouts or skips")
+_VR_OPT84_OXLINT_RECIPE = (
+    "Lint swap, side by side: `bun lint` reads the existing `.oxlintrc.json`, its "
+    "`jsPlugins` and the inline suppressions. In a scratch copy of the tree, strip "
+    "every inline suppression, run oxlint and `bun lint --no-script` there with the "
+    "same flags, and diff the two problem sets by file, line and rule, not only "
+    "their counts; settle every problem only one linter reports before oxlint "
+    "goes. Keep `--deny-warnings` or `--max-warnings` the same on both sides, and "
+    "run `bun lint --no-script --doctor` to list the configured rules Bun does not run")
+_VR_OPT84_BUN_ROWS = frozenset({"oxlint", "test"})
+_VR_OPT84_PRERELEASE_RAIL = (
+    "Pre-release Bun: if the Bun feature this swap needs exists only in a "
+    "pre-release build, pin that exact version (never a moving canary tag) for "
+    "the steps that use it, keep installs and builds on the stable release, and "
+    "record the files to delete (the pin and the setup it added) when a stable "
+    "release catches up")
 _VR_OPT84_PUBLISHED_RANGE = {
     "prettier": "~4-30×",
     "eslint": "~8-20×",
     "tsc": "8-12× (vendor-stated)",
     "install": "5-21× in CI (vendor-stated)",
     "test": "no suite-wide range established",
+    "oxlint": "no published range established",
 }
 _VR_OPT84_DOCS_URLS = {
     "prettier": "https://oxc.rs/docs/guide/usage/formatter.html",
@@ -11606,6 +11732,7 @@ _VR_OPT84_DOCS_URLS = {
     "tsc": "https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/",
     "install": "https://bun.com/docs/pm/cli/install",
     "test": "https://bun.com/docs/test",
+    "oxlint": "https://bun.com/docs/lint",
 }
 _VR_OPT84_MIGRATION_DOCS_URLS = {
     "prettier": "https://oxc.rs/docs/guide/usage/formatter/migrate-from-prettier.html",
@@ -11613,6 +11740,7 @@ _VR_OPT84_MIGRATION_DOCS_URLS = {
     "tsc": None,
     "install": "https://bun.com/docs/pm/lockfile",
     "test": "https://bun.com/docs/guides/test/migrate-from-jest",
+    "oxlint": "https://bun.com/guides/lint/migrate-from-oxlint",
 }
 # The test row's leaf must run one pass of the suite (collect_runs'
 # `_opt84_test_runs_no_suite` and the row's `binaries` flags).
@@ -12230,6 +12358,15 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                 if any(re.match(r"^\s*(?:\S+/)?bun\s+test(?:\s|$)", str(leaf))
                        for leaf in _as_list(ts.get("resolved_leaves"))):
                     bad.append(f"{fid}: test runner swap on a step already running bun test")
+            # The oxlint row: always the side-by-side problem-set diff, and never
+            # on a step whose own leaves already run Bun's linter.
+            if row == "oxlint":
+                if fit != "dual-run":
+                    bad.append(f"{fid}: oxlint row fit {fit!r}; the engine stamps the "
+                               "oxlint row a dual-run (the problem-set diff)")
+                if any(re.match(r"^\s*(?:\S+/)?bun\s+lint(?:\s|$)", str(leaf))
+                       for leaf in _as_list(ts.get("resolved_leaves"))):
+                    bad.append(f"{fid}: oxlint row on a step already running `bun lint`")
             # A drop-in is re-derived from the scan facts the engine read: any
             # fact that makes the swap lossy contradicts it.
             if fit == "drop-in" and isinstance(tal, dict):
@@ -12351,6 +12488,20 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
             bad.append(f"{fid}: card's install recipe is "
                        + ("missing beside its install row" if has_install
                           else "present without an install row"))
+        has_oxlint = "oxlint" in rows0
+        if (" ".join(_VR_OPT84_OXLINT_RECIPE.split()) in flat) != has_oxlint:
+            bad.append(f"{fid}: card's oxlint recipe is "
+                       + ("missing beside its oxlint row" if has_oxlint
+                          else "present without an oxlint row"))
+        has_bun = bool(set(rows0) & _VR_OPT84_BUN_ROWS)
+        if (" ".join(_VR_OPT84_PRERELEASE_RAIL.split()) in flat) != has_bun:
+            bad.append(f"{fid}: card's pre-release Bun rail is "
+                       + ("missing beside its Bun row" if has_bun
+                          else "present without a Bun row"))
+        if (" ".join(_VR_OPT84_TEST_FAILURE_CLASSES.split()) in flat) != has_test:
+            bad.append(f"{fid}: card's side-by-side failure classes are "
+                       + ("missing beside its test runner row" if has_test
+                          else "present without a test runner row"))
         if has_test and not all(clause in flat for clause in (
                 "Bun changes the runtime under test",
                 "file counts, test counts, skips and failures",
@@ -12398,7 +12549,7 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                                    else _VR_OPT84_REPLACEMENT)
                     if row == "test":
                         replacement = _VR_OPT84_TEST_REPLACEMENT
-                    suffix = "" if row == "test" else " (published range"
+                    suffix = "" if row in _VR_OPT84_UNRANGED_ROWS else " (published range"
                     if f"{tgt} {replacement}{suffix}" not in tline:
                         bad.append(f"{fid}: card's {row!r} row does not name {tgt} "
                                    f"{replacement!r}")
@@ -12425,7 +12576,8 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
             if mig and f"migration guide: {mig}" not in flat:
                 bad.append(f"{fid}: card is missing the migration guide for {row!r}")
             rng = _VR_OPT84_PUBLISHED_RANGE.get(row)
-            if rng and (rng if row == "test" else f"published range {rng}") not in flat:
+            if rng and (rng if row in _VR_OPT84_UNRANGED_ROWS
+                        else f"published range {rng}") not in flat:
                 bad.append(f"{fid}: card is missing the published range for {row!r}")
         # Names and commands are repo text, not duration claims: they come out
         # before the scan. Anything else with a time unit must be the step's or
@@ -13640,6 +13792,9 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
             # job name matches, and the lane-isolation check independently
             # requires zero merge-gate wall-clock credit and a rendered tag.
             continue
+        if pat == "OPT116":
+            # The separate schema-build check requires the explicitly uncredited estimate.
+            continue
         if pat in {"OPT13", "OPT82", "OPT106"}:
             # Numberless BY DESIGN, not valueless: the engine's `_on_pole_job`
             # keeps these benchmark-first cards on their drilled-pole jobs (the
@@ -13699,6 +13854,61 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
                      "framed in 'Also noticed' as valueless off-path minor cleanup — a "
                      "self-contradiction: " + "; ".join(sorted(set(offenders))))
     return Check(name, True, "no valueless all-pole-job finding framed as off-path cleanup")
+
+
+def check_test_schema_build(report: str, findings_path: Path | None = None) -> Check:
+    """Bind the schema-build ceiling and quoted boundaries to the captured job."""
+    name = "test schema-build evidence matches the captured job"
+    if not findings_path:
+        return Check(name, True, "no findings", skipped=True)
+    try:
+        data = _as_dict(json.loads(findings_path.read_text(encoding="utf-8")))
+    except (OSError, json.JSONDecodeError):
+        return Check(name, True, "findings unreadable", skipped=True)
+    findings = [f for f in _as_list(data.get("findings"))
+                if _as_dict(f).get("pattern") == "OPT116"]
+    if not findings:
+        return Check(name, True, "no test schema-build findings", skipped=True)
+    appendix = _section(report, "Also noticed")
+    for f in findings:
+        fact = _as_dict(f.get("test_schema_build"))
+        seconds = _num(fact.get("seconds"))
+        migrations = fact.get("migrations")
+        workers = fact.get("worker_databases")
+        if (not seconds or seconds <= 0 or type(migrations) is not int or migrations < 0
+                or type(workers) is not int or workers < 0
+                or _num(f.get("modeled_step_saving_ceiling_s")) != seconds
+                or f.get("runner_min_saving") is not None
+                or f.get("wall_clock_p50_s") is not None):
+            return Check(name, False, "OPT116 credits or misstates its schema-build ceiling")
+        block = next((part for part in appendix.split("<details>")
+                      if "<summary><strong>OPT116 " in part), "")
+        evidence = f"{migrations} migration applications observed"
+        if workers:
+            evidence += f" across {workers} worker databases"
+        if f"Measured schema build: {seconds:.1f}s. {evidence}" not in block:
+            return Check(name, False, "OPT116 omits its schema-build duration or counts")
+        bounds = [fact.get("start_line"), fact.get("end_line")]
+        matching_fences = re.findall(
+            '\\*\\*Schema-build boundaries \\(captured log\\):\\*\\*\\s+```text\\n(.*?)\\n```',
+            block, flags=re.DOTALL)
+        if (not all(isinstance(bound, str) and bound.strip() for bound in bounds)
+                or not any(all(bound in fence.splitlines() for bound in bounds)
+                           for fence in matching_fences)):
+            return Check(name, False, "OPT116's quoted boundaries differ from its recorded log evidence")
+        bundle = _as_dict(data.get("data_bundle"))
+        entries = [entry for entry in _as_list(bundle.get("logs"))
+                   if _as_dict(entry).get("job_id") == fact.get("job_id")]
+        if len(entries) == 1 and bundle.get("logs_dir") and entries[0].get("file"):
+            log_path = Path(str(bundle["logs_dir"])) / Path(str(entries[0]["file"])).name
+            if log_path.is_file():
+                from hashlib import sha256
+                observed = {sha256(line.encode()).hexdigest() for line in
+                            log_path.read_text(encoding="utf-8").splitlines()}
+                expected = {fact.get("start_line_sha256"), fact.get("end_line_sha256")}
+                if len(expected) != 2 or not expected <= observed:
+                    return Check(name, False, "OPT116's boundaries are missing from the captured job log")
+    return Check(name, True, "schema-build ceilings and log statements agree")
 
 
 # --- #2: rendered per-workflow gate frequency must match the populations re-derivation -----------
@@ -19400,6 +19610,7 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_data_driven_have_signal(findings_path),
         check_opt13_build_in_script_provenance(findings_path),
         check_opt106_runtime_loader_provenance(findings_path),
+        check_test_schema_build(report, findings_path),
         check_speed_poles_complete(report, findings_path),
         check_non_pr_step_drill_source(report, findings_path),
         check_unexplained_spend_rows(report, findings_path),

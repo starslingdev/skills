@@ -1206,6 +1206,53 @@ and before the first Go command.
 
 ---
 
+### OPT120 — Tests reset the database with per-case truncation or flush
+
+<!-- METADATA
+pattern: OPT120
+impact: MEDIUM
+class: data-driven
+detector: per-test-db-reset
+risk: MEDIUM
+affected_files: "**/conftest.py,**/test_*.py,**/*.test.*,**/*.spec.*,spec/*.rb"
+fix_strategy: keep-test-isolation-with-cheaper-database-resets
+title_template: "Tests reset the database with per-case truncation or flush"
+-->
+
+**Detection:** Look for a function-scoped pytest fixture, unittest teardown,
+Django transaction test case, JavaScript `beforeEach` or `afterEach` hook (in
+a test file or a configured setup file), or Rails per-case cleanup that
+truncates tables or flushes the database. Count only hooks that the drilled
+job's test command loads: its working directory, selected paths and ignored
+paths decide which suites run. A suite-scoped cleanup or fixture that rolls
+back a transaction stays quiet.
+
+**Sizing:** Source alone gives an unsized lead. Use a profile that isolates
+reset time or a complete per-test teardown table. Multiply the measured
+per-test average by this run's test count. Treat combined teardown time as
+a ceiling when it includes other cleanup. Leave savings uncredited until a
+paired CI run compares the two reset strategies.
+
+**Options, from lowest to higher risk:**
+
+1. Use a transaction or savepoint and roll it back where tests do not need
+   committed data across connections.
+2. For tests that need committed data, delete from the affected tables in
+   dependency order in one database round trip, or truncate only the tables
+   written by the case. Check foreign keys, triggers and isolation.
+3. Keep identity resets for assertions that need them or remove the
+   assertions' dependence on generated IDs. Run the same cases in random
+   order before and after and check that cleanup leaves no rows.
+
+**Evidence:** [How we made our CI 3x faster](https://glass.ramp.com/news/how-we-made-our-ci-3x-faster)
+reports about 45 ms per test using per-table truncation on Postgres and
+about 2 ms for a statement that deletes from every table.
+
+**Related:** OPT116 covers database setup done once per run. OPT78 covers
+test startup and collection.
+
+---
+
 ### OPT11 — Redundant Environment Variables
 
 <!-- METADATA
@@ -5062,6 +5109,69 @@ counterfactual is not modeled.
 
 ---
 
+### OPT121 — Test process stays open after its final summary
+
+<!-- METADATA
+pattern: OPT121
+impact: MEDIUM
+class: data-driven
+detector: test-exit-tail
+risk: MEDIUM
+affected_files: ".github/workflows/*.yml,.github/workflows/*.yaml,**/conftest.py,**/*.test.*"
+fix_strategy: confirm-and-remove-unused-test-exporter
+title_template: "Test process stays open after its final summary"
+-->
+
+**Detection:** Compare the final native pytest, Vitest or Jest summary
+timestamp with the Jobs API completion timestamp for the same drilled test
+step. Report the gap when it is at least five seconds and ten percent of the
+step. Hold back when the summary or any log line's timestamp is unreadable,
+the output was replayed from cache, or the step shows unrelated work after the
+summary. Runner and package-manager footers such as Jest's `Ran all test
+suites.` are not work. An exporter connection failure, retry or timeout in the
+tail points to a possible cause. Without that warning a single summary leaves
+the cause unclassified, and several separate summaries in one step withhold the
+finding. Static exporter configuration supports a cause and never sizes the
+gap. A tail without a warning is withheld when the workflow or job already sets
+a test-time disable: `OTEL_SDK_DISABLED=true`, `OTEL_TRACES_EXPORTER=none`,
+`DD_TRACE_ENABLED=false` or an empty `SENTRY_DSN`.
+
+**Sizing:** Quote both timestamps and the measured gap in this capture.
+Leave merge-wait and runner-minute savings uncredited until a benchmark
+isolates the cost. The gap is per captured step. It does not measure the sum
+of wait across its processes, workers or shards.
+
+**Options, from lowest to higher risk:**
+
+1. Check the test setup for OpenTelemetry, Datadog or Sentry and read the
+   exporter warnings. Check whether the collector is available in CI.
+2. If tests do not use the exporter, disable it in the test environment or
+   configure a no-op exporter. Check the SDK's own settings, such as
+   `OTEL_SDK_DISABLED=true` or `OTEL_TRACES_EXPORTER=none`.
+3. Keep an in-memory exporter for tests that check tracing behavior.
+   Compare the same revision and runner before and after, with identical
+   collected and passed test counts and assertions. Verify that the measured
+   post-summary gap shrinks.
+
+**Evidence:** [How we made our CI 3x faster](https://glass.ramp.com/news/how-we-made-our-ci-3x-faster)
+reports that a tracing library held each test process open about ten seconds
+at exit while looking for a collector. The fix disabled its telemetry writer
+in tests.
+
+```json report-defaults-contract
+{
+  "test-exit-tail-minimum": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt121_test_exit_tail.py:MIN_TAIL_S": 5.0,
+      "detectors/opt121_test_exit_tail.py:MIN_TAIL_SHARE": 0.10
+    }
+  }
+}
+```
+
+---
+
 ### OPT100 — Infrastructure Faults Fail the Whole Run
 
 <!-- METADATA
@@ -6492,6 +6602,65 @@ key changes, and sample subsequent coverage runs for time and coverage drift.
 
 ---
 
+### OPT116 — The Test Database Is Rebuilt From an Empty Schema on Every Run
+
+<!-- METADATA
+pattern: OPT116
+impact: HIGH
+class: data-driven
+detector: measured-test-schema-build
+risk: MEDIUM
+affected_files: ".github/workflows/*.yml,.github/workflows/*.yaml,**/migrations/**,**/*.sql"
+fix_strategy: reuse-test-schema-with-migration-coverage
+title_template: "The Test Database Is Rebuilt From an Empty Schema on Every Run"
+-->
+
+**Detection:** A measured test-database build accounts for at least 20 seconds
+and at least 15% of the drilled job. A dedicated schema step is matched to its
+workflow command, including resolvable package scripts, and counts only when
+the job builds its own database (a database service container, or a command
+that creates or resets it) and runs a test suite afterwards. A step with a
+`name:` is joined to its timed step through the workflow. A package script
+whose owning package.json defines `pre` or `post` hooks for it, or whose owner
+cannot be resolved, withholds the step time. Inside a Django or
+pytest-django test step, the interval starts with the first creation line and
+ends with the last completed migration; a suite's end or a second creation of
+the same database starts a separate build, and only build intervals are
+summed. Count application lines and distinct
+worker databases. Report elapsed wall time for the interval so concurrent
+worker activity is counted once. Missing timestamps or an unreadable
+schema-build wrapper withhold the recommendation.
+
+**Options, from lowest to highest risk:**
+
+1. Load a framework schema or squash long-settled migrations. Rails can use
+   `db:schema:load` and Django can use `squashmigrations`. Alembic can stamp
+   the matching revision after loading its complete generated schema.
+2. Reuse the database on persistent runners with a key covering all inputs.
+   pytest-django supports `--reuse-db` and Django supports `--keepdb`.
+3. Build once and clone per worker. PostgreSQL can clone from a template
+   database without replaying its migrations for each worker.
+4. When every schema and fixture input can be enumerated, restore a saved
+   database dump or service image keyed on those inputs. Rebuild on a miss.
+   Withhold this option for runtime-generated schema or migrations that invoke
+   unenumerated data scripts.
+
+**Keep migrations covered.** Apply changed migrations against the saved state
+or rebuild from empty when a PR changes migrations or schema. Keep one full
+from-empty run on the default branch. Preserve per-test transaction rollback,
+truncation, or flush.
+
+**Sizing:** The measured segment is a ceiling. Benchmark restore or template
+cloning on the same runner class before counting time or compute saved.
+
+**Sources:** [PostgreSQL template databases](https://www.postgresql.org/docs/current/manage-ag-templatedbs.html),
+[pytest-django database reuse](https://pytest-django.readthedocs.io/en/latest/database.html#reuse-db-don-t-remove-the-test-database-between-test-runs),
+[Django keepdb](https://docs.djangoproject.com/en/stable/ref/django-admin/#cmdoption-test-keepdb),
+[Django migration squashing](https://docs.djangoproject.com/en/stable/topics/migrations/#migration-squashing),
+and the [Rails schema-dumping guide](https://guides.rubyonrails.org/active_record_migrations.html#schema-dumping-and-you).
+
+---
+
 ### OPT118 — Test files repeatedly create a jsdom environment
 
 <!-- METADATA
@@ -6539,6 +6708,102 @@ This recommendation relies on the audited step's own measurements.
     "decision": "per-pattern-minimums",
     "sources": {
       "detectors/opt118_dom_environment.py:MIN_ENVIRONMENT_S": 20.0
+    }
+  }
+}
+```
+
+---
+
+### OPT119 — Test suite rebuilds the web app for every test
+
+<!-- METADATA
+pattern: OPT119
+impact: MEDIUM
+class: data-driven
+detector: pytest-fixture-app-build
+risk: MEDIUM
+affected_files: "**/conftest.py,**/test_*.py,**/*_test.py"
+fix_strategy: build-stateless-app-parts-once-per-worker
+title_template: "Test suite rebuilds the web app for every test"
+-->
+
+**Anti-pattern:** A function-scoped pytest fixture (the default scope) builds
+a fresh web app for each test: it calls an app factory (`create_app()`,
+`build_app()`, `make_app()`, `create_application()`, `app_factory()`),
+constructs `FastAPI(`, `Flask(` or `Starlette(`, or calls `include_router` /
+`register_blueprint` in a loop. The framework then rebuilds every route, its
+request and response models and any registered schemas once per test. The
+work is CPU-bound and runs inside the test phase, after collection, so the
+pytest startup split (OPT78) does not see it.
+
+**Detection:** Static lead, reported on a drilled pytest step. The repository's
+`conftest.py` and `test_*.py` / `*_test.py` files are parsed (never imported or
+run). A fixture fires only when its scope is the literal `function` default
+and the call runs in the fixture body itself; an autouse fixture is named as
+applying to every test. Only fixtures the pytest step can load count: files
+inside the step's resolved working directory, or a `conftest.py` in one of its
+ancestors. A step whose working directory cannot be resolved is withheld. A
+pytest step is recognized by its command or its session banner, so a quiet
+(`-q`) run counts. A default argument or decorator call (run once, when the
+module loads) and a nested function (deferred) are not per-test work. A `session`, `package`,
+`module` or `class` scope, a computed scope, a function that is not a fixture,
+a per-test fixture that reuses an app built elsewhere, and a single
+`include_router` call outside a loop stay quiet. A factory cached inside the
+application (for example with `functools.lru_cache`) cannot be seen from the
+fixture, so the finding is a lead to confirm, not a measurement.
+
+**Sizing:** Withheld unless the drilled step's own output supports it. A
+pytest `--durations` table sizes the lead only when setup is longer than the
+call for more than half of the tests the session ran, for at least five tests,
+the dominated setup rows sum to at least 20 seconds, and a reported fixture
+reaches one of those tests (it is in the test module or an ancestor
+`conftest.py`). The summed setup is shown as an **uncredited ceiling**: setup
+times every fixture, not only the app build, and sums across parallel workers.
+Each pytest run in a step is read against its own summary, never pooled.
+When a step's complete table (`--durations=0`) shows call time at or above
+setup time, the run's own data contradicts the lead and that step reports
+nothing; later steps are still read. A top-N table (`--durations=10`) lists only
+the slowest rows, so a call-heavy one leaves the lead unsized. With no table, the lead is
+reported with its saving unsized.
+
+**Fix recipe (safest first):**
+
+1. Profile one shard (`py-spy record -- pytest ...` or
+   `python -m cProfile -m pytest ...`) and confirm app construction is a large
+   share of CPU.
+2. Build the expensive, stateless parts (the route table, OpenAPI / Pydantic
+   models, tool or plugin registries) once per worker process: a
+   session-scoped fixture or a module-level memoized builder. Pass them into
+   each per-test app so per-test state (database session, dependency
+   overrides, settings) stays fresh.
+3. Keep test isolation. Per-test dependency overrides and mutable app state
+   must still be reset. Run the suite in random order (`pytest-randomly`)
+   before and after the change and compare collected and passed counts.
+4. Report the measured CPU share and the before/after job time. Leave the
+   saving uncredited until it is measured on CI.
+
+**Evidence:** A public writeup,
+[How we made our CI 3x faster](https://glass.ramp.com/news/how-we-made-our-ci-3x-faster)
+(December 2026), measured one CPU-bound pytest job: rebuilding 266 routes and
+their models per app instance cost about a third of a second and 18% of the
+suite's CPU, registering about 100 tool schemas per app cost another 10%, and
+building routes and schemas once per process took the backend test job from
+150 seconds to about 100 seconds. Those numbers describe that suite only; they
+are never used as a default saving here.
+
+**Risk:** MEDIUM. Sharing app parts between tests can leak state from one test
+into the next (a dependency override, a mutated registry, cached settings).
+Share only parts that are immutable after construction, and keep the
+random-order comparison as the guardrail.
+
+```json report-defaults-contract
+{
+  "app-rebuild-minimum-setup-time": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt119_app_rebuild_per_test.py:MIN_SETUP_S": 20.0,
+      "detectors/opt119_app_rebuild_per_test.py:MIN_DOMINATED_TESTS": 5
     }
   }
 }
@@ -7328,6 +7593,30 @@ steps:
 
 The extension sizes merge wait, re-derived from measured step p50s, as up to the serial candidate sum minus the slower of (a) the remaining candidates in the original job and (b) the moved candidate plus measured setup; the aggregator job's own pickup comes off it. Its runner-minute effect is an **added cost** stated as a floor, at least +(duplicated setup) runner-min per run, since the aggregator job and per-job minute rounding add more, and it states that the workflow uses one additional concurrent runner. Public evidence: openclaw/crabbox#2645 split a Windows gate; openclaw/crabbox#1722 moved an all-module pass beside the race job; openclaw/crabbox#1639 moved coverage out of the serial Go job.
 
+**Database startup extension**: when a measured dependency install immediately
+precedes a measured database startup on a drilled job, look for an independent
+official database image in a literal Docker command or readable Compose file,
+or a recognized database setup action. Withhold when Compose builds an image,
+the database mounts files from the install, or the audited configuration
+cannot establish independence. The overlap ceiling is the lesser of the install p50 and the startup p50, including a separate
+measured Compose wait on the same service when present, and an overlap under
+10s is not reported. It leaves runner-minute savings unsized until benchmarked.
+
+For Compose, start the existing service before install with
+`docker compose up -d <db>` and run `docker compose up --wait <db>` after
+install, before tests. `--wait` waits for health only when the service defines
+a `healthcheck`; without one it returns once the container runs, so add a
+`healthcheck` that probes the database (for example `pg_isready`) or keep a
+bounded readiness probe. For a detached container, retain a bounded health check
+after install. Job-level `services:` with equivalent settings can also start
+the database before the first step. Confirm install hooks do not use the
+database and that startup does not read files created by install. Keep the
+same tests and make the health check fail the job when the database is
+unhealthy. Compare both the wait step and job duration on the same commits.
+
+**Public evidence:** [How we made our CI 3x faster](https://glass.ramp.com/news/how-we-made-our-ci-3x-faster)
+describes starting the database while dependencies install.
+
 Parallel steps (changelog 2026-06-25) run the group's children concurrently with an implicit wait at the group's end. Sources: [GitHub changelog](https://github.blog/changelog/2026-06-25-actions-steps-can-now-be-run-in-parallel/) and [workflow syntax: `jobs.<job_id>.steps.parallel`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepsparallel). **Runner caveat**: GitHub-hosted runners support it; on self-hosted runners, run actions/runner 2.336.0 or newer: its release notes list background steps in 2.335.0 and, in 2.336.0, a fix that stops a cancelled background step from affecting the job result. GitHub publishes no minimum runner version for the feature itself. The feature is documented for github.com and GitHub Enterprise Cloud, not GitHub Enterprise Server. At most 10 background steps run at once (more queue for a free slot); a background step's outputs are visible only after a `wait` or `wait-all` that covers it (this audit assumes the same of its `GITHUB_ENV` and `GITHUB_PATH` writes); the syntax is not usable inside composite actions.
 
 **Mandatory guardrail (this pattern is invalid without it)**: the independence checklist above, a CPU and memory headroom check on the runner, and each step keeping its own log so a failure still names its step.
@@ -7385,6 +7674,7 @@ Its command is split on `&&`, `||`, `;`, `|` and newlines. A package-manager scr
 | `vue-tsc --noEmit` | TypeScript 7 benchmark with Vue-compatible tooling | run both. The native compiler alone does not check `.vue` files. Retain `vue-tsc` until the candidate toolchain can run the same Vue check with equivalent diagnostics |
 | `npm ci`, `npm install` / `npm i`, `pnpm install` / `pnpm i`, `yarn`, `yarn install`, with flags only (a bare `yarn` is read only when the step's own `run:` writes it; one a script runs is not seen) | npm / pnpm / Yarn install → `bun install` | always run both (the side-by-side recipe below), with the caveats the repo root shows as the reasons: its lockfile's migration, dependency install scripts, the runtime staying Node, a `pnpm-workspace.yaml`'s packages and catalogs, a Windows runner. A global install (`-g`) or one naming packages (`npm install foo`) is not the repo's dependency install |
 | `vitest run` / `vitest --run`, or `jest`, on a `test` step: not watch mode (`--watch`, `--watchAll`, Vitest's `-w`, unless set `=false`), not `vitest bench` / `dev` / `list` / `related` / `watch`, and not a print, cache or setup command (`--listTests`, `--showConfig`, `--clearCache`, `--init`, `--version`, `--help`). A bare `vitest` is not read | Vitest / Jest → `bun test` | always run both: Bun changes the runtime under test, and the file and test counts must match before the old runner goes |
+| `oxlint`, on a `scan` or `build` step. A `bun lint` on the same step is the target already in use, and so is one inside the package's own `lint` script or run with `--no-script` (Bun's docs: both are Bun's linter); any other `bun lint` runs the `lint` script and is read through to it | oxlint → `bun lint` | always run both: strip the inline suppressions, run both linters on the same commit and diff the two problem sets (file, line, rule), not only their counts, with `--deny-warnings` / `--max-warnings` kept the same on both sides |
 
 The install row reads the package-manager files of the install's own directory and of every directory above it up to the repo root (the scan's `package_manager` read of the root and `package_manager_dirs` for each other directory with a `package.json`: lockfiles, `packageManager` field, `pnpm-workspace.yaml`, `.npmrc`, pnpm hook files and Yarn's `.yarnrc.yml` / Plug'n'Play loader). The nearest directory with a lockfile names the lockfile, and the nearest `.yarnrc.yml` that sets `nodeLinker` decides it, as Yarn's own nearer-wins config does. It is already done (`target_already_in_use`) when a `bun.lock` or `bun.lockb` is the nearest lockfile, the nearest `packageManager` names `bun@`, or the step itself runs `bun install`. It is blocked (`install_swap_blocked`, a verdict) when Yarn Plug'n'Play is on (a committed `.pnp.cjs`; or `nodeLinker` set to `pnp`, or unset, Yarn's `pnp` default, where Yarn 2+ is in use: a `.yarnrc.yml` or a `packageManager` of `yarn@2` or later): bun's documented linkers are hoisted and isolated, both into `node_modules`, and its Yarn migration does not carry `nodeLinker`. It is also blocked by a pnpm install hook (`.pnpmfile.cjs` / `.pnpmfile.mjs`, or a `pnpmfile` setting in `.npmrc` or `pnpm-workspace.yaml`), which rewrites packages at install time and is not among the settings bun's pnpm migration carries.
 
@@ -7392,9 +7682,17 @@ The test-runner row reads `vitest run`, `vitest --run` and Jest invocations
 that execute tests. The same step already running `bun test` is
 `target_already_in_use`. The fit is always to run both.
 
-The Babel, Webpack and `bun check` rows are recipe only in v1: listed in the swap table, never detected. Several leaves of the same tool in one step (the same `eslint` run reached in several workspace packages, for example) are one tool row on the card, not one row per leaf.
+The oxlint row reads `oxlint` leaves. An oxlint run beside ESLint on the same step still makes the ESLint
+row's target already in use, so that step reports the oxlint row alone, and
+its fit reasons name the step's other commands: ESLint, which keeps such a
+step on the pole, still runs after the swap, so the ceiling is the whole
+step's time and oxlint's share of it is unknown until measured. The
+benchmark pair times the step's oxlint command against `bun lint --no-script`
+with the same flags and arguments, which Bun's oxlint guide keeps unchanged.
 
-The Data sources row **tool swap: held back** names up to five dropped candidate steps with their reasons, then "and K more". The findings JSON retains every verdict. Verdicts include: none of the step's tools is in the table; the target is already in use (the same step already runs `oxfmt` or `oxlint`, `eslint-plugin-oxlint` or a declared `oxlint` / `oxfmt` sits on the step's manifest walk, or `typescript` 7 or later is declared; for the install row, bun is already the repo's package manager, above); the install swap is blocked by Yarn Plug'n'Play or a pnpm install hook; a `tsc` that emits or uses an unsupported command; a step whose only table tool is an ESLint run OPT82 already reports (other tools on that step still qualify, and the card shows the ESLint row as "see OPT82 first"). A verdict reached before a step is selected, such as a pole not tied to a workflow file or a pole with no candidate step, is counted without a named step.
+The Babel, Webpack, `bun check` and `bun fmt` rows are recipe only in v1: listed in the swap table, never detected. Several leaves of the same tool in one step (the same `eslint` run reached in several workspace packages, for example) are one tool row on the card, not one row per leaf.
+
+The Data sources row **tool swap: held back** names up to five dropped candidate steps with their reasons, then "and K more". The findings JSON retains every verdict. Verdicts include: none of the step's tools is in the table; the target is already in use (the same step already runs `oxfmt` or `oxlint`, or `bun lint` for the oxlint row, `eslint-plugin-oxlint` or a declared `oxlint` / `oxfmt` sits on the step's manifest walk, or `typescript` 7 or later is declared; for the install row, bun is already the repo's package manager, above); the install swap is blocked by Yarn Plug'n'Play or a pnpm install hook; a `tsc` that emits or uses an unsupported command; a step whose only table tool is an ESLint run OPT82 already reports (other tools on that step still qualify, and the card shows the ESLint row as "see OPT82 first"). A verdict reached before a step is selected, such as a pole not tied to a workflow file or a pole with no candidate step, is counted without a named step.
 
 Type-check scripts reached through a readable Turbo or Nx task resolve projects from
 the script's own package directory. A literal `nx run project:target` can resolve
@@ -7437,6 +7735,8 @@ What "not in the table" covers depends on the repo. In a repo with no JavaScript
 | **`tsc --noEmit`** (TypeScript 5.x/6.x) | **TypeScript 7** (`typescript@^7`, the native port; the command is still `tsc`) | Vendor-stated "typically 8x to 12x on full builds" (TypeScript 7.0 announcement); measure per repo | Yes for type-check-only steps | [Announcing TypeScript 7.0](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/) | Same checker, native and multithreaded: an upgrade of the real type-check, not a swap to a tool that skips it, and NOT the esbuild/swc anti-row below, which strips types. TypeScript 7.0 is stable (7.0.2 is `latest` on npm); the older `tsgo` / `@typescript/native-preview` preview is superseded, so do not recommend it. Caveats: 7.0 ships without a programmatic compiler API (expected in 7.1), so tools that call it (typescript-eslint type-aware rules, webpack/ts-loader style loaders) need the side-by-side `@typescript/typescript6` alias (`tsc6`); 7.0 changes defaults (`strict: true`, `types: []`, no `baseUrl`), so expect new errors on upgrade. On small CI runners, `--checkers` / `--singleThreaded` bound memory. Keep the old compiler for anything needing the API. |
 | **npm / pnpm / Yarn install** | **`bun install`** | Vendor-stated **5–19×** in CI without a cache and **8–21×** with a warm one, on one Next.js app with about 220 packages ([bun install benchmarks](https://bun.com/package-manager)); measure per repo | Installer swap, run side by side | [bun install](https://bun.com/docs/pm/cli/install); [Lockfile](https://bun.com/docs/pm/lockfile) (migration) | Works in an existing Node.js project; the runtime stays Node. The first `bun install` migrates one lockfile (the first it can of `npm-shrinkwrap.json`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`; never an npm 6 `lockfileVersion` 1 one) to the text `bun.lock` and keeps the original. Dependency lifecycle scripts run only for packages on bun's default trusted list or in `trustedDependencies` (setting the field replaces the default list), so a native addon built in `postinstall` (node-gyp) can be skipped; `bun pm untrusted` lists the blocked ones. Workspaces (`workspaces` globs, `workspace:`) and catalogs (`catalog:`) are supported; a `pnpm-workspace.yaml`'s packages and catalogs move to the root `package.json`. Windows 10 version 1809 or later. bun's documented linkers (hoisted, isolated) both install into `node_modules`, and its Yarn migration does not carry `nodeLinker`. Set up with `oven-sh/setup-bun` and pin its `bun-version` (1.2 or later writes the text `bun.lock`). |
 | **Vitest / Jest** | **`bun test`** | No suite-wide range established | Always run both (HIGH risk) | [Bun test runner](https://bun.com/docs/test); [Jest migration](https://bun.com/docs/guides/test/migrate-from-jest) | Bun changes the runtime under test. Compare both runners on the same commits and match file counts, test counts, skips and failures before removing the old runner. Keep incompatible files on the old runner in their own step until they match. |
+| **oxlint** | **`bun lint`** | No published range established | Run both (problem-set diff) | [Bun linter](https://bun.com/docs/lint); [Migrate from oxlint](https://bun.com/guides/lint/migrate-from-oxlint) | Reads `.oxlintrc.json`, its `jsPlugins` and `oxlint-disable` / `eslint-disable` comments; flags and arguments stay the same. Bun's guide lists its intentional differences: the rules are those of one oxlint release whatever version was installed, there are no `jsdoc/*` or `vue/*` rules (naming one exits 2), an unknown rule no longer stops the run, output is sorted, and control-flow rules follow ESLint. `bun lint` runs a `lint` script when `package.json` has one; `bun lint --no-script` is always the linter. `bun lint --no-script --doctor` lists the configured rules Bun does not run. Keep oxlint where an editor's oxc language server uses it. |
+| **oxfmt** (recipe only, not detected) | **`bun fmt`** | No published range established | Recipe only | [Bun formatter](https://bun.com/docs/format); [Migrate from oxfmt](https://bun.com/guides/format/migrate-from-oxfmt) | Reads `.oxfmtrc.json` and prints what one oxfmt release prints, so a repo on an older oxfmt sees a few files change once. `bun fmt` runs a `fmt` script when `package.json` has one. Without an `.oxfmtrc.json`, add `{}` before uninstalling oxfmt, or Bun formats like Prettier. Ship the bulk reformat as its own commit. |
 | **`tsc --noEmit`** | **`bun check`** (recipe only, not detected in v1) | Vendor-stated 1.4–7.8× faster than v1.4.3, and up to 15× for `bun check -b` versus the previous Bun; both compare against older Bun, not `tsc`; measure per repo | Alternative, not a drop-in | [Bun v1.4.4 release notes](https://bun.com/blog/bun-v1.4.4#new-in-bun-check) | alternative, not a drop-in: requires Bun in the job; type-check behavior must be verified against `tsc` on the repo before switching. |
 | **`tsc --noEmit`** | esbuild/swc typecheck | **DO NOT recommend** | **Anti-pattern** | none (never a target) | esbuild and swc do not typecheck. They strip types. A real type-check needs the TypeScript compiler itself (`tsc`, or its TypeScript 7 native port above). Recommending this swap is a coverage regression masquerading as a speedup — the "speed without coverage is a regression" principle explicitly forbids it. Skip it. |
 
@@ -7462,10 +7762,56 @@ step's measured p50 as a ceiling and keep the saving uncredited. The examples
 below give one combined result for eight changes and a one-file example;
 neither is a suite-wide speedup for swapping runners.
 
+**oxlint → `bun lint` recipe (side by side)**: the card adds one line for it.
+Validate on a scratch copy of the tree: strip every inline suppression
+(`oxlint-disable`, `eslint-disable`), run oxlint and `bun lint --no-script`
+with the same flags, and diff the two problem sets by file, line and rule.
+Matching counts are not enough, because a lost problem and a new one cancel
+out. Settle every problem only one linter reports before oxlint goes: a rule
+`bun lint` does not run stays on oxlint in its own step, and a problem only
+`bun lint` finds is fixed or turned off by name, in review. Keep the warning
+gate the same on both sides (`--deny-warnings`, or `--max-warnings N`), so a
+warning fails both runs alike. `bun lint --no-script --doctor` lists which configured
+rules run natively, which run in JavaScript and which do not run. Risk is
+MEDIUM: the problem-set diff shows any lost rule before oxlint is removed.
+
+**`bun fmt` (recipe only)**: `bun fmt` reads an existing `.prettierrc` or
+`.oxfmtrc.json`. Expect a small bulk reformat on the switch, a handful of
+files in a large tree, and ship it as its own commit, separate from the
+command change, as the fix recipe above asks of every formatter swap. Check it
+with `bun fmt --no-script --check` on a clean tree before and after.
+
+**Pre-release Bun pin rail**: the oxlint and test rows' cards carry it. If the
+Bun feature a swap needs exists only in a pre-release build:
+
+- pin that exact pre-release version (in `oven-sh/setup-bun`'s `bun-version`
+  or the lockfile), never a moving canary tag;
+- use it only for the steps that need it (tests, lint); installs and builds
+  stay on the stable release;
+- record, in the same pull request, the files to delete or revert when a
+  stable release carries the feature (the pin and the setup it added), so
+  removing the pin is a known, small change.
+
+**Side-by-side failure classes (test-runner swaps)**: the test row's card
+carries them. A faster runner, or a random file order, can fail tests that
+passed only because the old runner was slow: a test that asserted a state
+before an earlier test's request had arrived, or that relied on module state
+another file left behind. Classify each failure that differs between the two
+runners:
+
+- **(a) runner incompatibility**: an API, mock, environment or setup the new
+  runner handles differently. Keep that file on the old runner, in its own
+  step, until it matches.
+- **(b) a real leak or order dependency** that speed or random order exposes.
+  Fix it in the test: await the request, reset the state after every file,
+  remove the shared state. Never fix it with retries, longer timeouts or
+  skips, and never move a (b) failure back to the old runner to hide it.
+
 **Real-world example** (its numbers, not a forecast for any other repo):
 
 - Three posts by @pontusab on X, linked from [starslingdev/skills#508](https://github.com/starslingdev/skills/issues/508): "Our full CI pipeline is now sub 1 min." lists "Vitest -> bun test" as the first of eight changes, with one combined result for all eight and no per-change number. The author's published prompt for the change keeps the `vitest` imports, resets state after every file, runs in random order, and runs old and new side by side first. A follow-up post shows "12× faster test runs with Bun canary" for `vitest run → bun test` on a single one-file example test, not a real suite.
 
+- Glass, ["How we made our CI 3x faster"](https://glass.ramp.com/news/how-we-made-our-ci-3x-faster) (2026-12-07), linked from [starslingdev/skills#574](https://github.com/starslingdev/skills/issues/574): one repository moved its format, lint, type-check and test jobs onto Bun (oxfmt → `bun fmt`, oxlint → `bun lint`, `tsc` → `bun check`, Vitest → `bun test`). Its reported times are evidence only, never a default saving: format 1.75 s → 0.17 s, lint 1.25 s → 0.45 s and type check 4.8 s → 1.1 s on the whole repository on one machine, and one CI test job 1:50 → 0:42. The lint swap was validated by stripping the suppressions and running both linters (the same 83 problems, and 4 more from Bun); the format swap changed 13 of 1,716 files; tests and lint ran on an exact pre-release Bun with installs and builds on stable; and the few tests that passed only on the slower runner were fixed where they tested something and deleted otherwise.
 - Linear, ["AI coding has made CI a bottleneck, so we reworked ours to keep up"](https://linear.app/now/ci-bottleneck-reworked) (2026-09-21): tsgo cut the weekly median type-check 73%; AST-only lint rules cut API lint 68% and full-repo lint 55%, and Oxlint came after.
 
 **Mandatory guardrail (this pattern is invalid without it)**: a benchmark of both tools on the same commit and runner class, and a diff of their output, before the old tool is removed; the dual-run shape whenever an ESLint gate in the detection table fires.

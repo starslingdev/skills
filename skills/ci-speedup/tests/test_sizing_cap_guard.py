@@ -534,6 +534,9 @@ _MEASURED_EXEMPT = {
     # OPT118: no wall-clock or runner-minute saving; the measured jsdom phase is
     # shown only as an uncredited ceiling (test_dom_environment pins both as None).
     "OPT118",
+    # OPT119: no wall-clock or runner-minute saving; a --durations setup sum is
+    # shown only as an uncredited ceiling (test_app_rebuild_per_test pins both as None).
+    "OPT119",
 }  # queue/advisory/bill-only
 
 
