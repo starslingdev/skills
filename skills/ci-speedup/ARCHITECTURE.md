@@ -3337,6 +3337,12 @@ findings file cannot be read, and a held-back counter that disagrees, gate by
 gate, with the held-back list. The phrase table is mirrored in `verify_report`
 and pinned like its siblings.
 
+The database-startup variant also checks a literal install and the following
+database step on the drilled job. Its ceiling is the smaller of the measured
+install and startup times, including a separate measured Compose wait when present, and the dedicated card keeps it uncredited. Compose detection needs the
+verified local checkout and a readable default Compose file. A service with a
+build context, mount, dependency service or unresolved inputs is withheld.
+
 ### OPT84: a slow step on the long pole runs a tool that has a native drop-in
 
 OPT84 is the structural pattern for a drilled pole whose heavy step runs a

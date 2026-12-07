@@ -11330,6 +11330,7 @@ def check_opt83_parallel_steps(report: str, findings_path: Path | None) -> Check
         ids.add(cid)
         st = _as_dict(f.get("independent_steps"))
         separate = st.get("kind") == "opt83_separate_jobs"
+        database = st.get("kind") == "opt83_database_overlap"
         wc = _num(f.get("wall_clock_p50_s"))
         if wc and not separate:
             bad.append(f"{fid}: OPT83 carries wall_clock_p50_s {wc} - it is uncredited")
@@ -11340,10 +11341,10 @@ def check_opt83_parallel_steps(report: str, findings_path: Path | None) -> Check
         if f.get("sizing_basis") != expected_basis:
             bad.append(f"{fid}: OPT83 sizing_basis {f.get('sizing_basis')!r}, "
                        f"not {expected_basis!r}")
-        if st.get("kind") not in {"opt83_independent_steps", "opt83_separate_jobs"}:
+        if st.get("kind") not in {"opt83_independent_steps", "opt83_separate_jobs", "opt83_database_overlap"}:
             bad.append(f"{fid}: missing its opt83_independent_steps block")
             continue
-        if not separate:
+        if not separate and not database:
             ind = _as_dict(st.get("independence"))
             missing = [k for k in _VR_OPT83_INDEPENDENCE_KEYS if ind.get(k) is not True]
             if missing:
@@ -11379,12 +11380,19 @@ def check_opt83_parallel_steps(report: str, findings_path: Path | None) -> Check
             if _num(s.get("p50_s")) != d:
                 bad.append(f"{fid}: step `{sn}` p50 {s.get('p50_s')!r} != the pole's "
                            f"measured {d}")
-            if not _vr_opt83_step_qualifies(sn, str(ps.get("category") or ""), d,
-                                            job_p50):
+            if not database and not _vr_opt83_step_qualifies(
+                    sn, str(ps.get("category") or ""), d, job_p50):
                 bad.append(f"{fid}: step `{sn}` ({ps.get('category')}, {d}s of "
                            f"{job_p50}s) does not qualify as a candidate")
             p50s.append(d)
-        if separate and len(p50s) >= 2:
+        if database:
+            want = round(min(p50s[0], sum(p50s[1:])), 1) if len(p50s) in (2, 3) else 0.0
+            if (want <= 0 or st.get("source") not in {"compose", "docker", "action"}
+                    or (len(cand) == 3 and st.get("source") != "compose")
+                    or any(d <= 0 for d in p50s) or wc is not None
+                    or not f.get("runner_min_unsized_reason")):
+                bad.append(f"{fid}: database overlap requires measured install and startup with no credit")
+        elif separate and len(p50s) >= 2:
             moved = str(st.get("moved_step") or "")
             moved_s = next((d for name, d in zip(names, p50s) if name == moved), None)
             setup_s = _num(st.get("setup_s"))
@@ -11441,6 +11449,13 @@ def check_opt83_parallel_steps(report: str, findings_path: Path | None) -> Check
                 bad.append(f"{fid}: its anchor is named outside its own section")
                 break
         flat = " ".join(body.split())
+        if database:
+            for text in (f"up to {want:g}s (the lesser of measured install and database time)",
+                         "fail the job if the database is unhealthy",
+                         "Runner-minute effect:** unsized"):
+                if text not in flat:
+                    bad.append(f"{fid}: database overlap card is missing {text}")
+            continue
         if separate:
             effect = _as_dict(f.get("runner_minute_effect"))
             added = _num(effect.get("runner_min_per_run")) or 0.0
