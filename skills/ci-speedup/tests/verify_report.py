@@ -11613,7 +11613,7 @@ _VR_OPT84_OXLINT_RECIPE = (
     "same flags, and diff the two problem sets by file, line and rule, not only "
     "their counts; settle every problem only one linter reports before oxlint "
     "goes. Keep `--deny-warnings` or `--max-warnings` the same on both sides, and "
-    "run `bun lint --doctor` to list the configured rules Bun does not run")
+    "run `bun lint --no-script --doctor` to list the configured rules Bun does not run")
 _VR_OPT84_BUN_ROWS = frozenset({"oxlint", "test"})
 _VR_OPT84_PRERELEASE_RAIL = (
     "Pre-release Bun: if the Bun feature this swap needs exists only in a "
