@@ -6,4 +6,4 @@
   file is an unsized lead that starts with profiling. The fix recipe adds
   `{ hidden: true }` role queries, dropping global stylesheets from tests, a
   measure-only shim, and a parity-tested jsdom patch or side-by-side environment
-  run (#572).
+  run (#580).
