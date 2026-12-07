@@ -4468,6 +4468,57 @@ def _vr_gate_counts(cp: dict) -> tuple[dict, int]:
     return present, n
 
 
+def _chain_headroom_s(facts: list[dict]) -> float:
+    """Median over per-PR chain facts of max(chain_s - runner_up_s, 0).
+
+    The headroom a whole `needs:` chain has over the next-longest competing
+    path: what the renderer's chain Bottom line and every chain member's
+    "What a change here can buy" figure may claim at most.
+    """
+    wins = sorted(max(float(f.get("chain_s") or 0.0)
+                      - float(f.get("runner_up_s") or 0.0), 0.0) for f in facts)
+    mid = len(wins) // 2
+    if not wins:
+        return 0.0
+    return wins[mid] if len(wins) % 2 else (wins[mid - 1] + wins[mid]) / 2.0
+
+
+# The renderer's chain Bottom lines (chained and queue-divergent arms) size the
+# whole chain, not one check: "fixing the whole chain is worth up to **~X**".
+_CHAIN_BOTTOM_LINE_RE = re.compile(r"fixing the whole chain is worth up to", re.IGNORECASE)
+# The chain's own figure. A stamped queue/work commit wall appends "The biggest
+# credited code finding removes **~X**" to the same line, and the generic
+# headline parser reads that figure first, so the chain bound parses this one.
+_CHAIN_BOTTOM_WIN_RE = re.compile(
+    r"fixing the whole chain is worth up to\s+\*\*~\s*([0-9hms \u00a0]+?)\*\*",
+    re.IGNORECASE)
+
+
+def _is_chain_member(check: str, facts: list[dict]) -> bool:
+    """True when `check` is a stage of any per-PR chain fact."""
+    want = _cmp_name(check)
+    return any(_cmp_name(str(member)) == want
+               for fact in facts for member in _as_list(fact.get("chain")))
+
+
+def _chain_bottom_line_bound(name: str, bottom: str, facts: list[dict], lead: str) -> Check:
+    """Bound a chain Bottom line's own figure by the chain headroom."""
+    chain_win = _CHAIN_BOTTOM_WIN_RE.search(bottom)
+    rendered = _parse_clock_to_s(chain_win.group(1)) if chain_win else None
+    if rendered is None:
+        return Check(name, False,
+                     "chain Bottom line rendered without a parseable chain win figure")
+    headroom = _chain_headroom_s(facts)
+    if rendered > headroom + 0.5:
+        return Check(name, False,
+                     f"Bottom-line chain win {_fmt_clock(rendered)} exceeds the re-derived "
+                     f"chain headroom {_fmt_clock(headroom)} (median per-PR chain_s - "
+                     "runner_up_s)")
+    return Check(name, True,
+                 f"{lead}Bottom-line chain win {_fmt_clock(rendered)} <= chain headroom "
+                 f"{_fmt_clock(headroom)}")
+
+
 def _verify_per_pr_floor_split(
     name: str, report: str, cp: dict, data: dict | None = None,
 ) -> Check | None:
@@ -4482,6 +4533,11 @@ def _verify_per_pr_floor_split(
     stamp = str(cp.get("critical_path_check") or "")
     bottom = next((line for line in report.splitlines() if "**Bottom line.**" in line), "")
     bottom_s = _headline_win_s(bottom)
+    # A chain Bottom line's win is the chain's headroom over the next competing
+    # path. It is bounded below by the chain facts, so it is never bound to a
+    # finding whose own win only happens to round to the same clock.
+    chain_facts = [f for f in _as_list(cp.get("chain_facts")) if isinstance(f, dict)]
+    chain_bottom = bool(_CHAIN_BOTTOM_LINE_RE.search(bottom)) and bool(chain_facts)
     # A bimodal crown sizes the slow share of Long pole 1, not the blended-p50
     # critical_path_check. Bind the split to that rendered pole before applying
     # the ordinary critical-path fallback below.
@@ -4492,7 +4548,8 @@ def _verify_per_pr_floor_split(
     populations = _as_list(cp.get("populations"))
     completeness = _as_list(cp.get("population_check_runs_complete"))
     completion_aligned = len(completeness) == len(populations) and bool(populations)
-    if data is not None and bottom_s is not None and completion_aligned:
+    if (data is not None and bottom_s is not None and completion_aligned
+            and not chain_bottom):
         crowned = [
             f for f in _as_list(_as_dict(data).get("findings"))
             if isinstance(f, dict)
@@ -4513,7 +4570,10 @@ def _verify_per_pr_floor_split(
             resolved: list[str] = []
             for affected in _as_list(finding.get("affected_jobs")):
                 job_key = str(affected or "")
-                direct = [name for name in sampled if _cmp_name(name) == _cmp_name(job_key)]
+                # Check-run names are case-sensitive: OPT25's suffix-family
+                # label `Integration Test` is not the plain job `Integration test`.
+                direct = [name for name in sampled
+                          if _strip_scope(name).strip() == _strip_scope(job_key).strip()]
                 if direct:
                     resolved.extend(direct)
                     continue
@@ -4621,6 +4681,16 @@ def _verify_per_pr_floor_split(
         expected.append(
             f"unknown on {legacy_unknown_n} of {total_n} PRs with a missing sibling observation")
     missing = [claim for claim in expected if claim not in report]
+    if missing and chain_bottom and _is_chain_member(stamp, chain_facts) and not any(
+            "Per-PR split:" in body for _wf, check, body in _pole_header_sections(report)
+            if _cmp_name(check) == target):
+        # A chain member's pole renders the chain-stage note, not a per-PR
+        # sibling split (the chain-member figure is bounded by the chain
+        # headline check). The Bottom line it crowns is the chain's, so the
+        # chain headroom is the bound that applies.
+        return _chain_bottom_line_bound(
+            name, bottom, chain_facts,
+            f"stamped chain member `{_strip_scope(stamp)}` renders no per-PR split; ")
     if missing:
         return Check(name, False,
                      "per-PR sibling-floor split disagrees with populations; missing: "
@@ -4629,6 +4699,10 @@ def _verify_per_pr_floor_split(
     rendered = _headline_win_s(bottom)
     if rendered is None:
         return Check(name, False, "per-PR split rendered without a parseable Bottom-line win")
+    if chain_bottom:
+        return _chain_bottom_line_bound(
+            name, bottom, chain_facts,
+            f"per-PR split matches {total_n} sampled populations and ")
     if rendered > max_saving + 0.5:
         return Check(name, False,
                      f"Bottom-line win {_fmt_clock(rendered)} exceeds the independently re-derived "
@@ -5619,11 +5693,7 @@ def check_headline_chain_matches_stamp(report: str, findings_path: Path | None,
     # whole-chain-zeroed re-walk, so a co-longest competitor nets a PR's win to
     # 0). Never read from `chain_summary` (the renderer's input must not vouch
     # for itself) and never from the rendered text (L1).
-    wins = sorted(max(float(f.get("chain_s") or 0.0)
-                      - float(f.get("runner_up_s") or 0.0), 0.0) for f in facts)
-    _wmid = len(wins) // 2
-    win_bound = (wins[_wmid] if len(wins) % 2 else
-                 (wins[_wmid - 1] + wins[_wmid]) / 2.0) if wins else 0.0
+    win_bound = _chain_headroom_s(facts)
     # Cell 3c: a modal member with its own rendered Long pole section must
     # carry the chain-stage role — a serialized member framed as concurrent is
     # the contradiction this whole model exists to kill.
