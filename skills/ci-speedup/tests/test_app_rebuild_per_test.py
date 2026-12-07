@@ -372,3 +372,26 @@ def test_a_fixture_in_another_service_is_not_blamed(tmp_path, monkeypatch):
     assert not sized, "a setup ceiling in services/b must not be pinned on services/a"
     own, report, _ = _replay(tmp_path / "own", monkeypatch, layout=layout, workdir="services/a")
     assert len(own) == 1 and "services/a/conftest.py" in report
+
+
+def test_a_test_source_too_deep_to_parse_is_skipped_not_fatal(tmp_path):
+    """CPython raises MemoryError (or RecursionError), not SyntaxError, on a source
+    nested past its parser stack; one such file must not abort the whole audit."""
+    deep = tmp_path / "tests" / "test_generated.py"
+    deep.parent.mkdir(parents=True)
+    deep.write_text("x = " + "-" * 50_000 + "1\n")
+    leads = _leads(tmp_path, _LEAD)
+    assert [lead.fixture for lead in leads] == ["client"]
+
+
+def test_a_truncated_call_heavy_table_does_not_contradict_the_lead():
+    """`--durations=N` lists only the N slowest rows; a few slow calls on top of a
+    long suite say nothing about the per-test setup the table cut off."""
+    from detectors.opt119_app_rebuild_per_test import setup_share
+
+    rows = [f"5.00s call     tests/test_slow.py::test_{index}" for index in range(10)]
+    body = ["=" * 20 + " slowest 10 durations " + "=" * 20, *rows,
+            "===== 500 passed in 300.00s ====="]
+    share = setup_share(body)
+    assert share is not None
+    assert share.verdict == "unsized"

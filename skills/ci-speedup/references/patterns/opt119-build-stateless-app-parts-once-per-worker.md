@@ -46,8 +46,10 @@ reaches one of those tests (it is in the test module or an ancestor
 `conftest.py`). The summed setup is shown as an **uncredited ceiling**: setup
 times every fixture, not only the app build, and sums across parallel workers.
 Each pytest run in a step is read against its own summary, never pooled.
-When a step's table shows call time at or above setup time, the run's own data
-contradicts the lead and that step reports nothing; later steps are still read. With no table, the lead is
+When a step's complete table (`--durations=0`) shows call time at or above
+setup time, the run's own data contradicts the lead and that step reports
+nothing; later steps are still read. A top-N table (`--durations=10`) lists only
+the slowest rows, so a call-heavy one leaves the lead unsized. With no table, the lead is
 reported with its saving unsized.
 
 **Fix recipe (safest first):**

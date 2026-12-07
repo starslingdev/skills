@@ -31,7 +31,7 @@ _SKIP_DIRS = frozenset({
 })  # report-defaults: internal
 _SAFE_PATH = re.compile(r"[\w./-]+")  # report-defaults: internal
 _SESSION = re.compile(r"^=+\s*test session starts\s*=+$")  # report-defaults: internal
-_DURATIONS = re.compile(r"^=+\s*slowest (?:\d+ )?durations\s*=+$")  # report-defaults: internal
+_DURATIONS = re.compile(r"^=+\s*slowest (?:(?P<top>\d+) )?durations\s*=+$")  # report-defaults: internal
 _ROW = re.compile(r"^(\d+(?:\.\d+)?)s\s+(setup|call|teardown)\s+(\S.*?)\s*$")  # report-defaults: internal
 # Framed by `=` normally; `pytest -q` prints the same summary unframed.
 _END = re.compile(r"^=*\s*(?P<counts>[^=]*?)\s+in \d+(?:\.\d+)?s(?: \([^()=]*\))?\s*=*$")  # report-defaults: internal
@@ -124,7 +124,9 @@ def _app_build(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
 def _source_leads(text: str, rel: str) -> list[Lead]:
     try:
         tree = ast.parse(text)
-    except (SyntaxError, ValueError):
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        # CPython reports a source nested past its parser stack as MemoryError or
+        # RecursionError, not SyntaxError; one such file must not end the audit.
         return []
     leads = []
     for node in ast.walk(tree):
@@ -167,7 +169,7 @@ def fixture_leads(root: Path) -> tuple[list[Lead], list[str]]:
     return leads, files
 
 
-def _run_share(rows: dict[str, dict[str, float]], executed: int) -> SetupShare:
+def _run_share(rows: dict[str, dict[str, float]], executed: int, complete: bool) -> SetupShare:
     # A test absent from the call rows ran its call faster than any row listed, so a
     # listed setup still exceeds it.
     dominated = {test: phases["setup"] for test, phases in rows.items()
@@ -176,7 +178,9 @@ def _run_share(rows: dict[str, dict[str, float]], executed: int) -> SetupShare:
     all_setup = sum(phases.get("setup", 0.0) for phases in rows.values())
     all_call = sum(phases.get("call", 0.0) for phases in rows.values())
     if all_setup <= all_call:
-        verdict = "contradicted"
+        # Only a complete table (`--durations=0`) can contradict the lead: a top-N
+        # table drops the many short setup rows a per-test rebuild produces.
+        verdict = "contradicted" if complete else "unsized"
     elif (executed and 2 * len(dominated) > executed and len(dominated) >= MIN_DOMINATED_TESTS
           and setup_s >= MIN_SETUP_S):
         verdict = "sized"
@@ -194,15 +198,16 @@ def setup_share(body: list[str]) -> SetupShare | None:
     when every run with a table is."""
     shares: list[SetupShare] = []
     rows: dict[str, dict[str, float]] = {}
-    in_table = seen = False
+    in_table = seen = complete = False
     for line in body:
-        if _DURATIONS.match(line):
+        if header := _DURATIONS.match(line):
             in_table = seen = True
+            complete = header["top"] is None
             continue
         if (end := _END.match(line)) and _EXECUTED.search(end["counts"]):
             if seen:
                 executed = sum(int(count) for count in _EXECUTED.findall(end["counts"]))
-                shares.append(_run_share(rows, executed))
+                shares.append(_run_share(rows, executed, complete))
             rows, in_table, seen = {}, False, False
             continue
         if in_table and (row := _ROW.match(line)):
@@ -211,7 +216,7 @@ def setup_share(body: list[str]) -> SetupShare | None:
         if line.startswith("="):
             in_table = False
     if seen:  # a table with no summary after it: no run count to compare against
-        shares.append(_run_share(rows, 0))
+        shares.append(_run_share(rows, 0, complete))
     if not shares:
         return None
     order = {"sized": 0, "unsized": 1, "contradicted": 2}
