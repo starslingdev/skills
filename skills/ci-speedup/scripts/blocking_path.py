@@ -13563,6 +13563,37 @@ _OPT84_TEST_RECIPE = (
     "they match. If files share module state, reset state after every file and "
     "randomize file order to surface leaks (OPT78)")
 _OPT84_TEST_REPLACEMENT = "changes both the runner and the runtime under test"
+# The test-runner swap's side-by-side failure classes: rendered on the card
+# exactly when a test row is (the verifier holds the card to it).
+_OPT84_TEST_FAILURE_CLASSES = (
+    "Side-by-side failures: classify each failure that differs between the two "
+    "runners as (a) a runner incompatibility (an API, mock, environment or setup "
+    "the new runner handles differently), kept on the old runner in its own step "
+    "until it matches, or (b) a real leak or an order dependency that the faster "
+    "runner or the random order exposes (a test that asserts state before an "
+    "earlier test's request has arrived, or module state shared between files). "
+    "Fix (b) in the test, never by retries, longer timeouts or skips")
+# The oxlint row's side-by-side lint recipe: rendered exactly when an oxlint
+# row is. Bun's docs back each clause: `bun lint` reads `.oxlintrc.json`, its
+# `jsPlugins` and `oxlint-disable` / `eslint-disable` comments, accepts
+# oxlint's flags, and `--doctor` lists the rules it does not run.
+_OPT84_OXLINT_RECIPE = (
+    "Lint swap, side by side: `bun lint` reads the existing `.oxlintrc.json`, its "
+    "`jsPlugins` and the inline suppressions. In a scratch copy of the tree, strip "
+    "every inline suppression, run oxlint and `bun lint --no-script` there with the "
+    "same flags, and diff the two problem sets by file, line and rule, not only "
+    "their counts; settle every problem only one linter reports before oxlint "
+    "goes. Keep `--deny-warnings` or `--max-warnings` the same on both sides, and "
+    "run `bun lint --doctor` to list the configured rules Bun does not run")
+# The rows whose target is a Bun builtin that may exist only in a pre-release
+# build: their cards carry the pre-release pin rail.
+_OPT84_BUN_ROWS = frozenset({"oxlint", "test"})
+_OPT84_PRERELEASE_RAIL = (
+    "Pre-release Bun: if the Bun feature this swap needs exists only in a "
+    "pre-release build, pin that exact version (never a moving canary tag) for "
+    "the steps that use it, keep installs and builds on the stable release, and "
+    "record the files to delete (the pin and the setup it added) when a stable "
+    "release catches up")
 # What each tool row says the target is. Never "a drop-in": that is a fit, and
 # the row's own `fit:` says whether this repo's use of the tool is one (a
 # dual-run or an OPT82-first row is not).
@@ -13580,6 +13611,7 @@ _OPT84_DOCS_URLS: dict[str, str] = {
     "tsc": "https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/",
     "install": "https://bun.com/docs/pm/cli/install",
     "test": "https://bun.com/docs/test",
+    "oxlint": "https://bun.com/docs/lint",
 }
 # The target's migration guide, per row (None: the row has none). The engine
 # stamps `migration_docs_url` from the same `_OPT84_DOCS` table; when the stamp
@@ -13590,12 +13622,18 @@ _OPT84_MIGRATION_DOCS_URLS: dict[str, "str | None"] = {
     "tsc": None,
     "install": "https://bun.com/docs/pm/lockfile",
     "test": "https://bun.com/docs/guides/test/migrate-from-jest",
+    "oxlint": "https://bun.com/guides/lint/migrate-from-oxlint",
 }
 _OPT84_SOURCE_NAME = {"prettier": "Prettier", "eslint": "ESLint", "tsc": "tsc",
-                      "install": "npm / pnpm / Yarn install", "test": "Vitest / Jest"}
+                      "install": "npm / pnpm / Yarn install", "test": "Vitest / Jest",
+                      "oxlint": "oxlint"}
 _OPT84_TARGET_NAME = {"prettier": "oxfmt", "eslint": "oxlint",
                       "tsc": "TypeScript 7 (`typescript@^7`)",
-                      "install": "`bun install`", "test": "`bun test`"}
+                      "install": "`bun install`", "test": "`bun test`",
+                      "oxlint": "`bun lint`"}
+# Rows whose published range is a plain statement ("no ... established"),
+# rendered as is rather than as "published range ...".
+_OPT84_UNRANGED_ROWS = frozenset({"test", "oxlint"})
 
 
 def _opt84_findings(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -13712,7 +13750,7 @@ def _opt84_card(f: dict[str, Any], catalog_url: str) -> list[str]:
                        if vue else _OPT84_REPLACEMENT)
         if row == "test":
             replacement = _OPT84_TEST_REPLACEMENT
-        publication = (rng if row == "test" else
+        publication = (rng if row in _OPT84_UNRANGED_ROWS else
                        f"published range {rng}, the catalog's number, not this repo's")
         line = (f"- **{src} → {tgt}:** runs "
                 f"`{_flatten_cell(str(t.get('leaf_command') or ''))}`; {tgt} "
@@ -13732,6 +13770,11 @@ def _opt84_card(f: dict[str, Any], catalog_url: str) -> list[str]:
         out.append(f"- **{_OPT84_INSTALL_RECIPE}.**")
     if any(t.get("row") == "test" for t in tools):
         out.append(f"- **{_OPT84_TEST_RECIPE}.**")
+        out.append(f"- **{_OPT84_TEST_FAILURE_CLASSES}.**")
+    if any(t.get("row") == "oxlint" for t in tools):
+        out.append(f"- **{_OPT84_OXLINT_RECIPE}.**")
+    if any(t.get("row") in _OPT84_BUN_ROWS for t in tools):
+        out.append(f"- **{_OPT84_PRERELEASE_RAIL}.**")
     monthly_ceiling = _num(f.get("runner_min_saving_ceiling"))
     if monthly_ceiling is not None and monthly_ceiling > 0:
         minute_effect = (f"runner-minute saving: at most {monthly_ceiling:.1f} min/mo "

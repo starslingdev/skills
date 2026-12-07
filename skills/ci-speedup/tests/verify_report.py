@@ -11535,7 +11535,7 @@ _VR_OPT84_INSTALL_CATEGORY = "install"
 _VR_OPT84_INSTALL_MIN_SHARE = 0.15
 _VR_OPT84_TEST_CATEGORY = "test"
 _VR_OPT84_TEST_MIN_SHARE = 0.15
-_VR_OPT84_ROWS = frozenset({"prettier", "eslint", "tsc", "install", "test"})
+_VR_OPT84_ROWS = frozenset({"prettier", "eslint", "tsc", "install", "test", "oxlint"})
 _VR_OPT84_FITS = frozenset({"drop-in", "dual-run", "deferred_to_opt82"})
 # The ESLint fits that raise severity and risk to HIGH (collect_runs'
 # `_opt84_finding`: a live ESLint row, i.e. one not deferred to OPT82).
@@ -11589,16 +11589,45 @@ _VR_OPT84_INSTALL_RECIPE = (
 _VR_OPT84_REPLACEMENT = "is the native replacement"
 _VR_OPT84_TEST_REPLACEMENT = "changes both the runner and the runtime under test"
 _VR_OPT84_SOURCE_NAME = {"prettier": "Prettier", "eslint": "ESLint", "tsc": "tsc",
-                         "install": "npm / pnpm / Yarn install", "test": "Vitest / Jest"}
+                         "install": "npm / pnpm / Yarn install", "test": "Vitest / Jest",
+                         "oxlint": "oxlint"}
 _VR_OPT84_TARGET_NAME = {"prettier": "oxfmt", "eslint": "oxlint",
                          "tsc": "TypeScript 7 (`typescript@^7`)",
-                         "install": "`bun install`", "test": "`bun test`"}
+                         "install": "`bun install`", "test": "`bun test`",
+                         "oxlint": "`bun lint`"}
+# The renderer's `_OPT84_UNRANGED_ROWS`, `_OPT84_TEST_FAILURE_CLASSES`,
+# `_OPT84_OXLINT_RECIPE`, `_OPT84_BUN_ROWS` and `_OPT84_PRERELEASE_RAIL`, copied.
+_VR_OPT84_UNRANGED_ROWS = frozenset({"test", "oxlint"})
+_VR_OPT84_TEST_FAILURE_CLASSES = (
+    "Side-by-side failures: classify each failure that differs between the two "
+    "runners as (a) a runner incompatibility (an API, mock, environment or setup "
+    "the new runner handles differently), kept on the old runner in its own step "
+    "until it matches, or (b) a real leak or an order dependency that the faster "
+    "runner or the random order exposes (a test that asserts state before an "
+    "earlier test's request has arrived, or module state shared between files). "
+    "Fix (b) in the test, never by retries, longer timeouts or skips")
+_VR_OPT84_OXLINT_RECIPE = (
+    "Lint swap, side by side: `bun lint` reads the existing `.oxlintrc.json`, its "
+    "`jsPlugins` and the inline suppressions. In a scratch copy of the tree, strip "
+    "every inline suppression, run oxlint and `bun lint --no-script` there with the "
+    "same flags, and diff the two problem sets by file, line and rule, not only "
+    "their counts; settle every problem only one linter reports before oxlint "
+    "goes. Keep `--deny-warnings` or `--max-warnings` the same on both sides, and "
+    "run `bun lint --doctor` to list the configured rules Bun does not run")
+_VR_OPT84_BUN_ROWS = frozenset({"oxlint", "test"})
+_VR_OPT84_PRERELEASE_RAIL = (
+    "Pre-release Bun: if the Bun feature this swap needs exists only in a "
+    "pre-release build, pin that exact version (never a moving canary tag) for "
+    "the steps that use it, keep installs and builds on the stable release, and "
+    "record the files to delete (the pin and the setup it added) when a stable "
+    "release catches up")
 _VR_OPT84_PUBLISHED_RANGE = {
     "prettier": "~4-30×",
     "eslint": "~8-20×",
     "tsc": "8-12× (vendor-stated)",
     "install": "5-21× in CI (vendor-stated)",
     "test": "no suite-wide range established",
+    "oxlint": "no published range established",
 }
 _VR_OPT84_DOCS_URLS = {
     "prettier": "https://oxc.rs/docs/guide/usage/formatter.html",
@@ -11606,6 +11635,7 @@ _VR_OPT84_DOCS_URLS = {
     "tsc": "https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/",
     "install": "https://bun.com/docs/pm/cli/install",
     "test": "https://bun.com/docs/test",
+    "oxlint": "https://bun.com/docs/lint",
 }
 _VR_OPT84_MIGRATION_DOCS_URLS = {
     "prettier": "https://oxc.rs/docs/guide/usage/formatter/migrate-from-prettier.html",
@@ -11613,6 +11643,7 @@ _VR_OPT84_MIGRATION_DOCS_URLS = {
     "tsc": None,
     "install": "https://bun.com/docs/pm/lockfile",
     "test": "https://bun.com/docs/guides/test/migrate-from-jest",
+    "oxlint": "https://bun.com/guides/lint/migrate-from-oxlint",
 }
 # The test row's leaf must run one pass of the suite (collect_runs'
 # `_opt84_test_runs_no_suite` and the row's `binaries` flags).
@@ -12230,6 +12261,15 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                 if any(re.match(r"^\s*(?:\S+/)?bun\s+test(?:\s|$)", str(leaf))
                        for leaf in _as_list(ts.get("resolved_leaves"))):
                     bad.append(f"{fid}: test runner swap on a step already running bun test")
+            # The oxlint row: always the side-by-side problem-set diff, and never
+            # on a step whose own leaves already run Bun's linter.
+            if row == "oxlint":
+                if fit != "dual-run":
+                    bad.append(f"{fid}: oxlint row fit {fit!r}; the engine stamps the "
+                               "oxlint row a dual-run (the problem-set diff)")
+                if any(re.match(r"^\s*(?:\S+/)?bun\s+lint(?:\s|$)", str(leaf))
+                       for leaf in _as_list(ts.get("resolved_leaves"))):
+                    bad.append(f"{fid}: oxlint row on a step already running `bun lint`")
             # A drop-in is re-derived from the scan facts the engine read: any
             # fact that makes the swap lossy contradicts it.
             if fit == "drop-in" and isinstance(tal, dict):
@@ -12351,6 +12391,20 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
             bad.append(f"{fid}: card's install recipe is "
                        + ("missing beside its install row" if has_install
                           else "present without an install row"))
+        has_oxlint = "oxlint" in rows0
+        if (" ".join(_VR_OPT84_OXLINT_RECIPE.split()) in flat) != has_oxlint:
+            bad.append(f"{fid}: card's oxlint recipe is "
+                       + ("missing beside its oxlint row" if has_oxlint
+                          else "present without an oxlint row"))
+        has_bun = bool(set(rows0) & _VR_OPT84_BUN_ROWS)
+        if (" ".join(_VR_OPT84_PRERELEASE_RAIL.split()) in flat) != has_bun:
+            bad.append(f"{fid}: card's pre-release Bun rail is "
+                       + ("missing beside its Bun row" if has_bun
+                          else "present without a Bun row"))
+        if (" ".join(_VR_OPT84_TEST_FAILURE_CLASSES.split()) in flat) != has_test:
+            bad.append(f"{fid}: card's side-by-side failure classes are "
+                       + ("missing beside its test runner row" if has_test
+                          else "present without a test runner row"))
         if has_test and not all(clause in flat for clause in (
                 "Bun changes the runtime under test",
                 "file counts, test counts, skips and failures",
@@ -12398,7 +12452,7 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                                    else _VR_OPT84_REPLACEMENT)
                     if row == "test":
                         replacement = _VR_OPT84_TEST_REPLACEMENT
-                    suffix = "" if row == "test" else " (published range"
+                    suffix = "" if row in _VR_OPT84_UNRANGED_ROWS else " (published range"
                     if f"{tgt} {replacement}{suffix}" not in tline:
                         bad.append(f"{fid}: card's {row!r} row does not name {tgt} "
                                    f"{replacement!r}")
@@ -12425,7 +12479,8 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
             if mig and f"migration guide: {mig}" not in flat:
                 bad.append(f"{fid}: card is missing the migration guide for {row!r}")
             rng = _VR_OPT84_PUBLISHED_RANGE.get(row)
-            if rng and (rng if row == "test" else f"published range {rng}") not in flat:
+            if rng and (rng if row in _VR_OPT84_UNRANGED_ROWS
+                        else f"published range {rng}") not in flat:
                 bad.append(f"{fid}: card is missing the published range for {row!r}")
         # Names and commands are repo text, not duration claims: they come out
         # before the scan. Anything else with a time unit must be the step's or

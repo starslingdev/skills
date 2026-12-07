@@ -330,8 +330,9 @@ def test_published_range_is_stamped_per_tool_as_the_catalog_states_it():
 
 def test_docs_table_points_at_the_target_tools_own_pages():
     d = cr._OPT84_DOCS
-    assert set(d) == {"prettier", "eslint", "tsc", "install", "test"}
+    assert set(d) == {"prettier", "eslint", "tsc", "install", "test", "oxlint"}
     assert d["test"]["docs_url"] == "https://bun.com/docs/test"
+    assert d["oxlint"]["docs_url"] == "https://bun.com/docs/lint"
     assert d["install"]["docs_url"].startswith("https://bun.com/docs/")
     assert d["prettier"]["docs_url"].startswith("https://oxc.rs/")
     assert d["eslint"]["docs_url"].startswith("https://oxc.rs/")
@@ -729,8 +730,11 @@ def test_mastodon_oxfmt_already_in_use_leaves_only_the_eslint_row_as_dual_run():
 
 
 def test_eslint_beside_oxlint_is_already_swapped():
+    # The ESLint row stays silenced; the oxlint row (oxlint -> bun lint, #574)
+    # is what the step reports now.
     out, withheld, _c = _run({"run": "npx oxlint . && npx eslint ."})
-    assert out == [] and withheld == {"target_already_in_use": 1}
+    assert len(out) == 1 and withheld == {}, withheld
+    assert _rows(out[0]) == ["oxlint"]
 
 
 @pytest.mark.parametrize("facts,config_kw,reason", [
@@ -1126,8 +1130,11 @@ _MASTRA_REAL = {
 
 
 def test_mastra_turbo_lint_resolves_and_both_rows_are_already_swapped():
+    # ESLint and Prettier stay silenced by oxlint and oxfmt; the oxlint runs
+    # themselves are the oxlint -> bun lint row (#574), one row for 3 packages.
     out, withheld, cands = _run({"run": "pnpm lint"}, block=_block(scripts=_MASTRA_REAL))
-    assert out == [] and withheld == {"target_already_in_use": 1}, withheld
+    assert len(out) == 1 and withheld == {}, withheld
+    assert _rows(out[0]) == ["oxlint"] and _tool(out[0], "oxlint")["packages"] == 3
     assert cands == []
 
 
