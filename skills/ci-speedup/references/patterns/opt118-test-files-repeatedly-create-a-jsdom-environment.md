@@ -50,23 +50,30 @@ call it constantly, and jsdom answers each call by matching stylesheet rules
 it cannot index, mostly ancestor-scoped ones.
 
 **Detection (data-driven only):** The drilled step must be a jsdom Vitest step
-whose `tests` phase is the largest phase (an environment-dominated run is the
-finding above), or a Jest step with a literal jsdom configuration.
+whose `tests` phase is the largest of every reported phase, including any
+printed after `environment` such as `prepare` (an environment-dominated run is
+the finding above, and a job with such a step keeps that finding), or a Jest
+step with a literal jsdom configuration.
 
 - **Profiled.** A Chrome DevTools `.cpuprofile` in the checkout (from
   `node --cpu-prof`, Vitest worker `execArgv: ['--cpu-prof']`, or an inspector
-  session) that contains jsdom frames is read. Samples under jsdom's
-  `getComputedStyle` or `matchesDontThrow`, or inside `nwsapi`, are computed
-  style. When that share across the jsdom profiles is at least 25% and at least
-  5 seconds, the finding names the profiles and the share. Convert a captured
-  flamegraph to `.cpuprofile` to use it. A smaller measured share reports
-  nothing, even when the lead conditions below hold. A profile with no jsdom
-  frame or no readable samples is ignored.
+  session) that contains jsdom frames and ran one of the step's own reported
+  test files (a frame URL ending in that file's repository path) is read.
+  Samples under jsdom's `getComputedStyle` or `matchesDontThrow`, or inside
+  `nwsapi`, are computed style. When that share across the matching profiles
+  is at least 25% and at least 5 seconds, the finding names the profiles and
+  the share, and says the profiles are files in the checkout, not captured by
+  the analyzed runs, so their age is unknown. Convert a captured flamegraph to
+  `.cpuprofile` to use it. A smaller measured share reports nothing, even when
+  the lead conditions below hold. A profile with no jsdom frame, no readable
+  samples, wrongly typed fields or a cyclic call tree is ignored.
 - **Unsized lead.** With no usable profile, a Vitest step whose `tests` phase
   is at least 30 seconds and at least half the summed phases, in a package with
   a `@testing-library/*` dependency, whose test files call `*ByRole` queries at
-  least 100 times, and whose literal `setupFiles` import a global stylesheet
-  (`.css`, `.scss`, `.sass`, `.less`) is reported as an unsized lead. A computed
+  least 100 times, and whose literal `setupFiles` (a string or an array of
+  strings) import a global stylesheet (`.css`, `.scss`, `.sass`, `.less`) is
+  reported as an unsized lead. Calls and imports inside comments do not count.
+  An explicit `--config` path is read where it points. A computed
   `setupFiles` value, no setup file, or a Jest step stays quiet.
 
 **Sizing:** The profiled share is an uncredited ceiling on the profiled CPU

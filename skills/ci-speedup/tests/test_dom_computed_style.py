@@ -30,19 +30,22 @@ _ROLE_TEST = "\n".join(
     + ["});", ""])
 
 
-def _profile(style_s: float, other_s: float, *, jsdom: bool = True) -> str:
-    """A minimal Chrome DevTools `.cpuprofile` with 10 ms samples."""
+def _profile(style_s: float, other_s: float, *, jsdom: bool = True,
+             test_url: str = "file:///w/src/widget.test.ts") -> str:
+    """A minimal Chrome DevTools `.cpuprofile` with 10 ms samples, whose test frame
+    runs `test_url` (the step's reported test file unless a test says otherwise)."""
     window = ("file:///w/node_modules/jsdom/lib/jsdom/browser/Window.js" if jsdom
               else "file:///w/node_modules/happy-dom/lib/window/Window.js")
     nodes = [
         {"id": 1, "callFrame": {"functionName": "(root)", "url": ""}, "children": [2]},
         {"id": 2, "callFrame": {"functionName": "runTest",
                                 "url": "file:///w/node_modules/@vitest/runner/dist/index.js"},
-         "children": [3, 5]},
+         "children": [3, 5, 6]},
         {"id": 3, "callFrame": {"functionName": "getComputedStyle", "url": window},
          "children": [4] if jsdom else []},
         {"id": 5, "callFrame": {"functionName": "render",
                                 "url": "file:///w/node_modules/react-dom/cjs/react-dom.js"}},
+        {"id": 6, "callFrame": {"functionName": "", "url": test_url}},
     ]
     if jsdom:
         nodes.append({"id": 4, "callFrame": {
@@ -170,3 +173,159 @@ def test_a_jsdom_environment_dominated_run_keeps_the_environment_finding(tmp_pat
     findings, _, _ = _run(tmp_path, monkeypatch, tests_s=9, env_s=28)
     assert len(findings) == 1
     assert "jsdom environment work" in findings[0]["evidence"]
+
+
+# ---- adversarial review: robustness, provenance and precedence ----------------------
+
+import signal
+import textwrap
+
+import yaml
+
+import collect_runs  # noqa: F401  (registers the collector module the detector imports)
+from detectors import CollectedRuns
+from detectors.opt118_dom_environment import PATTERN, _profile_split
+
+_JSDOM = "file:///w/node_modules/jsdom/lib/jsdom/browser/Window.js"
+
+
+@pytest.mark.parametrize("profile", [
+    {"nodes": [{"id": 1, "callFrame": {"url": _JSDOM}, "children": 1}],
+     "samples": [1], "timeDeltas": [10_000]},                        # non-list children
+    {"nodes": [{"id": 1, "callFrame": "Window.js"}], "samples": [1],
+     "timeDeltas": [10_000]},                                         # string callFrame
+    {"nodes": [{"id": 1, "callFrame": {"url": _JSDOM}}], "samples": [[1]],
+     "timeDeltas": [10_000]},                                         # unhashable sample id
+    {"nodes": [{"id": [1], "callFrame": {"url": _JSDOM}}], "samples": [1],
+     "timeDeltas": [10_000]},                                         # unhashable node id
+    {"nodes": [{"id": 1, "callFrame": {"url": _JSDOM}, "children": [1]}],
+     "samples": [1, 1], "timeDeltas": [0, 10_000]},                   # self-parented node
+    {"nodes": [{"id": 1, "callFrame": {"url": _JSDOM}, "children": [2]},
+               {"id": 2, "callFrame": {"url": _JSDOM}, "children": [1]}],
+     "samples": [2, 2], "timeDeltas": [0, 10_000]},                   # two-node cycle
+])
+def test_a_malformed_or_cyclic_profile_is_ignored_not_fatal(profile):
+    def _hang(*_):
+        raise TimeoutError("the profile walk did not terminate")
+    previous = signal.signal(signal.SIGALRM, _hang)
+    signal.alarm(5)
+    try:
+        assert _profile_split(json.dumps(profile)) is None
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def test_a_profile_of_another_packages_tests_neither_sizes_nor_suppresses(tmp_path, monkeypatch):
+    # The style-heavy profile ran `packages/other/src/widget.test.ts`, not this step's file.
+    other = _profile(30, 30, test_url="file:///w/packages/other/src/form.test.ts")
+    findings, _, _ = _run(tmp_path, monkeypatch, profile=other)
+    assert len(findings) == 1 and "unsized lead" in findings[0]["evidence"], \
+        "an unmatched profile must not size this step; the lead still applies"
+    small = _profile(3, 57, test_url="file:///w/packages/other/src/form.test.ts")
+    findings, _, _ = _run(tmp_path / "small", monkeypatch, profile=small)
+    assert len(findings) == 1 and "unsized lead" in findings[0]["evidence"], \
+        "an unmatched small-share profile must not suppress this step's lead"
+
+
+def test_the_profiled_finding_says_the_profile_is_not_from_the_analyzed_runs(tmp_path, monkeypatch):
+    findings, _, _ = _run(tmp_path, monkeypatch, profile=_profile(30, 30), role_test=False,
+                          stylesheet=False)
+    assert len(findings) == 1
+    assert "not captured by the analyzed runs" in findings[0]["evidence"]
+
+
+def _setup_variant(fixture, setup_source):
+    _setup(fixture)
+    (fixture / "src" / "setup.ts").write_text(setup_source)
+
+
+def test_a_commented_out_stylesheet_import_is_not_loaded(tmp_path, monkeypatch):
+    source = "/*\nimport '../styles/global.css';\n*/\nimport '@testing-library/jest-dom/vitest';\n"
+    findings, _, _ = _replay(tmp_path, monkeypatch, config=_CONFIG, tests_s=120, env_s=10,
+                             prepare=lambda fixture: _setup_variant(fixture, source))
+    assert not findings, "a stylesheet import inside a comment loads nothing"
+
+
+def test_commented_out_role_queries_are_not_counted(tmp_path, monkeypatch):
+    def prepare(fixture):
+        _setup(fixture)
+        (fixture / "src" / "widget.test.ts").write_text(
+            "/*\n" + _ROLE_TEST + "*/\n" + "\n".join(
+                ["// screen.getByRole('button');"] * 150))
+    findings, _, _ = _replay(tmp_path, monkeypatch, config=_CONFIG, tests_s=120, env_s=10,
+                             prepare=prepare)
+    assert not findings, "role queries in comments are not calls"
+
+
+def test_a_string_setup_file_raises_the_lead(tmp_path, monkeypatch):
+    findings, _, _ = _run(tmp_path, monkeypatch, config="'jsdom', setupFiles: './src/setup.ts'")
+    assert len(findings) == 1 and "src/setup.ts" in findings[0]["evidence"]
+
+
+def test_an_explicit_config_path_is_read_where_it_is(tmp_path, monkeypatch):
+    def prepare(fixture):
+        _setup(fixture)
+        (fixture / "config").mkdir()
+        (fixture / "vitest.config.ts").rename(fixture / "config" / "test.config.ts")
+    findings, _, _ = _replay(tmp_path, monkeypatch, config=_CONFIG, tests_s=120, env_s=10,
+                             extra=" --config config/test.config.ts", prepare=prepare)
+    assert len(findings) == 1 and "unsized lead" in findings[0]["evidence"]
+
+
+def test_a_larger_trailing_phase_keeps_the_lead_quiet(tmp_path, monkeypatch):
+    # `prepare 81s` follows `environment`; tests (40 s) are not the largest phase.
+    findings, _, _ = _run(tmp_path, monkeypatch, tests_s=40, env_s=1)
+    assert len(findings) == 1  # control: without the trailing phase the lead fires
+    findings, _, _ = _replay(tmp_path / "prepare", monkeypatch, config=_CONFIG, tests_s=40,
+                             env_s=1, tail=", prepare 81s",
+                             prepare=lambda fixture: _setup(fixture))
+    assert not findings, "a run where preparation outweighs tests is not tests-dominated"
+
+
+# A two-step job: package `a` is environment-dominated (the measured environment
+# finding), package `b` is tests-dominated with every lead condition.
+_TWO_STEP = textwrap.dedent("""\
+    on: pull_request
+    jobs:
+      test:
+        runs-on: ubuntu-latest
+        steps:
+          - run: pnpm vitest run --reporter=default
+            working-directory: a
+          - run: pnpm vitest run
+            working-directory: b
+    """)
+
+
+def _two_step_log(env_a, tests_a, env_b, tests_b):
+    def step(command, env_s, tests_s):
+        return [f"##[group]Run {command}", command, "##[endgroup]",
+                " RUN  v3.2.4 /w", " ✓ src/widget.test.ts (2 tests) 9s",
+                " Test Files  1 passed (1)",
+                f" Duration 45s (transform 1s, setup 1s, import 3s, tests {tests_s}s, "
+                f"environment {env_s}s)"]
+    return "\n".join(step("pnpm vitest run --reporter=default", env_a, tests_a)
+                     + step("pnpm vitest run", env_b, tests_b))
+
+
+def test_a_lead_on_one_step_does_not_hide_a_measured_environment_finding(tmp_path):
+    for package in ("a", "b"):
+        fixture = tmp_path / package
+        fixture.mkdir()
+        _setup(fixture)
+        (fixture / "vitest.config.ts").write_text(
+            "import { defineConfig } from 'vitest/config';\n"
+            f"export default defineConfig({{test: {{environment: {_CONFIG}}}}});")
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "test.log").write_text(_two_step_log(28, 9, 10, 120))
+    context = CollectedRuns(
+        root=tmp_path, workflows={"ci.yml": yaml.safe_load(_TWO_STEP)}, runs={}, jobs={},
+        volumes={"ci.yml": 100}, poles=(),
+        pole_logs=({"file": "test.log", "workflow_file": "ci.yml", "job": "test"},),
+        log_dir=logs)
+    findings = list(PATTERN.detect(context))
+    assert len(findings) == 1
+    assert "jsdom environment work" in findings[0]["evidence"], \
+        "the log-measured environment finding outranks an unsized computed-style lead"
