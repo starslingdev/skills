@@ -4997,19 +4997,17 @@ def _finding_runner_minute_effect_line(finding: dict[str, Any]) -> str:
 
 
 def _group_runner_minute_effect_line(findings: list[dict[str, Any]]) -> str:
-    # A static positional-splitter OPT25 changes only how tests are assigned to
-    # the shard jobs that already run; it adds no job, and its unsized saving is
-    # stated by its own `runner_min_unsized_reason`.
-    splitters = [f for f in findings if f.get("positional_splitter_static") or f.get("mutable_shard_timings_static")]
+    # A static positional-splitter or timing-pin OPT25 changes only how tests
+    # are assigned to the shard jobs that already run; it adds no shard job, and
+    # its unsized saving is stated by its own `runner_min_unsized_reason`.
+    splitters = [f for f in findings if f.get("positional_splitter_static")
+                 or f.get("mutable_shard_timings_static")]
     shard_findings = [
         finding for finding in findings
         if finding.get("pattern") in {"OPT24", "OPT25"}
         and finding not in splitters
     ]
     if not shard_findings and splitters:
-        timing_pin = next((f for f in splitters if f.get("mutable_shard_timings_static")), None)
-        if timing_pin is not None:
-            return _finding_runner_minute_effect_line(timing_pin)
         reason = _flatten_cell(str(splitters[0].get("runner_min_unsized_reason")
                                    or "not measured"))
         return (f"Runner-minute effect: saving not sized ({reason}); the fix keeps "
@@ -12391,8 +12389,7 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             "are uncredited: measure before and after on the same workload before "
             "crediting seconds."
         )
-    if pat in {"OPT24", "OPT25"} and not all(
-            member.get("mutable_shard_timings_static") for member in members):
+    if pat in {"OPT24", "OPT25"}:
         # A budget-admitted job-adding option is recommended in the default
         # report, so it reads as under --bmf: shard order plus its signed cost.
         budget_admitted = bool(members) and all(
@@ -13917,6 +13914,10 @@ def _also_noticed_block(findings: list[dict[str, Any]],
         # that lane, so sharing the same job name does not make its disclosure
         # redundant with the PR pole.
         if f.get("non_pr_lane") is True:
+            return False
+        # Unsized by design, not valueless: legs that read different timing
+        # records can drop or repeat tests, and its card carries the pin.
+        if f.get("mutable_shard_timings_static"):
             return False
         if str(f.get("pattern") or "") == "OPT32":
             measurement = f.get("path_filter_measurement")

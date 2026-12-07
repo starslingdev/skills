@@ -11896,12 +11896,12 @@ _OPT25_POSITIONAL_SIZE_NOTE = (
 
 _OPT25_JS_SHARD_FIX = (
     "Record per-file durations from every CI shard with Vitest's JSON reporter, "
-    "Jest's --json or Bun's --timings. Pack files longest first by measured weight "
-    "with a stable path tie-break, using a custom Vitest/Jest sequencer or "
-    "an explicit Bun file list. Update each weight after every complete "
-    "default-branch run with w = (w + new) / 2. Resolve one timing record by "
-    "commit or immutable artifact ID in a planner and share it across every "
-    "shard. Verify that every test appears in exactly one shard. Split any "
+    "Jest's --json or Bun's --update-timings. Pack files longest first by measured "
+    "weight with a stable path tie-break, using a custom Vitest/Jest sequencer, or "
+    "pass Bun --timings so it cuts shards by recorded time. Update each weight "
+    "after every complete default-branch run with w = (w + new) / 2. Resolve "
+    "one timing record by commit or immutable artifact ID in a planner and "
+    "share it across every shard. Verify that every test appears in exactly one shard. Split any "
     "file that exceeds the per-shard target at the atomic-unit level.")
 _OPT25_JS_SHARD_UNSIZED = "the effect of repartitioning on shard timeouts and reruns was not measured"
 _OPT25_MATRIX_REF_RE = re.compile(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}")
@@ -12006,8 +12006,16 @@ def _opt25_js_shard_order(root: Path, cwd: str, tokens: list[str]) -> str | None
                                "--help", "--version", "--listTests", "-h", "-v"}):
         return None
     if runner == "bun":
+        # `--timings` makes Bun cut shards by recorded time; a bunfig that
+        # mentions timings may do the same, so neither is the default order.
+        bunfig = root / cwd / "bunfig.toml"
+        try:
+            configured = "timings" in bunfig.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            configured = False
         return ("the runner's default file assignment"
-                if not flags.keys() & {"--config", "-c", "--cwd"} else None)
+                if not (flags.keys() & {"--config", "-c", "--cwd", "--timings"}
+                        or configured) else None)
     directory = root / cwd
     explicit = flags.get("--config", flags.get("-c"))
     stems = ("vitest.config", "vite.config") if runner == "vitest" else ("jest.config",)
@@ -12107,35 +12115,68 @@ def _detect_opt25_builtin_shards(doc: dict, raw: str, root: Path,
     return hits
 
 
+# A file name that holds recorded test times (`test-timings.json`,
+# pytest-split's `.test_durations`). Matched against the fetched file's own
+# name only, so a `--timings` flag elsewhere on the line or a model's
+# `weights.bin` is not a timing record.
 _OPT25_TIMING_RECORD_RE = re.compile(
-    r"(?<![\w])(?:timings?|durations?|weights|test[-_]times)(?![\w])", re.I,
+    r"(?:timings?|durations?|test[-_]?times)(?![a-z])", re.I,
 )
 _OPT25_TIMING_REF_RE = re.compile(
     r"/(?:main|master|latest|HEAD)/|/refs/heads/", re.I,
 )
+# Expressions that name the repository or host, not the revision: a URL built
+# from them still reads a moving branch when its literal path says so.
+_OPT25_REPO_EXPR_RE = re.compile(
+    r"\$\{\{\s*github\.(?:repository|repository_owner|server_url"
+    r"|event\.repository\.(?:name|full_name|owner\.login))\s*\}\}"
+    r"|\$\{?GITHUB_(?:REPOSITORY_OWNER|REPOSITORY|SERVER_URL)\b\}?",
+)
+
+
+def _opt25_names_timing_record(path: str) -> bool:
+    name = re.split(r"[?#]", path, maxsplit=1)[0].rstrip("/").rsplit("/", 1)[-1]
+    return bool(_OPT25_TIMING_RECORD_RE.search(name))
 
 
 def _opt25_mutable_timing_download(step: dict) -> str | None:
-    action = str(step.get("uses") or "").split("@", 1)[0].casefold()
+    """The literal text of a step that fetches a moving timing record, else None."""
+    if "matrix." in str(step.get("if") or ""):
+        return None  # only some legs fetch, so the legs cannot disagree
+    uses = str(step.get("uses") or "")
+    action = uses.split("@", 1)[0].casefold()
     inputs = step.get("with")
     if action == "dawidd6/action-download-artifact" and isinstance(inputs, dict):
         name = inputs.get("name")
         if (isinstance(name, str) and _OPT25_TIMING_RECORD_RE.search(name)
-                and not inputs.get("run_id") and not inputs.get("commit")
+                and not inputs.get("run_id") and not inputs.get("run_number")
+                and not inputs.get("commit")
                 and not inputs.get("pr") and inputs.get("event") != "pull_request"):
-            return "uses:"
+            return uses
+    if action in {"actions/cache", "actions/cache/restore"} and isinstance(inputs, dict):
+        paths = str(inputs.get("path") or "").splitlines()
+        if (inputs.get("restore-keys")
+                and any(_opt25_names_timing_record(p.strip()) for p in paths)):
+            return uses  # a prefix restore takes whichever entry is newest
     for line in _run(step).splitlines():
         command = line.strip()
-        if not _OPT25_TIMING_RECORD_RE.search(command):
-            continue
         if (re.match(r"^gh\s+run\s+download\b", command)
+                and _OPT25_TIMING_RECORD_RE.search(command)
                 and re.search(r"\$\(\s*gh\s+run\s+list\b", command)):
             return "gh run download"
         if not re.match(r"^(?:curl|wget)\s+", command):
             continue
-        for url in re.findall(r"https?://[^\s'\"<>]+", command):
-            if "${" not in url and _OPT25_TIMING_REF_RE.search(url):
-                return command.split()[0]
+        tokens = command.split()
+        output = next((tokens[i + 1] for i, token in enumerate(tokens[:-1])
+                       if token in {"-o", "--output", "-O", "--output-document"}), "")
+        for url in re.findall(r"https?://[^\s'\"<>]+",
+                              _OPT25_REPO_EXPR_RE.sub("repo", command)):
+            if "${" in url or "$(" in url:
+                continue  # the revision may come from a pinned expression
+            if (_OPT25_TIMING_REF_RE.search(url)
+                    and (_opt25_names_timing_record(url)
+                         or _opt25_names_timing_record(output.strip("'\"")))):
+                return command  # the raw line, so the finding points at it
     return None
 
 
@@ -12145,11 +12186,11 @@ def _detect_opt25_mutable_shard_timings(doc: dict, raw: str) -> list[Hit]:
     for name, job in _jobs_from_doc(doc).items():
         strategy = job.get("strategy")
         matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
-        if not isinstance(matrix, dict) or not any(
-            axis.lower() in {"shard", "shards", "partition", "partitions", "group"}
+        if not isinstance(matrix, dict) or not (any(
+            str(axis).lower() in {"shard", "shards", "partition", "partitions", "group"}
             and isinstance(values, list) and len(values) > 1
             for axis, values in matrix.items()
-        ):
+        ) or (_matrix_shard_leg_count(job) or 0) > 1):
             continue
         for step in _steps(job):
             marker = _opt25_mutable_timing_download(step)

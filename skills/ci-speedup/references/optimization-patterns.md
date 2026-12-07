@@ -2696,8 +2696,10 @@ Strip trailing digits and separators from named variants (`slow-0` → `large`),
   than ts-jest, or a shard packer that reads recorded times elsewhere stays
   unclassified.
 - Warn when each leg of a shard matrix independently fetches a timing record
-  from a mutable branch or the latest workflow run. A pinned reference from
-  one planner and a same-run artifact are outside this warning. The static
+  from a mutable branch, the latest workflow run, or a cache restored by key
+  prefix. A pinned reference from one planner, a same-run artifact, and a
+  fetch that only one leg runs (`if: matrix.shard == 1`) are outside this
+  warning. The static
   finding carries no savings because it has no measured difference in shard work.
 
 **Fix — case 1 (sharded suite), achievable by redistribution**:
@@ -2708,10 +2710,12 @@ Strip trailing digits and separators from named variants (`slow-0` → `large`),
 - For [Vitest](https://vitest.dev/config/sequence),
   [Jest](https://jestjs.io/docs/configuration#testsequencer-string), and Bun
   (`bun test --shard=i/n`), upload per-file durations from every CI shard.
-  Use Vitest's JSON reporter, Jest's `--json`, or Bun's `--timings`.
-  Add a Vitest or Jest `shard()` sequencer, or plan explicit file lists for Bun.
-  Sort longest first, break ties by path and assign each file to the currently
-  lightest shard. Estimate new files by size until CI measures them.
+  Use Vitest's JSON reporter, Jest's `--json`, or Bun's `--update-timings`.
+  Add a Vitest or Jest `shard()` sequencer that sorts longest first, breaks
+  ties by path and assigns each file to the currently lightest shard. Estimate
+  new files by size until CI measures them. Bun cuts shards by recorded time
+  when given [`--timings`](https://bun.com/docs/test/parallel), so a Bun
+  matrix that passes it is not flagged.
 - Update the stored weights after every complete default-branch run. Move
   each known weight halfway toward the latest measurement, `w = (w + new) / 2`.
   Use the first valid measurement as the initial weight. PRs only read the
