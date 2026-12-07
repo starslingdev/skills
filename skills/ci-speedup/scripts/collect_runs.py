@@ -18783,6 +18783,11 @@ def _rl_nx_runs_script(root: Path, directory: str, task: str) -> bool:
         return False
 
 
+# Bun builtins that defer to a package script of the same name except inside
+# that script or under `--no-script` (bun.com/docs/lint, bun.com/docs/format).
+_RL_BUN_BUILTIN_TOOLS = frozenset({"lint", "fmt"})
+
+
 def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
              scripts_unreadable: "frozenset[str]",
              relevant: "Callable[[str], bool] | None",
@@ -18961,6 +18966,14 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
             effective=(_rl_effective_scripts(wd, scripts_by_dir, scripts_unreadable,
                                              acc.walk_complete)
                        if relevant is None and lost is None else None))
+        if (ref is not None and relevant is None and toks[:1] == ["bun"]
+                and toks[1:2] == [ref[0]] and ref[0] in _RL_BUN_BUILTIN_TOOLS
+                and ("--no-script" in toks or (wd, ref[0]) in stack)):
+            # Bun's docs: `bun lint` / `bun fmt` runs a package script of that
+            # name, but inside that script, or with `--no-script`, it is Bun's
+            # own linter / formatter (`bun run lint` is always the script).
+            # The all-leaves read only: OPT82 unchanged.
+            ref = None
         if ref is None:
             if rest:
                 acc.leaves.append({"command": shlex.join(rest), "tokens": list(rest),
@@ -23693,6 +23706,185 @@ def _opt83_same_tree(a: str, b: str) -> bool:
     return a == b or a == "." or b == "." or b.startswith(a + "/") or a.startswith(b + "/")
 
 
+_OPT83_DATABASE_IMAGE_RE = _re.compile(
+    r"(?:(?:docker\.io/)?library/)?(?:postgres|mysql|redis)(?::[\w.-]+)?"
+)
+_OPT83_DATABASE_ACTION_RE = _re.compile(
+    r"(?:supercharge/redis-github-action|harmon758/postgresql-action|"
+    r"mirromutth/mysql-action)@[\w.-]+"
+)
+# Below this, a same-runner overlap is noise next to a long pole's run-to-run
+# spread. VERBATIM-SYNC: `verify_report._VR_OPT83_DATABASE_MIN_OVERLAP_S`.
+_OPT83_DATABASE_MIN_OVERLAP_S = 10.0
+_OPT83_OVERLAP_INSTALL_RE = _re.compile(
+    r"(?:npm (?:ci|install)|pnpm install|yarn install|bun install|"
+    r"uv sync|pip install -r [\w./-]+)(?: --(?:frozen-lockfile|ignore-scripts|immutable))*"
+)
+
+
+def _opt83_compose_database(root: Path | None, args: list[str]) -> bool:
+    """Only a single literal service in the default, readable Compose file."""
+    if root is None or not args or not _re.fullmatch(r"[\w.-]+", args[-1]):
+        return False
+    if any(arg not in {"-d", "--wait", "--no-build"} for arg in args[:-1]):
+        return False
+    if not {"--wait", "-d"}.intersection(args[:-1]):
+        return False
+    files = [root / name for name in (
+        "compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"
+    ) if (root / name).exists()]
+    if len(files) != 1 or any(
+        (root / name).exists() for name in (
+            ".env", "compose.override.yaml", "compose.override.yml",
+            "docker-compose.override.yaml", "docker-compose.override.yml"
+        )
+    ):
+        return False
+    import yaml
+
+    try:
+        path = files[0].resolve()
+        if path.parent != root.resolve() or not path.is_file():
+            return False
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, yaml.YAMLError):
+        return False
+    if not isinstance(doc, dict) or set(doc) - {"services", "version", "name"}:
+        return False
+    services = doc.get("services")
+    service = services.get(args[-1]) if isinstance(services, dict) else None
+    # A build, mount, side service, custom entrypoint or external input can
+    # make the install a prerequisite. Only accept the plain image case.
+    return (isinstance(service, dict)
+            and not (set(service) - {"image", "environment", "ports", "healthcheck"})
+            and "${" not in str(service)
+            and bool(_OPT83_DATABASE_IMAGE_RE.fullmatch(str(service.get("image", "")))))
+
+
+def _opt83_database_start(step: dict[str, Any], root: Path | None) -> str | None:
+    action = step.get("uses")
+    if isinstance(action, str):
+        allowed_inputs = {"redis-version", "redis-port", "postgresql version",
+                          "postgresql db", "postgresql user", "postgresql password",
+                          "mysql version", "mysql database", "mysql user", "mysql password"}
+        inputs = step.get("with") or {}
+        if (_OPT83_DATABASE_ACTION_RE.fullmatch(action) and isinstance(inputs, dict)
+                and set(inputs) <= allowed_inputs):
+            return "action"
+        return None
+    run = str(step.get("run") or "").strip()
+    if not _re.fullmatch(r"[\w./:@ =,-]+", run):
+        return None
+    args = run.split()
+    if args[:3] == ["docker", "compose", "up"]:
+        return "compose" if _opt83_compose_database(root, args[3:]) else None
+    if args[:2] != ["docker", "run"] or "-d" not in args:
+        return None
+    # Check every option rather than relying on the image name alone.
+    flags = iter(args[2:-1])
+    for flag in flags:
+        if flag in {"-d", "--rm"}:
+            continue
+        if flag not in {"--name", "-p", "--publish", "-e", "--env"}:
+            return None
+        value = next(flags, None)
+        if not value or value.startswith("-") or (flag in {"-e", "--env"} and "=" not in value):
+            return None
+    return "docker" if _OPT83_DATABASE_IMAGE_RE.fullmatch(args[-1]) else None
+
+
+def _opt83_database_overlap(
+    spec: dict[str, Any], doc: dict[str, Any], root: Path | None,
+    measured: dict[str, tuple[str, float]],
+) -> tuple[list[str], str] | None:
+    top = spec.get("steps")
+    if not isinstance(top, list) or spec.get("services") or spec.get("container"):
+        return None
+    if any("COMPOSE_" in str(scope.get("env") or {}) for scope in (doc, spec)):
+        return None
+    walk = job_walk(spec)
+    names = [_opt79_yaml_step_display(leaf.step) for leaf in walk.leaves]
+    for index, (install, start) in enumerate(zip(top, top[1:])):
+        if not isinstance(install, dict) or not isinstance(start, dict):
+            continue
+        if not _OPT83_OVERLAP_INSTALL_RE.fullmatch(str(install.get("run") or "").strip()):
+            continue
+        if any(set(step) - {"run", "uses", "name", "id", "with", "working-directory"}
+               or "$" in str({k: v for k, v in step.items() if k != "name"})
+               or _opt83_effective_wd(step, spec, doc) != "."
+               or step.get("working-directory") not in (None, ".", "./")
+               for step in (install, start)):
+            continue
+        if any(scope.get("defaults", {}).get("run", {}).get("working-directory")
+               not in (None, ".", "./") for scope in (doc, spec)
+               if isinstance(scope.get("defaults"), dict)
+               and isinstance(scope["defaults"].get("run"), dict)):
+            continue
+        install_name = _opt79_yaml_step_display(install)
+        start_name = _opt79_yaml_step_display(start)
+        if any(names.count(name) != 1 or measured.get(name, ("", 0))[1] <= 0
+               for name in (install_name, start_name)):
+            continue
+        kind = _opt83_database_start(start, root)
+        # A prior container command can already have started the database.
+        if not kind or any(
+            _OPT83_DOCKER_RE.search(str(leaf.step.get("run") or ""))
+            or _OPT83_CONTAINER_ACTION_RE.search(str(leaf.step.get("uses") or ""))
+            or _OPT83_DATABASE_ACTION_RE.fullmatch(str(leaf.step.get("uses") or ""))
+            for step in top[:index] if isinstance(step, dict)
+            for leaf in job_walk({"steps": [step]}).leaves
+        ):
+            continue
+        step_names = [install_name, start_name]
+        # Count a separately measured readiness step only when it immediately
+        # follows the start and explicitly waits on the same Compose service.
+        start_args = str(start.get("run") or "").split()
+        if kind == "compose" and "--wait" not in start_args and index + 2 < len(top):
+            wait = top[index + 2]
+            if isinstance(wait, dict):
+                wait_args = str(wait.get("run") or "").split()
+                if (wait_args == ["docker", "compose", "up", "--wait", start_args[-1]]
+                        and not set(wait) - {"run", "name", "id"}):
+                    wait_name = _opt79_yaml_step_display(wait)
+                    if names.count(wait_name) == 1 and measured.get(wait_name, ("", 0))[1] > 0:
+                        step_names.append(wait_name)
+        install_s, *database_s = [measured[name][1] for name in step_names]
+        if min(install_s, sum(database_s)) < _OPT83_DATABASE_MIN_OVERLAP_S:
+            return None
+        return step_names, kind
+    return None
+
+
+def _opt83_database_finding(
+    overlap: tuple[list[str], str], measured: dict[str, tuple[str, float]],
+    wf: str, job: str, yaml_key: str, pole: dict[str, Any], index: int,
+) -> dict[str, Any]:
+    step_names, source = overlap
+    install_s, *database_s = [measured[name][1] for name in step_names]
+    ceiling = round(min(install_s, sum(database_s)), 1)
+    evidence = "Dependency installation and database startup run in sequence on the same runner."
+    f = _new_finding(
+        "OPT83", "MEDIUM", "Test database startup waits for dependency installation",
+        wf, job, evidence, _OPT83_FIX_STRATEGY, _catalog_anchor("OPT83", _OPT83_TITLE),
+        index, size_note=f"Up to {ceiling:g}s of overlap from measured step timings.",
+        realization="none",
+    )
+    f.update(
+        pattern_class="structural", sizing_basis="uncredited", risk="MEDIUM",
+        runner_min_unsized_reason="the overlap has not been benchmarked on the same runner",
+        guardrail="Keep the same tests and fail the job if the database is unhealthy.",
+        rollout="Compare the wait step and total job time over the same commits.",
+        independent_steps={
+            "kind": "opt83_database_overlap", "source": source, "job": job,
+            "yaml_job": yaml_key, "workflow_file": wf, "pole_check": pole.get("check"),
+            "steps": [{"step": name, "category": measured[name][0],
+                       "p50_s": measured[name][1]} for name in step_names],
+            "ceiling_s": ceiling,
+        },
+    )
+    return f
+
+
 def _detect_opt83_parallel_steps(
     poles: list[dict[str, Any]],
     wf_docs: dict[str, Any],
@@ -23701,6 +23893,7 @@ def _detect_opt83_parallel_steps(
     withheld: dict[str, int] | None = None,
     withheld_candidates: list[dict[str, Any]] | None = None,
     seen: "set[tuple[str, str]] | None" = None,
+    *, root: Path | None = None,
 ) -> list[dict[str, Any]]:
     """OPT83: on a drilled long pole, two or more compute steps that run one
     after another and that the workflow YAML shows to be independent. Uncredited.
@@ -23782,17 +23975,16 @@ def _detect_opt83_parallel_steps(
             continue
         qualifying = {n for n, (c, d) in measured.items()
                       if _opt83_step_qualifies(n, c, d, job_p50)}
-        if len(qualifying) < 2:
-            _no("fewer_than_two_qualifying_steps", wf, job, n=len(qualifying))
-            continue
         doc = wf_docs.get(wf) if isinstance(wf_docs, dict) else None
         jobs = doc.get("jobs") if isinstance(doc, dict) else None
         if not isinstance(jobs, dict):
-            _no("workflow_yaml_unavailable", wf, job)
+            _no("workflow_yaml_unavailable" if len(qualifying) >= 2 else
+                "fewer_than_two_qualifying_steps", wf, job)
             continue
         hit = _opt83_match_yaml_job(jobs, job)
         if hit is None:
-            _no("pole_job_not_matched_in_yaml", wf, job)
+            _no("pole_job_not_matched_in_yaml" if len(qualifying) >= 2 else
+                "fewer_than_two_qualifying_steps", wf, job)
             continue
         yaml_key, spec = hit
         walk = job_walk(spec)
@@ -23801,7 +23993,16 @@ def _detect_opt83_parallel_steps(
             # one of them writes the build tree, starts a server or sets
             # GITHUB_ENV cannot be ruled out: the independence read is
             # incomplete. Held back with the scan's reason, never reported.
-            _no("job_has_an_unreadable_parallel_group", wf, job)
+            _no("job_has_an_unreadable_parallel_group" if len(qualifying) >= 2 else
+                "fewer_than_two_qualifying_steps", wf, job)
+            continue
+        overlap = _opt83_database_overlap(spec, doc, root, measured)
+        if overlap:
+            out.append(_opt83_database_finding(
+                overlap, measured, wf, job, yaml_key, p, start_idx + len(out) + 1))
+            continue
+        if len(qualifying) < 2:
+            _no("fewer_than_two_qualifying_steps", wf, job, n=len(qualifying))
             continue
         names = [_opt79_yaml_step_display(lf.step) for lf in walk.leaves]
         by_name: dict[str, list[int]] = {}
@@ -24323,6 +24524,12 @@ _OPT84_DOCS: dict[str, dict[str, "str | None"]] = {
         "docs_url": "https://bun.com/docs/test",
         "migration_docs_url": "https://bun.com/docs/guides/test/migrate-from-jest",
     },
+    # Checked 2026-12-07: Bun's linter page, and its oxlint migration guide
+    # (bun.com/docs/guides/lint/migrate-from-oxlint redirects there).
+    "oxlint": {
+        "docs_url": "https://bun.com/docs/lint",
+        "migration_docs_url": "https://bun.com/guides/lint/migrate-from-oxlint",
+    },
 }
 # The swap table's DETECTED rows, as data. `binaries`: {leaf binary: flags of
 # which at least one must be present (empty = any invocation)}. `targets`: leaf
@@ -24334,9 +24541,20 @@ _OPT84_TABLE: dict[str, dict[str, Any]] = {
                               "pretty-quick": ("--check",)},
                  "targets": ("oxfmt",), "target_major": None,
                  "published_range": "~4-30×"},
+    # An `oxlint` leaf is this row's target too: `_detect_opt84_tool_swap`
+    # adds "eslint" to the step's targets whenever the oxlint row is seen.
     "eslint": {"source_tool": "ESLint", "package": "eslint", "target": "oxlint",
-               "binaries": {"eslint": ()}, "targets": ("oxlint",),
+               "binaries": {"eslint": ()}, "targets": (),
                "target_major": None, "published_range": "~8-20×"},
+    # oxlint -> Bun's built-in linter, which reads `.oxlintrc.json`, its
+    # `jsPlugins` and the inline suppressions (bun.com/docs/lint). Its target
+    # is `bun lint` (`_opt84_classify` reads it before the leaf's `bun` is
+    # dropped). No published range: one writeup's whole-repo timing is
+    # evidence in the catalog, never a default saving.
+    "oxlint": {"source_tool": "oxlint", "package": "oxlint", "target": "bun lint",
+               "binaries": {"oxlint": ()}, "targets": (),
+               "target_major": None,
+               "published_range": "no published range established"},
     "tsc": {"source_tool": "tsc", "package": "typescript", "target": "typescript@7",
             "binaries": {"tsc": ("--noEmit",), "vue-tsc": ("--noEmit",)},
             "targets": (), "target_major": 7,
@@ -24993,6 +25211,9 @@ def _opt84_classify(tokens: list[str]) -> "tuple[str | None, str | None]":
     read), "emits" (outside the type-check-only forms), or (None, None)."""
     if _opt84_binary(tokens) == "bun" and tokens[1:2] == ["test"]:
         return "test", "target"
+    if _opt84_binary(tokens) == "bun" and tokens[1:2] == ["lint"]:
+        return "oxlint", "target"           # Bun's linter (the resolver keeps
+                                            # a script `bun lint` runs apart)
     k = _opt84_install_kind(tokens)
     if k is not None:
         return "install", k
@@ -25204,6 +25425,10 @@ def _opt84_benchmark_commands(row: str, tokens: list[str], runner: str,
         target = "npx --yes oxlint " + shlex.join(paths)
     elif row == "test":
         target = "bun test"
+    elif row == "oxlint":
+        # Bun's oxlint guide: flags and arguments stay the same. `--no-script`
+        # keeps a package `lint` script from running instead of the linter.
+        target = shlex.join(["bun", "lint", "--no-script", *args])
     elif _opt84_binary(t) == "vue-tsc":
         # The native compiler alone does not cover Vue single-file components.
         # Use the same Vue command in a compatible candidate checkout.
@@ -25213,6 +25438,36 @@ def _opt84_benchmark_commands(row: str, tokens: list[str], runner: str,
             " " + shlex.join(args) if args else "")
     pre = f"cd {shlex.quote(wd)} && " if wd else ""
     return [f"({pre}time {base})", f"({pre}time {target})"]
+
+
+def _opt84_oxlint_fit(group: list[dict[str, Any]],
+                      leaves: "list[dict[str, Any]] | None" = None) -> list[str]:
+    """Why an oxlint -> `bun lint` swap is always validated side by side: the
+    two problem sets are diffed (a matching count can hide a lost and a new
+    problem), with the warning gate the same on both sides. When the step runs
+    anything else (an ESLint run oxlint already silenced, a formatter), the
+    ceiling is that whole step's time, as the install row says too."""
+    reasons = [
+        "bun lint reads the existing oxlint config, JS plugins and inline "
+        "suppressions; validate it by stripping the inline suppressions, running "
+        "both linters on the same commit and diffing the two problem sets (file, "
+        "line, rule), not only their counts"]
+    gates = list(dict.fromkeys(
+        a.split("=", 1)[0] for g in group for a in _opt84_leaf_tokens(g["tokens"])[1:]
+        if a.split("=", 1)[0] in ("--deny-warnings", "--max-warnings")))
+    if gates:
+        reasons.append(f"keep `{'` and `'.join(gates)}` on the bun lint side, so "
+                       "a warning fails both runs alike")
+    rest = list(dict.fromkeys(
+        str(o.get("command") or "") for o in (leaves or [])
+        if _opt84_classify(o["tokens"])[0] != "oxlint"))
+    if rest:
+        reasons.append(
+            f"this step also runs `{'`, `'.join(rest[:3])}`"
+            + (" and more" if len(rest) > 3 else "")
+            + ": the ceiling and the share floor are the whole step's time, and "
+            "how much of it oxlint takes is unknown until measured")
+    return reasons
 
 
 # ESLint CLI flags that load or change rules from outside the config: oxlint
@@ -25859,6 +26114,8 @@ def _detect_opt84_tool_swap(
                         tsc_project_unreadable = True
                         continue
                     kind = "row" if no_emit else "emits"
+                if row == "oxlint" and kind == "row":
+                    targets.add("eslint")       # a native linter beside ESLint
                 if kind == "target":
                     targets.add(str(row))
                 elif kind == "emits":
@@ -25880,6 +26137,8 @@ def _detect_opt84_tool_swap(
                 silenced.append("install")      # a heavy `bun install` already
             if category == _OPT84_TEST_CATEGORY and "test" in targets:
                 silenced.append("test")         # a heavy `bun test` already
+            if "oxlint" in targets and category in _OPT84_CATEGORIES:
+                silenced.append("oxlint")       # a heavy `bun lint` already
             found = [(r, lf) for r, lf in found if r not in targets]
             deferred = (wf, yaml_key, " ".join(name.split())) in opt82_steps
             tools: list[dict[str, Any]] = []
@@ -25928,6 +26187,8 @@ def _detect_opt84_tool_swap(
                 elif row == "test":
                     fit = "dual-run"
                     reasons = ["Bun changes the runtime under test and may run a different file set"]
+                elif row == "oxlint":
+                    fit, reasons = "dual-run", _opt84_oxlint_fit(group, leaves)
                 elif row == "tsc":
                     majors = [(g, _opt84_major(_opt84_version(
                         tal, str(g["wd"] or ""), spec_row["package"]))) for g in group]
@@ -40335,6 +40596,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         root=root, workflows=_wf_docs, runs=sampled_runs_by_wf,
         jobs=jobs_per_run_by_wf, volumes=vol_by_wf,
         poles=tuple(drill_poles or poles), pole_logs=tuple(pole_logs), log_dir=data_dir,
+        package_state=findings_doc.get("type_aware_lint") or {},
         graph=findings_doc.get("workflow_job_graph") or {},
         job_log=(lambda job: _fetch_job_log(client, repo, job)) if with_logs else None,
         withhold=_skip_detectors,
@@ -40607,7 +40869,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                 [_o83_pole], _wf_docs, crit_by_wf, _o83_next,
                 withheld=findings_doc.setdefault("opt83_withheld_by_gate", {}),
                 withheld_candidates=findings_doc.setdefault(_OPT83_WITHHELD_DOC_KEY, []),
-                seen=_o83_seen)
+                seen=_o83_seen, root=root)
         except Exception as e:  # noqa: BLE001 — never take the data pass down
             _o83_p = _o83_pole if isinstance(_o83_pole, dict) else {}
             _o83_wf = str(_o83_p.get("workflow_file") or "")

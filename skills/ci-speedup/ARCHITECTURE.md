@@ -3379,6 +3379,12 @@ findings file cannot be read, and a held-back counter that disagrees, gate by
 gate, with the held-back list. The phrase table is mirrored in `verify_report`
 and pinned like its siblings.
 
+The database-startup variant also checks a literal install and the following
+database step on the drilled job. Its ceiling is the smaller of the measured
+install and startup times, including a separate measured Compose wait when present; a ceiling under 10s is not reported, and the dedicated card keeps it uncredited. The verifier also checks the card's step list and durations, and that the steps are in workflow order. Compose detection needs the
+verified local checkout and a readable default Compose file. A service with a
+build context, mount, dependency service or unresolved inputs is withheld.
+
 ### OPT84: a slow step on the long pole runs a tool that has a native drop-in
 
 OPT84 is the structural pattern for a drilled pole whose heavy step runs a
@@ -3419,6 +3425,27 @@ else on it reports. On an `install` step, an exit the read cannot follow is the
 dual-run whose reasons are the caveats to check, and the card adds the
 side-by-side install recipe (`_OPT84_INSTALL_RECIPE`, pinned against the
 verifier's copy).
+
+The oxlint row (oxlint → `bun lint`, #574) reads `oxlint` leaves on a `scan` /
+`build` step. An oxlint leaf still makes the ESLint row's target already in
+use, so a step running both reports the oxlint row alone; like the install
+row, its fit reasons then name the step's other commands, since the ceiling
+is the whole step's time (ESLint still runs after the swap). The resolver
+reads Bun's builtin only for `bun lint` / `bun fmt` themselves: `bun run
+lint` is always the script. Its target is
+`bun lint`: `_opt84_classify` reads `bun lint` before the leaf's `bun` is
+dropped, and the all-leaves resolver (`_rl_walk`, `_RL_BUN_BUILTIN_TOOLS`)
+keeps a `bun lint` / `bun fmt` inside the package's own same-named script, or
+run with `--no-script`, as a leaf instead of re-entering the script, as Bun's
+docs define it (OPT82's lint resolver is unchanged). The fit is always a
+dual-run (`_opt84_oxlint_fit`): strip the inline suppressions, run both and
+diff the problem sets, with the warning gate (`--deny-warnings` /
+`--max-warnings`) kept the same on both sides; the benchmark target is
+`bun lint --no-script` with the step's own flags. Risk stays MEDIUM. The card
+adds `_OPT84_OXLINT_RECIPE` beside an oxlint row, `_OPT84_PRERELEASE_RAIL`
+beside any Bun row (`_OPT84_BUN_ROWS`: oxlint, test), and
+`_OPT84_TEST_FAILURE_CLASSES` beside a test row; the verifier holds each line
+to its row in both directions, from its own copies.
 
 Verdicts, counted only: a pole not backed by a workflow file
 (`pole_not_file_backed`), no candidate (checked first; a pole whose check maps

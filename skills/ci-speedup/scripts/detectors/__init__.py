@@ -23,6 +23,7 @@ class Pattern:
     sizing: Mapping[str, Any] | Callable[..., None] | None = None
     absence_steps: bool = False
     log_guard: Callable[[list[str]], dict[str, Any] | None] | None = None
+    raw_log_guard: Callable[[str], dict[str, Any] | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,7 @@ class CollectedRuns:
     config_eras: Mapping[str, tuple[str | None, Mapping[str, str] | None]] = field(
         default_factory=dict)
     log_dir: Path | None = None
+    package_state: Mapping[str, Any] = field(default_factory=dict)
 
 
 def _discover() -> dict[str, Pattern]:
