@@ -10559,3 +10559,62 @@ def test_unicode_conditions_are_not_proof_of_exclusivity():
     ex = _load_scan_excl()._jobs_mutually_exclusive
     assert not ex({"if": "inputs.mode == 'Σ'"}, {"if": "inputs.mode == 'ς'"})
     assert not ex({"if": "inputs.mode == 'K'"}, {"if": "inputs.mode != 'K'"})
+
+
+@pytest.mark.parametrize("fetch", [
+    "curl -fsSL https://example.test/main/test-timings.json -o test-timings.json",
+    'gh run download "$(gh run list --branch main --limit 1 --json databaseId '
+    '--jq ".[0].databaseId")" --name test-timings',
+    {"uses": "dawidd6/action-download-artifact@v8",
+     "with": {"name": "test-timings", "workflow": "timings.yml", "branch": "main"}},
+])
+def test_each_shard_fetching_mutable_timings_warns(tmp_path, fetch):
+    findings = _opt25_shard_timing_findings(tmp_path, fetch)
+    assert len(findings) == 1, findings
+    assert "pin one timing record" in findings[0]["fix_strategy"]
+    assert findings[0]["runner_min_saving"] is None
+
+
+@pytest.mark.parametrize("fetch", [
+    "curl -fsSL https://example.test/" + "a" * 40 + "/test-timings.json",
+    "curl -fsSL https://example.test/${{ needs.plan.outputs.sha }}/test-timings.json",
+    "# curl -fsSL https://example.test/main/test-timings.json",
+    "curl -fsSL https://example.test/main/fixture.json",
+    "echo https://example.test/main/test-timings.json",
+    {"uses": "actions/download-artifact@v4", "with": {"name": "latest-test-timings"}},
+    {"uses": "dawidd6/action-download-artifact@v8",
+     "with": {"name": "test-timings", "run_id": "${{ needs.plan.outputs.run_id }}"}},
+])
+def test_pinned_or_unrelated_shard_inputs_stay_quiet(tmp_path, fetch):
+    assert _opt25_shard_timing_findings(tmp_path, fetch) == []
+
+
+def test_mutable_timings_in_a_planner_are_only_resolved_once(tmp_path):
+    assert _opt25_shard_timing_findings(
+        tmp_path, "curl -fsSL https://example.test/main/test-timings.json", planner=True
+    ) == []
+
+
+def test_bun_default_sharding_warns(tmp_path):
+    found = _opt25_shard_timing_findings(tmp_path, None, bun=True)
+    assert len(found) == 1, found
+    assert "default file assignment" in found[0]["evidence"]
+
+
+def _opt25_shard_timing_findings(root, fetch, *, planner=False, bun=False):
+    import yaml
+
+    test = ("bun test --shard=${{ matrix.shard }}/2" if bun else
+            "pytest --splits 2 --group ${{ matrix.shard }} --durations-path test-timings.json")
+    shard = {"runs-on": "ubuntu-latest", "strategy": {"matrix": {"shard": [1, 2]}},
+             "steps": [{"run": test}]}
+    jobs = {"test": shard}
+    if fetch:
+        step = {"run": fetch} if isinstance(fetch, str) else fetch
+        if planner:
+            jobs["plan"] = {"runs-on": "ubuntu-latest", "steps": [step]}
+            shard["needs"] = "plan"
+        else:
+            shard["steps"].insert(0, step)
+    _write_workflow(root, "ci.yml", yaml.safe_dump({"on": "pull_request", "jobs": jobs}))
+    return [f for f in _scan(root)["findings"] if f["pattern"] == "OPT25"]

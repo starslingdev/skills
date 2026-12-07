@@ -5000,13 +5000,16 @@ def _group_runner_minute_effect_line(findings: list[dict[str, Any]]) -> str:
     # A static positional-splitter OPT25 changes only how tests are assigned to
     # the shard jobs that already run; it adds no job, and its unsized saving is
     # stated by its own `runner_min_unsized_reason`.
-    splitters = [f for f in findings if f.get("positional_splitter_static")]
+    splitters = [f for f in findings if f.get("positional_splitter_static") or f.get("mutable_shard_timings_static")]
     shard_findings = [
         finding for finding in findings
         if finding.get("pattern") in {"OPT24", "OPT25"}
-        and not finding.get("positional_splitter_static")
+        and finding not in splitters
     ]
     if not shard_findings and splitters:
+        timing_pin = next((f for f in splitters if f.get("mutable_shard_timings_static")), None)
+        if timing_pin is not None:
+            return _finding_runner_minute_effect_line(timing_pin)
         reason = _flatten_cell(str(splitters[0].get("runner_min_unsized_reason")
                                    or "not measured"))
         return (f"Runner-minute effect: saving not sized ({reason}); the fix keeps "
@@ -12388,7 +12391,8 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             "are uncredited: measure before and after on the same workload before "
             "crediting seconds."
         )
-    if pat in {"OPT24", "OPT25"}:
+    if pat in {"OPT24", "OPT25"} and not all(
+            member.get("mutable_shard_timings_static") for member in members):
         # A budget-admitted job-adding option is recommended in the default
         # report, so it reads as under --bmf: shard order plus its signed cost.
         budget_admitted = bool(members) and all(
@@ -12448,6 +12452,11 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
         # A static positional-splitter member (scan.py) proves an unstable
         # assignment rule, not a measured duration: carry its recipe and its
         # literal cost note, never the generic off-path bill-cut framing.
+        timing_pins = [m for m in members if m.get("mutable_shard_timings_static")]
+        if timing_pins:
+            body.append(f"Fix recipe (safest first): {timing_pins[0]['fix_strategy']}")
+            if len(timing_pins) == len(members):
+                saving = f"Saving: {timing_pins[0]['size_note']}."
         positional = [m for m in members if m.get("positional_splitter_static")]
         if positional:
             recipe = str(positional[0].get("fix_strategy") or "").strip()

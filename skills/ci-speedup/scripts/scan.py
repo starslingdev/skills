@@ -11895,14 +11895,14 @@ _OPT25_POSITIONAL_SIZE_NOTE = (
     "saving is unsized until CI per-test timings measure the imbalance")
 
 _OPT25_JS_SHARD_FIX = (
-    "Record per-file durations from CI with Vitest's JSON reporter or Jest's --json "
-    "and upload the results from every shard. In the custom sequencer's shard() sort "
-    "longest first, break ties by path, and assign each file to the lightest shard "
-    "using recorded time or an estimate for a new file. Refresh the committed "
-    "timings on a schedule from full default-branch runs, averaging old and new "
-    "timings; PRs only read them. For every shard count, verify that the union is "
-    "the full test file list with no duplicates. Split any single file that exceeds "
-    "the per-shard target at the atomic-unit level.")
+    "Record per-file durations from every CI shard with Vitest's JSON reporter, "
+    "Jest's --json or Bun's --timings. Pack files longest first by measured weight "
+    "with a stable path tie-break, using a custom Vitest/Jest sequencer or "
+    "an explicit Bun file list. Update each weight after every complete "
+    "default-branch run with w = (w + new) / 2. Resolve one timing record by "
+    "commit or immutable artifact ID in a planner and share it across every "
+    "shard. Verify that every test appears in exactly one shard. Split any "
+    "file that exceeds the per-shard target at the atomic-unit level.")
 _OPT25_JS_SHARD_UNSIZED = "the effect of repartitioning on shard timeouts and reruns was not measured"
 _OPT25_MATRIX_REF_RE = re.compile(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}")
 # `npm test` / `npm t` / `pnpm test` / `yarn test` run the package's `test`
@@ -11987,7 +11987,11 @@ def _opt25_js_sequencer_source(root: Path, config: Path, text: str,
 def _opt25_js_shard_order(root: Path, cwd: str, tokens: list[str]) -> str | None:
     tool, *args = tokens
     runner = tool.rsplit("/", 1)[-1].split("@", 1)[0]
-    if runner not in ("jest", "vitest") or (
+    if runner == "bun":
+        if args[:1] != ["test"]:
+            return None
+        args = args[1:]
+    elif runner not in ("jest", "vitest") or (
             runner == "vitest" and args[:1] in (["list"], ["bench"], ["related"])):
         return None
     flags = {}
@@ -12001,6 +12005,9 @@ def _opt25_js_shard_order(root: Path, cwd: str, tokens: list[str]) -> str | None
                                "--workspace", "--testSequencer", "--sequence.sequencer",
                                "--help", "--version", "--listTests", "-h", "-v"}):
         return None
+    if runner == "bun":
+        return ("the runner's default file assignment"
+                if not flags.keys() & {"--config", "-c", "--cwd"} else None)
     directory = root / cwd
     explicit = flags.get("--config", flags.get("-c"))
     stems = ("vitest.config", "vite.config") if runner == "vitest" else ("jest.config",)
@@ -12096,6 +12103,76 @@ def _detect_opt25_builtin_shards(doc: dict, raw: str, root: Path,
                 break
             else:
                 continue
+            break
+    return hits
+
+
+_OPT25_TIMING_RECORD_RE = re.compile(
+    r"(?<![\w])(?:timings?|durations?|weights|test[-_]times)(?![\w])", re.I,
+)
+_OPT25_TIMING_REF_RE = re.compile(
+    r"/(?:main|master|latest|HEAD)/|/refs/heads/", re.I,
+)
+
+
+def _opt25_mutable_timing_download(step: dict) -> str | None:
+    action = str(step.get("uses") or "").split("@", 1)[0].casefold()
+    inputs = step.get("with")
+    if action == "dawidd6/action-download-artifact" and isinstance(inputs, dict):
+        name = inputs.get("name")
+        if (isinstance(name, str) and _OPT25_TIMING_RECORD_RE.search(name)
+                and not inputs.get("run_id") and not inputs.get("commit")
+                and not inputs.get("pr") and inputs.get("event") != "pull_request"):
+            return "uses:"
+    for line in _run(step).splitlines():
+        command = line.strip()
+        if not _OPT25_TIMING_RECORD_RE.search(command):
+            continue
+        if (re.match(r"^gh\s+run\s+download\b", command)
+                and re.search(r"\$\(\s*gh\s+run\s+list\b", command)):
+            return "gh run download"
+        if not re.match(r"^(?:curl|wget)\s+", command):
+            continue
+        for url in re.findall(r"https?://[^\s'\"<>]+", command):
+            if "${" not in url and _OPT25_TIMING_REF_RE.search(url):
+                return command.split()[0]
+    return None
+
+
+def _detect_opt25_mutable_shard_timings(doc: dict, raw: str) -> list[Hit]:
+    """A sharded job must not resolve a mutable timing record in each leg."""
+    hits: list[Hit] = []
+    for name, job in _jobs_from_doc(doc).items():
+        strategy = job.get("strategy")
+        matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+        if not isinstance(matrix, dict) or not any(
+            axis.lower() in {"shard", "shards", "partition", "partitions", "group"}
+            and isinstance(values, list) and len(values) > 1
+            for axis, values in matrix.items()
+        ):
+            continue
+        for step in _steps(job):
+            marker = _opt25_mutable_timing_download(step)
+            if marker is None:
+                continue
+            reason = "the scan did not measure a difference in shard work"
+            hits.append(Hit(
+                line=_line_of_in_job(raw, name, marker),
+                affected_jobs=[name], match_text=marker,
+                evidence=f"Each leg of job `{name}` independently downloads a mutable test timing record.",
+                facts={
+                    "mutable_shard_timings_static": True, "pattern_class": "static",
+                    "fix_strategy": (
+                        "In one planner job, pin one timing record by commit or immutable artifact "
+                        "ID and pass that same reference to every shard. Check that the union of "
+                        "their test lists is complete and each test appears once."
+                    ),
+                    "runner_min_unsized_reason": reason,
+                    "runner_min_saving": None, "wall_clock_p50_s": None,
+                    "size_note": f"runner-minute saving: unsized ({reason})",
+                    "tier": 2, "realization": "none",
+                },
+            ))
             break
     return hits
 
@@ -13785,6 +13862,8 @@ def scan(root: Path, catalog_path: Path, default_branch: str | None = None) -> d
     opt25_source_hits.extend(("OPT25", rel, hit) for rel, doc, raw in parsed
                              for hit in _detect_opt25_builtin_shards(
                                  doc, raw, root, type_aware_lint))
+    opt25_source_hits.extend(("OPT25", rel, hit) for rel, doc, raw in parsed
+                             for hit in _detect_opt25_mutable_shard_timings(doc, raw))
     for pat, source_path, hit in opt25_source_hits:
         entry = catalog_by_id.get(pat)
         if entry is None:
