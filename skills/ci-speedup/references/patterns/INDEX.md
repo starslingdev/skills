@@ -21,6 +21,7 @@ This order is also the compiled file's order; contributors see `README.md`.
 - OPT101 — Cache and Build Use Different Directories (MEDIUM, data-driven) — missing cache path on every successful save attempt
 - OPT112 — Restored Go Build Cache Trimmed Before Reuse (HIGH, data-driven) — the same exact Go cache archive makes the job measurably slower once it is past cmd/go's five-day trim limit
 ## Category 2 — Redundancy
+- OPT120 — Tests reset the database with per-case truncation or flush (MEDIUM, data-driven) — test fixture cleanup and measured teardown
 - OPT11 — Redundant Environment Variables (LOW, static) — same env var at two levels
 - OPT12 — Duplicated Setup Across Jobs (MEDIUM, static) — copy-pasted setup steps
 - OPT13 — Build Step in Jobs That Don't Need It (MEDIUM, static) — lint/typecheck job runs a build
