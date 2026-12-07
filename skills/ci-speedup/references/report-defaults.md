@@ -662,7 +662,7 @@ OPT81: 8 samples per label, a 30-second and 25% gap, 50% covered time, and a
 30-second cache-lever floor; its same-class downsize half needs 5 samples per
 size and allows at most a 5% absolute median-duration difference, and is never
 priced (its runner-cost saving is unsized); OPT82: 60 seconds; OPT83: 15% and 20
-seconds;
+seconds, and a 10-second overlap ceiling for its database-startup variant;
 OPT84: 0% minimum share and 20 seconds, and 15% of the pole for its
 install row (npm, pnpm or Yarn install to `bun install`); OPT106: OPT83's
 15% and 20 seconds for a runtime-loader step on the default (unsized) path, and
@@ -671,9 +671,12 @@ execution logs checked for a cache proof when a repeated build's environment
 differs from its dependency's, with later executions not counted; OPT108: a successful
 comment-triggered run under 30 seconds counts as a rejected comment (the drill's
 self-skip floor, `_NOOP_FLOOR_S`), and at least 3 such runs must be priced
-before its runner-minute saving is credited; `vitest-jsdom-css-parse`: at
-least 100 full-line `Could not parse CSS stylesheet` errors in one
-tests-dominated vitest run whose wall is at least 15 seconds.
+before its runner-minute saving is credited; OPT116: OPT84's 20 seconds and
+15% of the pole for a measured schema build, and a 20-second span before a
+fully timed setup step whose segment cannot be measured gets its withheld leaf;
+`vitest-jsdom-css-parse`: at least 100 full-line `Could not parse CSS
+stylesheet` errors in one tests-dominated vitest run whose wall is at least 15
+seconds.
 
 **Report statements:** whether each named pattern is promoted, withheld, or
 uncredited, plus its evidence and saving.
@@ -1070,8 +1073,10 @@ implementation lands.
     "sources": {
       "collect_runs.py:_OPT83_MIN_SHARE": 0.15,
       "collect_runs.py:_OPT83_MIN_STEP_S": 20.0,
+      "collect_runs.py:_OPT83_DATABASE_MIN_OVERLAP_S": 10.0,
       "verify_report.py:_VR_OPT83_MIN_SHARE": 0.15,
       "verify_report.py:_VR_OPT83_MIN_STEP_S": 20.0,
+      "verify_report.py:_VR_OPT83_DATABASE_MIN_OVERLAP_S": 10.0,
       "verify_report.py:_VR_OPT106_MIN_STEP_SHARE": 0.15,
       "verify_report.py:_VR_OPT106_MIN_STEP_S": 20.0
     }
@@ -1105,6 +1110,12 @@ implementation lands.
       "blocking_path.py:_OPT106_MIN_JOB_SHARE": 0.2,
       "verify_report.py:_VR_OPT106_MIN_PROFILE_S": 30.0,
       "verify_report.py:_VR_OPT106_MIN_JOB_SHARE": 0.2
+    }
+  },
+  "opt116-withheld-leaf-minimum": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt116_test_schema_build.py:_GUARD_MIN_S": 20.0
     }
   },
   "partial-majority-rule": {
