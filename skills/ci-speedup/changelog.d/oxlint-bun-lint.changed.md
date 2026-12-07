@@ -9,4 +9,4 @@
   runner incompatibility or a real leak or order dependency to fix in the test,
   never by retries, longer timeouts or skips. The catalog adds a recipe-only
   oxfmt → `bun fmt` row (ship the bulk reformat as its own commit) and one public
-  writeup's timings as evidence only (#PR).
+  writeup's timings as evidence only (#581).
