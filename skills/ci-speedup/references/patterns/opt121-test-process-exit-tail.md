@@ -16,11 +16,16 @@ detector_module: opt121_test_exit_tail
 **Detection:** Compare the final native pytest, Vitest or Jest summary
 timestamp with the Jobs API completion timestamp for the same drilled test
 step. Report the gap when it is at least five seconds and ten percent of the
-step. Hold back when the summary or timestamps are unreadable, the output was
-replayed from cache, or the step shows unrelated work after the summary.
-An exporter connection failure, retry or timeout in the tail points to a
-possible cause. Without that warning a single summary leaves the cause
-unclassified, and several separate summaries in one step withhold the finding.
+step. Hold back when the summary or any log line's timestamp is unreadable,
+the output was replayed from cache, or the step shows unrelated work after the
+summary. Runner and package-manager footers such as Jest's `Ran all test
+suites.` are not work. An exporter connection failure, retry or timeout in the
+tail points to a possible cause. Without that warning a single summary leaves
+the cause unclassified, and several separate summaries in one step withhold the
+finding. Static exporter configuration supports a cause and never sizes the
+gap. A tail without a warning is withheld when the workflow or job already sets
+a test-time disable: `OTEL_SDK_DISABLED=true`, `OTEL_TRACES_EXPORTER=none`,
+`DD_TRACE_ENABLED=false` or an empty `SENTRY_DSN`.
 
 **Sizing:** Quote both timestamps and the measured gap in this capture.
 Leave merge-wait and runner-minute savings uncredited until a benchmark

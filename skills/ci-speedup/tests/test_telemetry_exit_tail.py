@@ -14,7 +14,8 @@ from test_e2e_fixture_set import FIXTURE_ROOT, run_fixture
     ("pnpm vitest run", [" Test Files  2 passed (2)", " Tests  18 passed (18)",
                           " Duration 30s (transform 1s, tests 29s)"]),
     ("pnpm jest --ci", ["Test Suites: 2 passed, 2 total", "Tests: 18 passed, 18 total",
-                         "Time: 30 s"]),
+                         "Time: 30 s", "Ran all test suites."]),
+    ("pytest -q", ["======= 18 passed, 2 warnings in 509.87s (0:08:29) ======="]),
 ])
 def test_drilled_test_exit_tail_reports_both_timestamps(tmp_path, monkeypatch, runner, summary):
     findings, report = _replay(tmp_path, monkeypatch, runner, summary)
@@ -34,6 +35,7 @@ def test_drilled_test_exit_tail_reports_both_timestamps(tmp_path, monkeypatch, r
     (40, 10, "unrelated output after tests"),
     (40, 10, "unrecognized summary"),
     (40, 10, "untimestamped summary"),
+    (40, 10, "untimestamped work after tests"),
 ])
 def test_insufficient_exit_tail_evidence_is_quiet(tmp_path, monkeypatch, step_s, tail_s, case):
     hits, _ = _replay(tmp_path, monkeypatch, "pytest -q", ["18 passed in 30.00s"],
@@ -48,11 +50,28 @@ def test_five_second_ten_percent_boundary_is_a_lead_without_exporter_warning(tmp
     assert "cause is unclassified" in report
 
 
-def _replay(tmp_path, monkeypatch, command, summary, *, step_s=40, tail_s=10, case=""):
+@pytest.mark.parametrize("env", [
+    "OTEL_SDK_DISABLED: \"true\"",
+    "OTEL_TRACES_EXPORTER: none",
+    "DD_TRACE_ENABLED: \"false\"",
+    "SENTRY_DSN: \"\"",
+])
+def test_disabled_exporter_without_warning_is_quiet(tmp_path, monkeypatch, env):
+    hits, _ = _replay(tmp_path, monkeypatch, "pytest -q", ["18 passed in 30.00s"],
+                      case="no exporter warning", env=env)
+    assert hits == []
+
+
+def _replay(tmp_path, monkeypatch, command, summary, *, step_s=40, tail_s=10, case="",
+            env=None):
     fixture = tmp_path / "test-exit-tail"
     shutil.copytree(FIXTURE_ROOT / "serial-chain", fixture)
     workflow = fixture / "workflows" / "ci.yml"
-    workflow.write_text(workflow.read_text().replace("make test-32", command))
+    text = workflow.read_text().replace("make test-32", command)
+    if env is not None:
+        text = text.replace("  t32:\n    needs: test\n", f"  t32:\n    needs: test\n    env:\n      {env}\n")
+        assert env in text
+    workflow.write_text(text)
     response_path = fixture / "responses.json"
     data = json.loads(response_path.read_text())
 
@@ -77,6 +96,8 @@ def _replay(tmp_path, monkeypatch, command, summary, *, step_s=40, tail_s=10, ca
             ]
             if case == "unrelated output after tests":
                 tail.insert(0, f"{stamp(reported + timedelta(seconds=1))} Building deployment package")
+            if case == "untimestamped work after tests":
+                tail.insert(0, "Building deployment package")
             data["logs"][str(job["id"])] = "\n".join([
                 f"{stamp(start)} ##[group]Run {command}",
                 f"{stamp(start)} {command}",

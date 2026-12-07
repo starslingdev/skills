@@ -18,10 +18,21 @@ _ANCHOR = "opt121--test-process-stays-open-after-its-final-summary"  # report-de
 
 _PYTEST_SUMMARY = re.compile(
     r"^=*[ \t]*(?:\d+\s+(?:passed|failed|skipped|xfailed|xpassed|deselected|warnings?|errors?)"
-    r",?\s+)+in\s+\d+(?:\.\d+)?s[ \t]*=*$"
+    r",?\s+)+in\s+\d+(?:\.\d+)?s(?:\s+\(\d+(?::\d{2}){1,2}\))?[ \t]*=*$"
 )  # report-defaults: internal
 _JS_TESTS = re.compile(r"^Tests(?::\s+|\s{2,})\d+\s+(?:passed|failed|skipped)\b")  # report-defaults: internal
 _JS_END = re.compile(r"^(?:Time:\s+\d+(?:\.\d+)?\s*s\b|Duration\s+\d)")  # report-defaults: internal
+# Lines a runner or package manager prints after the summary as it exits.
+_FOOTER = re.compile(
+    r"^(?:Ran all test suites\b.*|(?:\S+\s+)?Done in \d+(?:\.\d+)?m?s\.?)$"
+)  # report-defaults: internal
+# Test-time switches that turn the exporter off (issue #571's list).
+_DISABLES = {
+    "OTEL_SDK_DISABLED": {"true", "1"},
+    "OTEL_TRACES_EXPORTER": {"none"},
+    "DD_TRACE_ENABLED": {"false", "0"},
+    "SENTRY_DSN": {""},
+}  # report-defaults: internal
 _EXPORTER = re.compile(
     r"\b(?:opentelemetry|otel|otlp|ddtrace|datadog|sentry(?:_sdk)?|(?:span|trace|telemetry) exporter)\b",
     re.I,
@@ -59,7 +70,7 @@ def _tail_proof(records: list[tuple[datetime, str]], start: datetime,
         return None
     warning = False
     for _, line in records[index + 1:]:
-        if line.startswith(("##[endgroup]", "##[debug]")):
+        if line.startswith(("##[endgroup]", "##[debug]")) or _FOOTER.match(line):
             continue
         if _EXPORTER.search(line) and _RETRY.search(line):
             warning = True
@@ -78,6 +89,28 @@ def _tail_proof(records: list[tuple[datetime, str]], start: datetime,
         "tail_s": tail_s,
         "exporter_warning": warning,
     }
+
+
+def _exporter_disabled(context: CollectedRuns, entry: dict[str, Any]) -> bool:
+    """True when the workflow or the drilled job sets a test-time exporter disable."""
+    workflow = context.workflows.get(entry.get("workflow_file")) or {}
+    if not isinstance(workflow, dict):
+        return False
+    scopes = [workflow.get("env")]
+    jobs = workflow.get("jobs")
+    for job_id, job in (jobs.items() if isinstance(jobs, dict) else ()):
+        if isinstance(job, dict) and str(job.get("name", job_id)) == str(entry.get("job")):
+            scopes.append(job.get("env"))
+            scopes.extend(step.get("env") for step in job.get("steps") or ()
+                          if isinstance(step, dict))
+    for env in scopes:
+        if not isinstance(env, dict):
+            continue
+        for key, off in _DISABLES.items():
+            value = env.get(key)
+            if value is not None and str(value).strip().lower() in off:
+                return True
+    return False
 
 
 def _captured_job(context: CollectedRuns, entry: dict[str, Any]) -> dict[str, Any] | None:
@@ -112,7 +145,11 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
             continue
         if (_test_result_replay_share(log) or {}).get("replayed"):
             continue
-        captured, _, _ = _opt80_log_records(log)
+        captured, untimestamped, _ = _opt80_log_records(log)
+        if untimestamped:
+            # A dropped line could be work or a later summary inside the tail.
+            continue
+        disabled = _exporter_disabled(context, entry)
         clean = [(stamp, line.strip()) for stamp, raw in captured
                  for line in _clean_log(raw) if line.strip()]
         proved = []
@@ -128,7 +165,7 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
             if any(previous > ts for (previous, _), (ts, _) in zip(records, records[1:])):
                 continue
             proof = _tail_proof(records, start, end)
-            if proof is not None:
+            if proof is not None and (proof["exporter_warning"] or not disabled):
                 proved.append(proof)
         if not proved:
             continue
