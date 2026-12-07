@@ -1,0 +1,6 @@
+- **2026-12-07** — OPT119 reports a function-scoped pytest fixture that rebuilds the web
+  app for every test (an app factory, `FastAPI(` / `Flask(` / `Starlette(`, or
+  `include_router` / `register_blueprint` in a loop) on a drilled pytest step. The lead is
+  unsized; a `--durations` table where setup is longer than the call for most tests shows
+  the summed setup as an uncredited ceiling, and a table where call time dominates
+  withholds the lead. Session- and module-scoped fixtures stay quiet (#582).
