@@ -18781,6 +18781,11 @@ def _rl_nx_runs_script(root: Path, directory: str, task: str) -> bool:
         return False
 
 
+# Bun builtins that defer to a package script of the same name except inside
+# that script or under `--no-script` (bun.com/docs/lint, bun.com/docs/format).
+_RL_BUN_BUILTIN_TOOLS = frozenset({"lint", "fmt"})
+
+
 def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
              scripts_unreadable: "frozenset[str]",
              relevant: "Callable[[str], bool] | None",
@@ -18959,6 +18964,14 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
             effective=(_rl_effective_scripts(wd, scripts_by_dir, scripts_unreadable,
                                              acc.walk_complete)
                        if relevant is None and lost is None else None))
+        if (ref is not None and relevant is None and toks[:1] == ["bun"]
+                and toks[1:2] == [ref[0]] and ref[0] in _RL_BUN_BUILTIN_TOOLS
+                and ("--no-script" in toks or (wd, ref[0]) in stack)):
+            # Bun's docs: `bun lint` / `bun fmt` runs a package script of that
+            # name, but inside that script, or with `--no-script`, it is Bun's
+            # own linter / formatter (`bun run lint` is always the script).
+            # The all-leaves read only: OPT82 unchanged.
+            ref = None
         if ref is None:
             if rest:
                 acc.leaves.append({"command": shlex.join(rest), "tokens": list(rest),
@@ -24509,6 +24522,12 @@ _OPT84_DOCS: dict[str, dict[str, "str | None"]] = {
         "docs_url": "https://bun.com/docs/test",
         "migration_docs_url": "https://bun.com/docs/guides/test/migrate-from-jest",
     },
+    # Checked 2026-12-07: Bun's linter page, and its oxlint migration guide
+    # (bun.com/docs/guides/lint/migrate-from-oxlint redirects there).
+    "oxlint": {
+        "docs_url": "https://bun.com/docs/lint",
+        "migration_docs_url": "https://bun.com/guides/lint/migrate-from-oxlint",
+    },
 }
 # The swap table's DETECTED rows, as data. `binaries`: {leaf binary: flags of
 # which at least one must be present (empty = any invocation)}. `targets`: leaf
@@ -24520,9 +24539,20 @@ _OPT84_TABLE: dict[str, dict[str, Any]] = {
                               "pretty-quick": ("--check",)},
                  "targets": ("oxfmt",), "target_major": None,
                  "published_range": "~4-30×"},
+    # An `oxlint` leaf is this row's target too: `_detect_opt84_tool_swap`
+    # adds "eslint" to the step's targets whenever the oxlint row is seen.
     "eslint": {"source_tool": "ESLint", "package": "eslint", "target": "oxlint",
-               "binaries": {"eslint": ()}, "targets": ("oxlint",),
+               "binaries": {"eslint": ()}, "targets": (),
                "target_major": None, "published_range": "~8-20×"},
+    # oxlint -> Bun's built-in linter, which reads `.oxlintrc.json`, its
+    # `jsPlugins` and the inline suppressions (bun.com/docs/lint). Its target
+    # is `bun lint` (`_opt84_classify` reads it before the leaf's `bun` is
+    # dropped). No published range: one writeup's whole-repo timing is
+    # evidence in the catalog, never a default saving.
+    "oxlint": {"source_tool": "oxlint", "package": "oxlint", "target": "bun lint",
+               "binaries": {"oxlint": ()}, "targets": (),
+               "target_major": None,
+               "published_range": "no published range established"},
     "tsc": {"source_tool": "tsc", "package": "typescript", "target": "typescript@7",
             "binaries": {"tsc": ("--noEmit",), "vue-tsc": ("--noEmit",)},
             "targets": (), "target_major": 7,
@@ -25179,6 +25209,9 @@ def _opt84_classify(tokens: list[str]) -> "tuple[str | None, str | None]":
     read), "emits" (outside the type-check-only forms), or (None, None)."""
     if _opt84_binary(tokens) == "bun" and tokens[1:2] == ["test"]:
         return "test", "target"
+    if _opt84_binary(tokens) == "bun" and tokens[1:2] == ["lint"]:
+        return "oxlint", "target"           # Bun's linter (the resolver keeps
+                                            # a script `bun lint` runs apart)
     k = _opt84_install_kind(tokens)
     if k is not None:
         return "install", k
@@ -25390,6 +25423,10 @@ def _opt84_benchmark_commands(row: str, tokens: list[str], runner: str,
         target = "npx --yes oxlint " + shlex.join(paths)
     elif row == "test":
         target = "bun test"
+    elif row == "oxlint":
+        # Bun's oxlint guide: flags and arguments stay the same. `--no-script`
+        # keeps a package `lint` script from running instead of the linter.
+        target = shlex.join(["bun", "lint", "--no-script", *args])
     elif _opt84_binary(t) == "vue-tsc":
         # The native compiler alone does not cover Vue single-file components.
         # Use the same Vue command in a compatible candidate checkout.
@@ -25399,6 +25436,36 @@ def _opt84_benchmark_commands(row: str, tokens: list[str], runner: str,
             " " + shlex.join(args) if args else "")
     pre = f"cd {shlex.quote(wd)} && " if wd else ""
     return [f"({pre}time {base})", f"({pre}time {target})"]
+
+
+def _opt84_oxlint_fit(group: list[dict[str, Any]],
+                      leaves: "list[dict[str, Any]] | None" = None) -> list[str]:
+    """Why an oxlint -> `bun lint` swap is always validated side by side: the
+    two problem sets are diffed (a matching count can hide a lost and a new
+    problem), with the warning gate the same on both sides. When the step runs
+    anything else (an ESLint run oxlint already silenced, a formatter), the
+    ceiling is that whole step's time, as the install row says too."""
+    reasons = [
+        "bun lint reads the existing oxlint config, JS plugins and inline "
+        "suppressions; validate it by stripping the inline suppressions, running "
+        "both linters on the same commit and diffing the two problem sets (file, "
+        "line, rule), not only their counts"]
+    gates = list(dict.fromkeys(
+        a.split("=", 1)[0] for g in group for a in _opt84_leaf_tokens(g["tokens"])[1:]
+        if a.split("=", 1)[0] in ("--deny-warnings", "--max-warnings")))
+    if gates:
+        reasons.append(f"keep `{'` and `'.join(gates)}` on the bun lint side, so "
+                       "a warning fails both runs alike")
+    rest = list(dict.fromkeys(
+        str(o.get("command") or "") for o in (leaves or [])
+        if _opt84_classify(o["tokens"])[0] != "oxlint"))
+    if rest:
+        reasons.append(
+            f"this step also runs `{'`, `'.join(rest[:3])}`"
+            + (" and more" if len(rest) > 3 else "")
+            + ": the ceiling and the share floor are the whole step's time, and "
+            "how much of it oxlint takes is unknown until measured")
+    return reasons
 
 
 # ESLint CLI flags that load or change rules from outside the config: oxlint
@@ -26045,6 +26112,8 @@ def _detect_opt84_tool_swap(
                         tsc_project_unreadable = True
                         continue
                     kind = "row" if no_emit else "emits"
+                if row == "oxlint" and kind == "row":
+                    targets.add("eslint")       # a native linter beside ESLint
                 if kind == "target":
                     targets.add(str(row))
                 elif kind == "emits":
@@ -26066,6 +26135,8 @@ def _detect_opt84_tool_swap(
                 silenced.append("install")      # a heavy `bun install` already
             if category == _OPT84_TEST_CATEGORY and "test" in targets:
                 silenced.append("test")         # a heavy `bun test` already
+            if "oxlint" in targets and category in _OPT84_CATEGORIES:
+                silenced.append("oxlint")       # a heavy `bun lint` already
             found = [(r, lf) for r, lf in found if r not in targets]
             deferred = (wf, yaml_key, " ".join(name.split())) in opt82_steps
             tools: list[dict[str, Any]] = []
@@ -26114,6 +26185,8 @@ def _detect_opt84_tool_swap(
                 elif row == "test":
                     fit = "dual-run"
                     reasons = ["Bun changes the runtime under test and may run a different file set"]
+                elif row == "oxlint":
+                    fit, reasons = "dual-run", _opt84_oxlint_fit(group, leaves)
                 elif row == "tsc":
                     majors = [(g, _opt84_major(_opt84_version(
                         tal, str(g["wd"] or ""), spec_row["package"]))) for g in group]

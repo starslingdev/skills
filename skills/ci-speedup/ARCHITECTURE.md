@@ -3384,6 +3384,27 @@ dual-run whose reasons are the caveats to check, and the card adds the
 side-by-side install recipe (`_OPT84_INSTALL_RECIPE`, pinned against the
 verifier's copy).
 
+The oxlint row (oxlint → `bun lint`, #574) reads `oxlint` leaves on a `scan` /
+`build` step. An oxlint leaf still makes the ESLint row's target already in
+use, so a step running both reports the oxlint row alone; like the install
+row, its fit reasons then name the step's other commands, since the ceiling
+is the whole step's time (ESLint still runs after the swap). The resolver
+reads Bun's builtin only for `bun lint` / `bun fmt` themselves: `bun run
+lint` is always the script. Its target is
+`bun lint`: `_opt84_classify` reads `bun lint` before the leaf's `bun` is
+dropped, and the all-leaves resolver (`_rl_walk`, `_RL_BUN_BUILTIN_TOOLS`)
+keeps a `bun lint` / `bun fmt` inside the package's own same-named script, or
+run with `--no-script`, as a leaf instead of re-entering the script, as Bun's
+docs define it (OPT82's lint resolver is unchanged). The fit is always a
+dual-run (`_opt84_oxlint_fit`): strip the inline suppressions, run both and
+diff the problem sets, with the warning gate (`--deny-warnings` /
+`--max-warnings`) kept the same on both sides; the benchmark target is
+`bun lint --no-script` with the step's own flags. Risk stays MEDIUM. The card
+adds `_OPT84_OXLINT_RECIPE` beside an oxlint row, `_OPT84_PRERELEASE_RAIL`
+beside any Bun row (`_OPT84_BUN_ROWS`: oxlint, test), and
+`_OPT84_TEST_FAILURE_CLASSES` beside a test row; the verifier holds each line
+to its row in both directions, from its own copies.
+
 Verdicts, counted only: a pole not backed by a workflow file
 (`pole_not_file_backed`), no candidate (checked first; a pole whose check maps
 to more than one workflow carries no measured steps today, so it reaches the
