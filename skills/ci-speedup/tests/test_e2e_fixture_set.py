@@ -5449,3 +5449,285 @@ def test_a_budget_reduced_job_read_cap_verifies_without_a_run_py_estimate(
     rejected = vr.check_pr_sample_stop_reason(report, findings_path)
     assert not rejected.ok
     assert "reduced sample lacks a valid, disclosed REST budget" in rejected.detail
+@pytest.mark.parametrize(("mode", "duration", "fires"), [
+    ("dedicated", 80, True), ("package", 80, True),
+    ("inline", 80, True), ("workers", 130, True),
+    ("snapshot", 80, True), ("runtime-sql", 80, True),
+    ("named", 80, True), ("named-inline", 80, True), ("other-job-template", 80, True),
+    ("dedicated", 18, False), ("inline", 45, False),
+    ("existing-db", 80, False), ("migration-job", 80, False),
+    ("keepdb", 80, False), ("opaque-fast", 10, False), ("opaque-quiet", 80, False),
+    ("two-suites", 80, False), ("two-suites-long", 80, True), ("package-hooks", 80, False),
+    ("other-package-hooks", 80, True),
+    ("untimed", 130, False), ("opaque", 80, False),
+])
+def test_test_database_rebuild_is_timed_or_withheld(
+        monkeypatch, tmp_path, mode, duration, fires):
+    fixture = tmp_path / "test-database"
+    shutil.copytree(FIXTURE_ROOT / "serial-chain", fixture)
+    responses_path = fixture / "responses.json"
+    recorded = json.loads(responses_path.read_text(encoding="utf-8"))
+    sql_input = mode in {"snapshot", "runtime-sql"}
+    dedicated = sql_input or mode in {
+        "dedicated", "package", "opaque", "opaque-fast", "named", "existing-db",
+        "migration-job", "other-job-template", "opaque-quiet", "package-hooks",
+        "other-package-hooks"}
+    command = {"dedicated": "python manage.py migrate",
+               "other-job-template": "python manage.py migrate",
+               "named": "python manage.py migrate",
+               "migration-job": "python manage.py migrate",
+               "existing-db": "alembic upgrade head",
+               "package": "npm run prepare-db",
+               "package-hooks": "npm run prepare-db",
+               "other-package-hooks": "npm run prepare-db",
+               "opaque": "./scripts/prepare-test-db.sh",
+               "opaque-fast": "./scripts/prepare-test-db.sh",
+               "opaque-quiet": "./scripts/prepare-test-db.sh"}.get(
+                   mode, "python manage.py test")
+    if sql_input:
+        command = "psql -f schema.sql"
+        schema = ("CREATE TABLE accounts (id INTEGER);\n" if mode == "snapshot"
+                  else "\\i generated.sql\n")
+        (fixture / "schema.sql").write_text(schema, encoding="utf-8")
+    # GitHub shows a step's `name:` in the timeline; its log group keeps `Run <command>`.
+    display = {"named": "Prepare database", "named-inline": "Django tests"}.get(
+        mode, f"Run {command}")
+    # Django's own runner prints the database setup the inline path reads.
+    after = "echo migrations-ok" if mode == "migration-job" else "python manage.py test"
+    if mode == "other-package-hooks":
+        # Another package's hooks: npm runs only the root package.json here.
+        web = fixture / "packages" / "web"
+        web.mkdir(parents=True)
+        (web / "package.json").write_text(json.dumps({"scripts": {
+            "prepare-db": "node scripts/seed.js",
+            "postprepare-db": "node scripts/build-assets.js"}}), encoding="utf-8")
+    if mode in {"package", "package-hooks", "other-package-hooks"}:
+        scripts = {"prepare-db": "alembic upgrade head"}
+        if mode == "package-hooks":
+            # npm runs the post hook inside the same step, outside the schema build.
+            scripts["postprepare-db"] = "node scripts/build-assets.js"
+        (fixture / "package.json").write_text(json.dumps({"scripts": scripts}),
+                                              encoding="utf-8")
+    workflow_path = fixture / "workflows" / "ci.yml"
+    named = f"      - name: {display}\n        run: {command}\n" if mode.startswith(
+        "named") else f"      - run: {command}\n"
+    # A job-scoped database service is created empty for every job.
+    services = ("    services:\n      postgres:\n        image: postgres:16\n"
+                if dedicated and mode != "existing-db" else "")
+    later = f"      - run: {after}\n" if dedicated else ""
+    if mode == "other-job-template":
+        # Another job runs the same command under a templated name. The join is
+        # scoped to the captured job, so it must not make this step ambiguous.
+        later += ("  other:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n"
+                  "        node: [18, 20]\n    steps:\n"
+                  f"      - name: Tests ${{{{ matrix.node }}}}\n        run: {command}\n")
+    workflow_path.write_text(workflow_path.read_text(encoding="utf-8").replace(
+        "    steps:\n      - run: make test-32\n", services + "    steps:\n" + named + later),
+        encoding="utf-8")
+    for jobs in recorded["jobs"].values():
+        for job in jobs:
+            if job["name"] != "t32":
+                continue
+            start = datetime.fromisoformat(job["started_at"].replace("Z", "+00:00"))
+
+            def stamp(seconds):
+                return (start + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
+
+            if duration == 18:
+                job["completed_at"] = stamp(100)
+            name = f"Run {command}"
+            if dedicated:
+                job["steps"] = [{
+                    "name": display, "started_at": stamp(0), "completed_at": stamp(duration),
+                }, {"name": f"Run {after}", "started_at": stamp(duration),
+                    "completed_at": job["completed_at"]}]
+                result = ("CREATE TABLE" if sql_input else
+                          "INFO  [alembic.runtime.migration] Running upgrade  -> 0001, init"
+                          if mode == "existing-db" else "  Applying app.0001_initial... OK")
+                lines = [f"{stamp(0)} ##[group]{name}", f"{stamp(0)} {command}",
+                         f"{stamp(0)} ##[endgroup]", f"{stamp(duration)} {result}",
+                         f"{stamp(duration + 1)} ##[group]Run {after}"]
+                if mode == "opaque-quiet":
+                    del lines[3]  # the script prints nothing; the next step closes it
+            else:
+                job["steps"][0]["name"] = display
+                lines = [f"{stamp(0)} ##[group]{name}", f"{stamp(0)} {command}",
+                         f"{stamp(0)} ##[endgroup]"]
+
+                def line(seconds, content):
+                    return (f"{stamp(seconds)} {content}" if mode != "untimed" else content)
+
+                created = ("Using existing test database for alias 'default' ('test_app_gw0')..."
+                           if mode == "keepdb" else
+                           "Creating test database for alias 'default' ('test_app_gw0')...")
+                lines += [
+                    line(10, created),
+                    line(10 + duration // 2, "  Applying app.0001_initial... OK"),
+                ]
+                if mode == "workers":
+                    lines.append(line(11 + duration // 2,
+                                      "Creating test database for alias 'default' ('test_app_gw1')..."))
+                if mode.startswith("two-suites"):
+                    # Two Django suites in one step: the first suite's tests run
+                    # between the two builds and are not schema setup.
+                    build = duration // 2 if mode == "two-suites-long" else 5
+                    lines[-2:] = [
+                        line(10, "Creating test database for alias 'default'..."),
+                        line(10 + build, "  Applying app.0001_initial... OK"),
+                        line(100, "Ran 40 tests in 50.000s"),
+                        line(100, "Destroying test database for alias 'default'..."),
+                        line(101, "Creating test database for alias 'default'..."),
+                    ]
+                    lines.append(line(101 + build, "  Applying app.0002_account... OK"))
+                else:
+                    lines.append(line(10 + duration, "  Applying app.0002_account... OK"))
+            recorded["logs"][str(job["id"])] = "\n".join(lines)
+    responses_path.write_text(json.dumps(recorded), encoding="utf-8")
+    run_root = tmp_path / "run"
+    run_root.mkdir()
+
+    doc, report, checks = run_fixture(fixture, monkeypatch, run_root)
+    hits = [row for row in doc["findings"] if row.get("pattern") == "OPT116"]
+    assert bool(hits) is fires, "expected a measured test schema build"
+    if fires:
+        fact = hits[0]["test_schema_build"]
+        assert fact["seconds"] == duration
+        assert fact["step"] == display
+        assert fact["migrations"] == (0 if sql_input else 1 if dedicated else 2)
+        assert fact["worker_databases"] == (2 if mode == "workers" else 0)
+        assert hits[0]["runner_min_saving"] is None
+        assert fact["start_line"].strip() in report
+        assert fact["end_line"].strip() in report
+        assert ("Consider a dump or service image" in report) is (mode == "snapshot")
+        assert "Keep a full from-empty migration run" in report
+        findings_path = run_root / fixture.name / "findings.json"
+        tampered = report.replace(fact["end_line"], "missing completion line", 1)
+        assert not vr.check_test_schema_build(tampered, findings_path).ok
+        captured = doc["data_bundle"]
+        entry = next(entry for entry in captured["logs"] if entry["job_id"] == fact["job_id"])
+        captured_log = Path(captured["logs_dir"]) / entry["file"]
+        log_text = captured_log.read_text(encoding="utf-8")
+        captured_log.write_text(
+            log_text.replace(fact["end_line"], "missing completion line", 1), encoding="utf-8")
+        assert not vr.check_test_schema_build(report, findings_path).ok
+    withheld = any(entry.get("leaf_fix_key") == "test-schema-build-withheld"
+                   for entry in doc["data_bundle"]["logs"])
+    # A short setup step is quiet: no finding and no withheld leaf.
+    assert withheld is (mode in {"untimed", "opaque", "opaque-quiet"})
+    if mode in {"untimed", "opaque", "opaque-quiet"}:
+        assert f"**Guarded check:** `Run {command}`." in report
+        assert "Schema-build estimate withheld because" in report
+    assert [check for check in checks if not check.skipped and not check.ok] == []
+
+
+def test_every_rendered_test_schema_build_quotes_its_boundaries(tmp_path):
+    # Nine measured setups: the appendix lists eight locations, but the verifier
+    # binds every OPT116 finding's boundaries, so the renderer must quote them all.
+    findings = []
+    for index in range(9):
+        finding = {
+            "pattern": "OPT116", "id": f"f{index}", "severity": "HIGH",
+            "title": "The Test Database Is Rebuilt From an Empty Schema on Every Run",
+            "workflow_file": f"ci{index}.yml", "job": f"test{index}",
+            "affected_jobs": [f"test{index}"], "evidence": "setup",
+            "fix_strategy": "Keep a full from-empty migration run on the default branch.",
+            "runner_min_saving": None, "wall_clock_p50_s": None,
+            "modeled_step_saving_ceiling_s": 80.0,
+            "test_schema_build": {
+                "seconds": 80.0, "migrations": 2, "worker_databases": 0,
+                "start_line": f"Creating test database for alias 'default' ('db{index}')...",
+                "end_line": f"  Applying app{index}.0002_account... OK", "job_id": index,
+            },
+        }
+        finding["size_note"] = (
+            "Measured schema build: 80.0s. 2 migration applications observed. "
+            "This is an uncredited saving ceiling.")
+        findings.append(finding)
+    lines = bp._also_noticed_block(findings, "http://cat")[0]
+    report = "\n".join(lines)
+    assert "## 🧹 Also noticed" in report
+    findings_path = tmp_path / "findings.json"
+    findings_path.write_text(json.dumps({"findings": findings}), encoding="utf-8")
+    assert "app8.0002_account" in report
+    check = vr.check_test_schema_build(report, findings_path)
+    assert check.ok, check.detail
+
+
+
+
+@pytest.mark.parametrize(("entry", "hooks_in", "nx_project", "hooked"), [
+    ("lerna run prepare-db (packages/api)", None, False, False),
+    ("lerna run prepare-db (packages/api)", "packages/api", False, True),
+    ("lerna run prepare-db (packages/api)", "", False, False),
+    ("turbo run prepare-db (packages/api)", "packages/api", False, True),
+    ("nx run api:prepare-db", None, True, False),
+    ("nx run api:prepare-db", "packages/api", True, True),
+    ("nx run api:prepare-db", None, False, True),
+    ("make run prepare-db", None, False, True),
+])
+def test_test_schema_hooks_follow_the_task_runner_owner(
+        tmp_path, entry, hooks_in, nx_project, hooked):
+    # A task runner names the package it runs the script in. Only that
+    # package's npm hooks run with it; an owner that cannot be proven withholds.
+    from detectors import CollectedRuns
+    from detectors import opt116_test_schema_build as schema_build
+
+    scripts = {"": {"prepare-db": "echo root"},
+               "packages/api": {"prepare-db": "alembic upgrade head"}}
+    if hooks_in is not None:
+        scripts[hooks_in]["postprepare-db"] = "node scripts/build-assets.js"
+    if nx_project:
+        (tmp_path / "packages" / "api").mkdir(parents=True)
+        (tmp_path / "packages" / "api" / "project.json").write_text(json.dumps({
+            "name": "api", "root": "packages/api", "targets": {"prepare-db": {
+                "executor": "nx:run-script", "options": {"script": "prepare-db"}}},
+        }), encoding="utf-8")
+    context = CollectedRuns(
+        root=tmp_path, workflows={}, runs={}, jobs={}, volumes={}, poles=(),
+        pole_logs=(), package_state={"package_scripts": scripts, "truncated": False})
+    assert schema_build._hooked(context, "", [entry]) is hooked
+
+
+def _schema_dedicated(monkeypatch, tmp_path, leaf):
+    from types import SimpleNamespace
+
+    from detectors import CollectedRuns
+    from detectors import opt116_test_schema_build as schema_build
+
+    monkeypatch.setattr(cr, "_resolve_run_leaves",
+                        lambda *args, **kwargs: SimpleNamespace(unresolved=[], leaves=[leaf]))
+    spec = {"services": {"postgres": {"image": "postgres:16"}},
+            "steps": [{"run": "npx nx run-many -t prepare-db"},
+                      {"run": "python manage.py test"}]}
+    context = CollectedRuns(
+        root=tmp_path, workflows={}, runs={}, jobs={}, volumes={}, poles=(),
+        pole_logs=(), package_state={"package_scripts": {}, "truncated": False})
+    rows = [("2026-01-28T00:15:20Z ##[group]Run npx nx run-many -t prepare-db",
+             "##[group]Run npx nx run-many -t prepare-db", None),
+            ("2026-01-28T00:16:40Z CREATE TABLE", "CREATE TABLE", None)]
+    return schema_build._dedicated(context, {"jobs": {"t": spec}}, spec, 0, rows, 80.0)
+
+
+def test_test_schema_task_runner_must_prove_the_command_it_ran(monkeypatch, tmp_path):
+    # Nx may run a configured target instead of the package script it names.
+    leaf = {"tokens": ["psql", "-f", "schema.sql"], "wd": "", "chain": [],
+            "task_runner": {"tool": "nx", "selection_unknown": True}}
+    assert _schema_dedicated(monkeypatch, tmp_path, leaf) is None
+
+
+@pytest.mark.parametrize(("literal_in", "expected"), [
+    ("packages/api", "packages/api/schema.sql"), ("", ""),
+])
+def test_test_schema_snapshot_reads_the_sql_where_it_runs(
+        monkeypatch, tmp_path, literal_in, expected):
+    # The task runner runs psql inside packages/api: that schema.sql is the input,
+    # not a same-named file at the step's working directory.
+    for directory in ("", "packages/api"):
+        (tmp_path / directory).mkdir(parents=True, exist_ok=True)
+        (tmp_path / directory / "schema.sql").write_text(
+            "CREATE TABLE accounts (id INTEGER);\n" if directory == literal_in
+            else "\\i generated.sql\n", encoding="utf-8")
+    leaf = {"tokens": ["psql", "-f", "schema.sql"], "wd": "packages/api", "chain": [],
+            "task_runner": {"tool": "nx"}}
+    fact = _schema_dedicated(monkeypatch, tmp_path, leaf)
+    assert fact is not None and fact["snapshot_input"] == expected
