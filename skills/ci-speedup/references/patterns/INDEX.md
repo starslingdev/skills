@@ -21,6 +21,7 @@ This order is also the compiled file's order; contributors see `README.md`.
 - OPT101 — Cache and Build Use Different Directories (MEDIUM, data-driven) — missing cache path on every successful save attempt
 - OPT112 — Restored Go Build Cache Trimmed Before Reuse (HIGH, data-driven) — the same exact Go cache archive makes the job measurably slower once it is past cmd/go's five-day trim limit
 ## Category 2 — Redundancy
+- OPT120 — Tests reset the database with per-case truncation or flush (MEDIUM, data-driven) — test fixture cleanup and measured teardown
 - OPT11 — Redundant Environment Variables (LOW, static) — same env var at two levels
 - OPT12 — Duplicated Setup Across Jobs (MEDIUM, static) — copy-pasted setup steps
 - OPT13 — Build Step in Jobs That Don't Need It (MEDIUM, static) — lint/typecheck job runs a build
@@ -86,6 +87,7 @@ This order is also the compiled file's order; contributors see `README.md`.
 - OPT98 — The Merge Queue Re-proves What Is Already Proven (MEDIUM, data-driven) — strict-rule churn and repeated full merge-queue validation
 
 ## Category 10 — Timing Anomalies
+- OPT121 — Test process stays open after its final summary (MEDIUM, data-driven) — time between the test summary and the end of the drilled step
 - OPT100 — Infrastructure Faults Fail the Whole Run (MEDIUM, data-driven) — classify first-step infrastructure failures before retrying
 - OPT49 — Slow Setup Step (MEDIUM, data-driven) — cut; id retired
 - OPT50 — Post Steps Taking Too Long (MEDIUM, data-driven) — cut; id retired
@@ -112,7 +114,9 @@ This order is also the compiled file's order; contributors see `README.md`.
 - OPT91 — The Compile Is the Long Pole and Nobody Profiled It (HIGH, data-driven) — slow compile, profile it first; static Xcode flavor flags an unread index store or a generic simulator destination
 - OPT94 — The .NET SDK Can Reconcile Unrelated Machine-Wide Workloads (MEDIUM, data-driven) — benchmark a pinned isolated SDK
 - OPT104 — Rust Coverage Loads Unoptimized Debug Artifacts (MEDIUM, structural) — measured coverage pole uses Cargo's debug/unoptimized test profile
+- OPT116 — The Test Database Is Rebuilt From an Empty Schema on Every Run (HIGH, data-driven) — measured schema setup or repeated worker database builds
 - OPT118 — Test files repeatedly create a jsdom environment (MEDIUM, data-driven) — timed Vitest environment work, a static Jest observation, or profiled jsdom computed-style selector matching in the tests phase
+- OPT119 — Test suite rebuilds the web app for every test (MEDIUM, data-driven) — a function-scoped pytest fixture builds the app; sized only from a --durations table
 ## Category 13 — Hidden Failures and Dead Config
 - OPT64 — Repeated Workflow Attempts From Same Failing Job (LOW, data-driven) — re-runs of the same failing job
 - OPT65 — Billing Rounding Waste from Tiny Matrix Legs (LOW, data-driven) — many sub-minute matrix legs
@@ -128,6 +132,6 @@ This order is also the compiled file's order; contributors see `README.md`.
 - OPT75 — Long Pole: Optimize or Relocate the Dominant Step (HIGH, structural) — one step dominates the long pole
 - OPT78 — Per-File Test Isolation Rebuilding Shared Module State (HIGH, structural) — per-file isolation re-imports the app
 - OPT83 — Independent Steps on the Long Pole Run One After Another (MEDIUM, structural) — independent steps run serially
-- OPT84 — A Slow Step on the Long Pole Runs a Tool That Has a Native Drop-in (MEDIUM, structural) — Prettier/ESLint/tsc with native drop-ins; npm/pnpm/Yarn install → bun install
+- OPT84 — A Slow Step on the Long Pole Runs a Tool That Has a Native Drop-in (MEDIUM, structural) — Prettier/ESLint/tsc with native drop-ins; npm/pnpm/Yarn install → bun install; oxlint → bun lint
 - OPT85 — Repeated Work Runs in Many Processes Instead of Bounded Batches (HIGH, structural) — repeated process or worker-pool startup per item
 - OPT87 — Tests Wait on a Slow Dependency They Do Not Verify (HIGH, structural) — tests call a slow real dependency
