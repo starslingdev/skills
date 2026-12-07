@@ -1135,6 +1135,8 @@ def test_mastra_turbo_lint_resolves_and_both_rows_are_already_swapped():
     out, withheld, cands = _run({"run": "pnpm lint"}, block=_block(scripts=_MASTRA_REAL))
     assert len(out) == 1 and withheld == {}, withheld
     assert _rows(out[0]) == ["oxlint"] and _tool(out[0], "oxlint")["packages"] == 3
+    # The step's ESLint, Prettier and oxfmt runs share its p50 with oxlint.
+    assert "`eslint .` and more: the ceiling" in " ".join(_tool(out[0], "oxlint")["fit_reasons"])
     assert cands == []
 
 

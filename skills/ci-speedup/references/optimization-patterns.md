@@ -7394,7 +7394,10 @@ that execute tests. The same step already running `bun test` is
 `target_already_in_use`. The fit is always to run both.
 
 The oxlint row reads `oxlint` leaves. An oxlint run beside ESLint on the same step still makes the ESLint
-row's target already in use, so that step reports the oxlint row alone. The
+row's target already in use, so that step reports the oxlint row alone, and
+its fit reasons name the step's other commands: ESLint, which keeps such a
+step on the pole, still runs after the swap, so the ceiling is the whole
+step's time and oxlint's share of it is unknown until measured. The
 benchmark pair times the step's oxlint command against `bun lint --no-script`
 with the same flags and arguments, which Bun's oxlint guide keeps unchanged.
 

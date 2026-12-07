@@ -94,6 +94,26 @@ def test_oxlint_beside_eslint_reports_the_bun_lint_row_and_keeps_eslint_silenced
     assert ts._rows(out[0]) == ["oxlint"]
 
 
+def test_oxlint_beside_another_command_says_the_ceiling_is_the_whole_shared_step():
+    # ESLint is what keeps a step like this on the pole and it still runs after
+    # the swap: the card must not read the whole step's p50 as oxlint's time.
+    out, withheld, _c = ts._run({"run": "npx oxlint . && npx eslint ."})
+    assert len(out) == 1, withheld
+    why = " ".join(ts._tool(out[0], "oxlint")["fit_reasons"])
+    assert "this step also runs `eslint .`" in why
+    assert "how much of it oxlint takes is unknown until measured" in why
+    out, _w, _c = ts._run({"run": "npx oxlint ."}, block=_block())
+    assert "also runs" not in " ".join(ts._tool(out[0], "oxlint")["fit_reasons"])
+
+
+def test_bun_run_lint_always_runs_the_script_even_with_no_script_forwarded():
+    # `--no-script` makes `bun lint` the linter; `bun run lint` is still the script.
+    out, withheld, _c = ts._run({"run": "bun run lint --no-script"},
+                                block=_block({"": {"lint": "oxlint ."}}))
+    assert len(out) == 1, withheld
+    assert ts._rows(out[0]) == ["oxlint"]
+
+
 @pytest.mark.parametrize(("run", "scripts"), [
     ("bun lint", {}),
     ("bun lint --deny-warnings .", {}),

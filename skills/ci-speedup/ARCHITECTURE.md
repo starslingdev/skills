@@ -3380,7 +3380,11 @@ verifier's copy).
 
 The oxlint row (oxlint → `bun lint`, #574) reads `oxlint` leaves on a `scan` /
 `build` step. An oxlint leaf still makes the ESLint row's target already in
-use, so a step running both reports the oxlint row alone. Its target is
+use, so a step running both reports the oxlint row alone; like the install
+row, its fit reasons then name the step's other commands, since the ceiling
+is the whole step's time (ESLint still runs after the swap). The resolver
+reads Bun's builtin only for `bun lint` / `bun fmt` themselves: `bun run
+lint` is always the script. Its target is
 `bun lint`: `_opt84_classify` reads `bun lint` before the leaf's `bun` is
 dropped, and the all-leaves resolver (`_rl_walk`, `_RL_BUN_BUILTIN_TOOLS`)
 keeps a `bun lint` / `bun fmt` inside the package's own same-named script, or

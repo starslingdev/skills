@@ -18965,11 +18965,12 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
                                              acc.walk_complete)
                        if relevant is None and lost is None else None))
         if (ref is not None and relevant is None and toks[:1] == ["bun"]
-                and ref[0] in _RL_BUN_BUILTIN_TOOLS
+                and toks[1:2] == [ref[0]] and ref[0] in _RL_BUN_BUILTIN_TOOLS
                 and ("--no-script" in toks or (wd, ref[0]) in stack)):
             # Bun's docs: `bun lint` / `bun fmt` runs a package script of that
             # name, but inside that script, or with `--no-script`, it is Bun's
-            # own linter / formatter. The all-leaves read only: OPT82 unchanged.
+            # own linter / formatter (`bun run lint` is always the script).
+            # The all-leaves read only: OPT82 unchanged.
             ref = None
         if ref is None:
             if rest:
@@ -25249,10 +25250,13 @@ def _opt84_benchmark_commands(row: str, tokens: list[str], runner: str,
     return [f"({pre}time {base})", f"({pre}time {target})"]
 
 
-def _opt84_oxlint_fit(group: list[dict[str, Any]]) -> list[str]:
+def _opt84_oxlint_fit(group: list[dict[str, Any]],
+                      leaves: "list[dict[str, Any]] | None" = None) -> list[str]:
     """Why an oxlint -> `bun lint` swap is always validated side by side: the
     two problem sets are diffed (a matching count can hide a lost and a new
-    problem), with the warning gate the same on both sides."""
+    problem), with the warning gate the same on both sides. When the step runs
+    anything else (an ESLint run oxlint already silenced, a formatter), the
+    ceiling is that whole step's time, as the install row says too."""
     reasons = [
         "bun lint reads the existing oxlint config, JS plugins and inline "
         "suppressions; validate it by stripping the inline suppressions, running "
@@ -25264,6 +25268,15 @@ def _opt84_oxlint_fit(group: list[dict[str, Any]]) -> list[str]:
     if gates:
         reasons.append(f"keep `{'` and `'.join(gates)}` on the bun lint side, so "
                        "a warning fails both runs alike")
+    rest = list(dict.fromkeys(
+        str(o.get("command") or "") for o in (leaves or [])
+        if _opt84_classify(o["tokens"])[0] != "oxlint"))
+    if rest:
+        reasons.append(
+            f"this step also runs `{'`, `'.join(rest[:3])}`"
+            + (" and more" if len(rest) > 3 else "")
+            + ": the ceiling and the share floor are the whole step's time, and "
+            "how much of it oxlint takes is unknown until measured")
     return reasons
 
 
@@ -25936,7 +25949,7 @@ def _detect_opt84_tool_swap(
                 silenced.append("test")         # a heavy `bun test` already
             if "oxlint" in targets and category in _OPT84_CATEGORIES:
                 silenced.append("oxlint")       # a heavy `bun lint` already
-            found =[(r, lf) for r, lf in found if r not in targets]
+            found = [(r, lf) for r, lf in found if r not in targets]
             deferred = (wf, yaml_key, " ".join(name.split())) in opt82_steps
             tools: list[dict[str, Any]] = []
             held = "typescript_project_unreadable" if tsc_project_unreadable else None
@@ -25985,7 +25998,7 @@ def _detect_opt84_tool_swap(
                     fit = "dual-run"
                     reasons = ["Bun changes the runtime under test and may run a different file set"]
                 elif row == "oxlint":
-                    fit, reasons = "dual-run", _opt84_oxlint_fit(group)
+                    fit, reasons = "dual-run", _opt84_oxlint_fit(group, leaves)
                 elif row == "tsc":
                     majors = [(g, _opt84_major(_opt84_version(
                         tal, str(g["wd"] or ""), spec_row["package"]))) for g in group]
