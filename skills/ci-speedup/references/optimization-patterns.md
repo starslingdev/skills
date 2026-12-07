@@ -6570,8 +6570,14 @@ pytest startup split (OPT78) does not see it.
 
 **Detection:** Static lead, reported on a drilled pytest step. The repository's
 `conftest.py` and `test_*.py` / `*_test.py` files are parsed (never imported or
-run). A fixture fires only when its scope is the literal `function` default;
-an autouse fixture is named as applying to every test. A `session`, `package`,
+run). A fixture fires only when its scope is the literal `function` default
+and the call runs in the fixture body itself; an autouse fixture is named as
+applying to every test. Only fixtures the pytest step can load count: files
+inside the step's resolved working directory, or a `conftest.py` in one of its
+ancestors. A step whose working directory cannot be resolved is withheld. A
+pytest step is recognized by its command or its session banner, so a quiet
+(`-q`) run counts. A default argument or decorator call (run once, when the
+module loads) and a nested function (deferred) are not per-test work. A `session`, `package`,
 `module` or `class` scope, a computed scope, a function that is not a fixture,
 a per-test fixture that reuses an app built elsewhere, and a single
 `include_router` call outside a loop stay quiet. A factory cached inside the
@@ -6585,8 +6591,9 @@ the dominated setup rows sum to at least 20 seconds, and a reported fixture
 reaches one of those tests (it is in the test module or an ancestor
 `conftest.py`). The summed setup is shown as an **uncredited ceiling**: setup
 times every fixture, not only the app build, and sums across parallel workers.
-When a table shows call time at or above setup time, the run's own data
-contradicts the lead and nothing is reported. With no table, the lead is
+Each pytest run in a step is read against its own summary, never pooled.
+When a step's table shows call time at or above setup time, the run's own data
+contradicts the lead and that step reports nothing; later steps are still read. With no table, the lead is
 reported with its saving unsized.
 
 **Fix recipe (safest first):**

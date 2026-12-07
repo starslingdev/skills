@@ -33,7 +33,10 @@ _SAFE_PATH = re.compile(r"[\w./-]+")  # report-defaults: internal
 _SESSION = re.compile(r"^=+\s*test session starts\s*=+$")  # report-defaults: internal
 _DURATIONS = re.compile(r"^=+\s*slowest (?:\d+ )?durations\s*=+$")  # report-defaults: internal
 _ROW = re.compile(r"^(\d+(?:\.\d+)?)s\s+(setup|call|teardown)\s+(\S.*?)\s*$")  # report-defaults: internal
-_END = re.compile(r"^=+\s*(?P<counts>[^=]*?)\s+in \d+(?:\.\d+)?s(?: \([^()=]*\))?\s*=+$")  # report-defaults: internal
+# Framed by `=` normally; `pytest -q` prints the same summary unframed.
+_END = re.compile(r"^=*\s*(?P<counts>[^=]*?)\s+in \d+(?:\.\d+)?s(?: \([^()=]*\))?\s*=*$")  # report-defaults: internal
+_PYTEST_COMMAND = re.compile(
+    r"(?:^|[\s/])(?:pytest|py\.test)(?:\s|$)|\bpython[\d.]*\s+-m\s+pytest\b")  # report-defaults: internal
 _EXECUTED = re.compile(r"\b(\d+) (?:passed|failed|xfailed|xpassed|errors?)\b")  # report-defaults: internal
 
 
@@ -88,16 +91,31 @@ def _fixture(decorator: ast.expr) -> tuple[str | None, bool] | None:
     return scope, autouse
 
 
-def _app_build(function: ast.AST) -> str | None:
+def _body_nodes(function: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+    """Nodes the fixture body runs when a test requests it. Decorators and default
+    arguments run once at definition; nested functions, lambdas and classes are deferred."""
+    nodes: list[ast.AST] = []
+    pending: list[ast.AST] = list(function.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        nodes.append(node)
+        pending.extend(ast.iter_child_nodes(node))
+    return nodes
+
+
+def _app_build(function: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
     """The first per-call app construction in a fixture body, by name."""
-    for node in ast.walk(function):
+    body = _body_nodes(function)
+    for node in body:
         if isinstance(node, ast.Call) and (name := _name(node.func)) in _CONSTRUCTORS | _FACTORIES:
             return name
-    for loop in ast.walk(function):
+    for loop in body:
         if isinstance(loop, (ast.For, ast.AsyncFor, ast.While, ast.comprehension,
                              ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
             for node in ast.walk(loop):
-                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                if (node in body and isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                         and node.func.attr in _REGISTRATIONS):
                     return node.func.attr
     return None
@@ -149,25 +167,7 @@ def fixture_leads(root: Path) -> tuple[list[Lead], list[str]]:
     return leads, files
 
 
-def setup_share(body: list[str]) -> SetupShare | None:
-    """Read a pytest `--durations` table; None when the step printed none."""
-    rows: dict[str, dict[str, float]] = {}
-    executed = 0
-    in_table = False
-    seen = False
-    for line in body:
-        if _DURATIONS.match(line):
-            in_table = seen = True
-            continue
-        if in_table and (row := _ROW.match(line)):
-            rows.setdefault(row[3], {})[row[2]] = float(row[1])
-            continue
-        if line.startswith("="):
-            in_table = False
-            if end := _END.match(line):
-                executed = sum(int(count) for count in _EXECUTED.findall(end["counts"]))
-    if not seen:
-        return None
+def _run_share(rows: dict[str, dict[str, float]], executed: int) -> SetupShare:
     # A test absent from the call rows ran its call faster than any row listed, so a
     # listed setup still exceeds it.
     dominated = {test: phases["setup"] for test, phases in rows.items()
@@ -186,6 +186,63 @@ def setup_share(body: list[str]) -> SetupShare | None:
     return SetupShare(verdict, len(dominated), executed, setup_s, files)
 
 
+def setup_share(body: list[str]) -> SetupShare | None:
+    """Read each pytest run's `--durations` table against that run's own summary.
+
+    None when no run printed a table. A step that runs pytest more than once is read
+    run by run, never pooled: the sized run wins, and the step is contradicted only
+    when every run with a table is."""
+    shares: list[SetupShare] = []
+    rows: dict[str, dict[str, float]] = {}
+    in_table = seen = False
+    for line in body:
+        if _DURATIONS.match(line):
+            in_table = seen = True
+            continue
+        if (end := _END.match(line)) and _EXECUTED.search(end["counts"]):
+            if seen:
+                executed = sum(int(count) for count in _EXECUTED.findall(end["counts"]))
+                shares.append(_run_share(rows, executed))
+            rows, in_table, seen = {}, False, False
+            continue
+        if in_table and (row := _ROW.match(line)):
+            rows.setdefault(row[3], {})[row[2]] = float(row[1])
+            continue
+        if line.startswith("="):
+            in_table = False
+    if seen:  # a table with no summary after it: no run count to compare against
+        shares.append(_run_share(rows, 0))
+    if not shares:
+        return None
+    order = {"sized": 0, "unsized": 1, "contradicted": 2}
+    return min(shares, key=lambda share: order[share.verdict])
+
+
+def _in_scope(lead: Lead, workdir: PurePosixPath) -> bool:
+    """A lead the step can load: inside its working directory, or an ancestor conftest.py."""
+    path = PurePosixPath(lead.path)
+    if workdir == PurePosixPath(".") or workdir in path.parents:
+        return True
+    return path.name == "conftest.py" and (
+        path.parent == PurePosixPath(".") or path.parent in workdir.parents
+        or path.parent == workdir)
+
+
+def _resolve_tests(root: Path, cwd: Path, tests: frozenset[str]) -> list[str]:
+    """Each reported node path, resolved from the step's directory up to the repo root
+    (pytest prints them relative to its rootdir). The nearest existing file wins."""
+    resolved_root = root.resolve()
+    chain = [cwd, *[parent for parent in cwd.parents if parent.is_relative_to(resolved_root)]]
+    found = []
+    for test in tests:
+        for directory in chain:
+            candidate = directory / test
+            if candidate.is_file() and candidate.resolve().is_relative_to(resolved_root):
+                found.append(candidate.resolve().relative_to(resolved_root).as_posix())
+                break
+    return found
+
+
 def _covers(lead: Lead, test_files: Iterable[str]) -> bool:
     """A fixture reaches a test when it is in the test module or an ancestor conftest.py."""
     lead_path = PurePosixPath(lead.path)
@@ -197,11 +254,6 @@ def _covers(lead: Lead, test_files: Iterable[str]) -> bool:
             if parent == PurePosixPath(".") or parent in PurePosixPath(test).parents:
                 return True
     return False
-
-
-def _repo_files(listed: frozenset[str], files: list[str]) -> list[str]:
-    return [rel for rel in files for test in listed
-            if rel == test or rel.endswith("/" + test)]
 
 
 def _describe(leads: list[Lead]) -> str:
@@ -216,12 +268,14 @@ def _describe(leads: list[Lead]) -> str:
 
 def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
     from blocking_path import _clean_log, _log_step_sections, _test_result_replay_share
+    from .opt118_dom_environment import _declared_cwd
     from collect_runs import _new_finding
     from pytest_startup import strip_ansi
 
     if context.root is None or context.log_dir is None or not context.pole_logs:
         return
-    leads, files = fixture_leads(context.root)
+    leads, _files = fixture_leads(context.root)
+    root = context.root.resolve()
     if not leads:
         return
     for entry in context.pole_logs:
@@ -233,20 +287,29 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
         if not raw or (_test_result_replay_share(raw) or {}).get("replayed"):
             continue
         lines = [strip_ansi(line).strip() for line in _clean_log(raw)]
-        for _command, first, last in _log_step_sections(lines):
+        for command, first, last in _log_step_sections(lines):
             body = lines[first + 1:last]
-            if not any(_SESSION.match(line) for line in body):
+            if "install" in command.split() or not (
+                    _PYTEST_COMMAND.search(command) or any(_SESSION.match(line) for line in body)):
                 continue
             share = setup_share(body)
             if share is not None and share.verdict == "contradicted":
-                break
+                continue  # this step's own timings contradict the lead; later steps still count
+            # Only fixtures the step can load: an unresolved working directory could
+            # pin another service's fixture on this step, so it withholds.
+            cwd = _declared_cwd(context, entry, command)
+            if cwd is None:
+                continue
+            workdir = PurePosixPath(cwd.relative_to(root).as_posix())
+            reaching = [lead for lead in leads if _in_scope(lead, workdir)]
+            if not reaching:
+                continue
             sized = share is not None and share.verdict == "sized"
-            reaching = leads
             if sized:
-                reaching = [lead for lead in leads
-                            if _covers(lead, _repo_files(share.files, files))]
-                sized = bool(reaching)
-                reaching = reaching or leads
+                tests = _resolve_tests(context.root, cwd, share.files)
+                covering = [lead for lead in reaching if _covers(lead, tests)]
+                sized = bool(covering)
+                reaching = covering or reaching
             described = _describe(reaching)
             if sized:
                 evidence = (

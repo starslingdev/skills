@@ -199,16 +199,34 @@ def client():
 """
 
 
+def _session(passed, durations=None, banner=True):
+    """One pytest run's output. Quiet mode (`-q`) prints no banner and an unframed summary."""
+    if banner:
+        return [
+            "=" * 29 + " test session starts " + "=" * 30,
+            f"collected {passed} items",
+            "tests/test_api.py " + "." * passed + " [100%]",
+            *(durations or []),
+            "=" * 30 + f" {passed} passed in 30.00s " + "=" * 30,
+        ]
+    return ["." * passed + " " * 10 + "[100%]", *(durations or []), f"{passed} passed in 30.00s"]
+
+
 def _replay(tmp_path, monkeypatch, *, conftest=_LEAD, durations=None, passed=6,
-            command="pytest -q"):
+            command="pytest -q", banner=True, steps=None, workdir=None, layout=None):
     fixture = tmp_path / "app-rebuild"
     shutil.copytree(FIXTURE_ROOT / "serial-chain", fixture)
+    steps = steps or [(command, _session(passed, durations, banner))]
+    declared = "\n".join(
+        f"      - run: {cmd}" + (f"\n        working-directory: {workdir}" if workdir else "")
+        for cmd, _ in steps)
     workflow = fixture / "workflows" / "ci.yml"
-    workflow.write_text(workflow.read_text().replace("make test-32", command))
-    if conftest is not None:
-        (fixture / "conftest.py").write_text(conftest)
-    (fixture / "tests").mkdir()
-    (fixture / "tests" / "test_api.py").write_text("def test_0(client):\n    pass\n")
+    workflow.write_text(workflow.read_text().replace("      - run: make test-32", declared))
+    for rel, text in (layout or {"conftest.py": conftest,
+                                 "tests/test_api.py": "def test_0(client):\n    pass\n"}).items():
+        if text is not None:
+            (fixture / rel).parent.mkdir(parents=True, exist_ok=True)
+            (fixture / rel).write_text(text)
 
     response_path = fixture / "responses.json"
     data = json.loads(response_path.read_text())
@@ -219,20 +237,14 @@ def _replay(tmp_path, monkeypatch, *, conftest=_LEAD, durations=None, passed=6,
             start = datetime.fromisoformat(job["started_at"].replace("Z", "+00:00"))
             end = (start + timedelta(seconds=510)).isoformat().replace("+00:00", "Z")
             job["completed_at"] = end
-            job["steps"][0].update(name=f"Run {command}", completed_at=end)
-            output = [
-                "=" * 29 + " test session starts " + "=" * 30,
-                f"collected {passed} items",
-                "tests/test_api.py " + "." * passed + " [100%]",
-                *(durations or []),
-                "=" * 30 + f" {passed} passed in 30.00s " + "=" * 30,
-            ]
-            data["logs"][str(job["id"])] = "\n".join([
-                f"{job['started_at']} ##[group]Run {command}",
-                f"{job['started_at']} {command}",
-                f"{job['started_at']} ##[endgroup]",
-                *(f"{end} {line}" for line in output),
-            ])
+            job["steps"][0].update(name=f"Run {steps[0][0]}", completed_at=end)
+            log = []
+            for cmd, output in steps:
+                log += [f"{job['started_at']} ##[group]Run {cmd}",
+                        f"{job['started_at']} {cmd}",
+                        f"{job['started_at']} ##[endgroup]",
+                        *(f"{end} {line}" for line in output)]
+            data["logs"][str(job["id"])] = "\n".join(log)
     response_path.write_text(json.dumps(data))
     scratch = tmp_path / "replay"
     scratch.mkdir()
@@ -284,3 +296,79 @@ def test_the_lead_renders_inside_its_own_pole_section(tmp_path, monkeypatch):
     section = report[heading:report.index("\n", heading + 1)]
     assert "Long pole" in section and "t32" in section, (
         f"OPT119 note sits under {section!r}, not under the t32 pole it describes")
+
+
+# --- Review fixes (#582) ---------------------------------------------------------
+
+def test_a_quiet_run_without_the_session_banner_is_still_read(tmp_path, monkeypatch):
+    findings, report, _ = _replay(tmp_path, monkeypatch, banner=False)
+    assert len(findings) == 1, "`pytest -q` prints no session banner; the step is still pytest"
+    sized, report, _ = _replay(tmp_path / "sized", monkeypatch, command="pytest -q --durations=0",
+                               banner=False, durations=_durations(4.0, 0.1, 6))
+    assert len(sized) == 1 and "6 of 6 tests" in report and "24s" in report
+
+
+@pytest.mark.parametrize("source", [
+    # A default argument is evaluated once, when the module loads.
+    """
+    import pytest
+
+    @pytest.fixture
+    def app(value=create_app()):
+        return value
+    """,
+    # A call inside the decorator runs at definition time.
+    """
+    import pytest
+
+    @pytest.fixture(params=[create_app()])
+    def app(request):
+        return request.param
+    """,
+    # A nested function is deferred; the fixture body itself builds nothing.
+    """
+    import pytest
+
+    @pytest.fixture
+    def factory():
+        def build():
+            return create_app()
+        return build
+    """,
+])
+def test_a_build_outside_the_fixture_body_is_not_a_per_test_lead(tmp_path, source):
+    assert _leads(tmp_path, source) == [], "only work the fixture body runs per test is a lead"
+
+
+def test_separate_pytest_runs_in_one_step_are_not_mixed():
+    from detectors.opt119_app_rebuild_per_test import setup_share
+
+    first = [*_durations(4.0, 0.1, 6), "===== 100 passed in 40.00s ====="]
+    second = ["===== 1 passed in 0.50s ====="]
+    share = setup_share(first + second)
+    assert share is not None
+    assert share.verdict != "sized", "six dominated tests out of 100 is not most of the run"
+
+
+def test_a_contradicted_step_does_not_hide_a_later_step(tmp_path, monkeypatch):
+    findings, _, _ = _replay(tmp_path, monkeypatch, steps=[
+        ("pytest -q --durations=0 tests/unit", _session(6, _durations(0.1, 4.0, 6))),
+        ("pytest -q tests/integration", _session(6)),
+    ])
+    assert len(findings) == 1, "call-heavy unit timings say nothing about a later pytest step"
+
+
+_SESSION_APP = _LEAD.replace("@pytest.fixture", '@pytest.fixture(scope="session")')
+_TEST = "def test_0(client):\n    pass\n"
+
+
+def test_a_fixture_in_another_service_is_not_blamed(tmp_path, monkeypatch):
+    layout = {"services/a/conftest.py": _LEAD, "services/a/tests/test_api.py": _TEST,
+              "services/b/conftest.py": _SESSION_APP, "services/b/tests/test_api.py": _TEST}
+    unsized, _, _ = _replay(tmp_path, monkeypatch, layout=layout, workdir="services/b")
+    assert not unsized, "services/b builds its app once; services/a's fixture is not its lead"
+    sized, _, _ = _replay(tmp_path / "sized", monkeypatch, layout=layout, workdir="services/b",
+                          command="pytest -q --durations=0", durations=_durations(4.0, 0.1, 6))
+    assert not sized, "a setup ceiling in services/b must not be pinned on services/a"
+    own, report, _ = _replay(tmp_path / "own", monkeypatch, layout=layout, workdir="services/a")
+    assert len(own) == 1 and "services/a/conftest.py" in report
