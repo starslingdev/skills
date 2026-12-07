@@ -4879,15 +4879,20 @@ def _parse_log(text: str,
     if pytest_withheld_leaf is not None:
         return pytest_withheld_leaf
     # A registered detector's withheld leaf ranks just below the dependency-hit leaf.
-    if dependency_hit_leaf is None and (guard := _registered_log_guard(lines)):
+    if dependency_hit_leaf is None and (guard := _registered_log_guard(lines, text)):
         return guard
     return dependency_hit_leaf
 
 
-def _registered_log_guard(lines: list[str]) -> dict[str, Any] | None:
-    """The first withheld leaf a registered detector's log guard reports, if any."""
+def _registered_log_guard(lines: list[str], text: str | None = None) -> dict[str, Any] | None:
+    """The first withheld leaf a registered detector's log guard reports, if any.
+
+    `raw_log_guard` reads the uncleaned log, which keeps per-line timestamps."""
     for pattern in _REGISTERED_PATTERNS.values():
         if pattern.log_guard is not None and (guard := pattern.log_guard(lines)):
+            return guard
+        if (text is not None and pattern.raw_log_guard is not None
+                and (guard := pattern.raw_log_guard(text))):
             return guard
     return None
 
@@ -14176,9 +14181,16 @@ def _also_noticed_block(findings: list[dict[str, Any]],
         lane_line = _workflow_lane_line(ms)
         if lane_line:
             lines.append(lane_line)
-        for member in ms[:8]:
+        # Every member, not the eight `Where` lists: the verifier binds each
+        # measured step's note and quoted boundaries to its own finding.
+        for member in ms:
             if (_num(member.get("modeled_step_saving_ceiling_s")) or 0.0) > 0:
                 lines.append("**Modeled step:** " + _flatten_cell(member["size_note"]))
+            schema = _as_dict(member.get("test_schema_build"))
+            if schema.get("start_line") and schema.get("end_line"):
+                lines += ["", "**Schema-build boundaries (captured log):**", "",
+                          *_evidence_fence([schema["start_line"], schema["end_line"]]), ""]
+                lines.append("**Review options:** " + _flatten_cell(member["fix_strategy"]))
         has_source_unbacked_tier2 = any(_source_unbacked_tier2_here(m) for m in ms)
         # PR-P1 (D3-rev1's accounting condition): a demoted MEASURED finding names its
         # reason class here, and certificate-carrying ones render their proof class —
@@ -18485,6 +18497,9 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         # crowned leaf's category and asserts it agrees with the pole's dominant_category.
         if leaf is not None:
             out += [_LEAF_CROWN_MARKER.format(fk=str(leaf.get("fix_key", ""))), ""]
+            if leaf.get("guarded_step") and leaf.get("guarded_reason"):
+                out += [f"**Guarded check:** {_safe_span(leaf['guarded_step'])}. "
+                        f"{_flatten_cell(leaf['guarded_reason'])}", ""]
         _bimodal_story = _bimodal_slow_mode_story(p) if i == 1 else ""
         if _bimodal_story:
             out += [f"_{_bimodal_story}_", ""]
