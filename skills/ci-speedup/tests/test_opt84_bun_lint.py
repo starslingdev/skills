@@ -143,6 +143,9 @@ def test_the_bun_builtin_reading_is_confined_to_the_all_leaves_read():
     res = cr._resolve_run_leaves("bun fmt --no-script --check", "",
                                  {"": {"fmt": "oxfmt ."}})
     assert [lf["command"] for lf in res.leaves] == ["bun fmt --no-script --check"]
+    # OPT82's own read still follows `bun lint --no-script` into the script.
+    v = cr._opt82_resolve_lint("bun lint --no-script", "", {"": {"lint": "eslint ."}})
+    assert v is not None and v[0] == "eslint", v
 
 
 def test_a_quick_oxlint_step_is_below_the_floor():
