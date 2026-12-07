@@ -7334,11 +7334,15 @@ official database image in a literal Docker command or readable Compose file,
 or a recognized database setup action. Withhold when Compose builds an image,
 the database mounts files from the install, or the audited configuration
 cannot establish independence. The overlap ceiling is the lesser of the install p50 and the startup p50, including a separate
-measured Compose wait on the same service when present. It leaves runner-minute savings unsized until benchmarked.
+measured Compose wait on the same service when present, and an overlap under
+10s is not reported. It leaves runner-minute savings unsized until benchmarked.
 
 For Compose, start the existing service before install with
 `docker compose up -d <db>` and run `docker compose up --wait <db>` after
-install, before tests. For a detached container, retain a bounded health check
+install, before tests. `--wait` waits for health only when the service defines
+a `healthcheck`; without one it returns once the container runs, so add a
+`healthcheck` that probes the database (for example `pg_isready`) or keep a
+bounded readiness probe. For a detached container, retain a bounded health check
 after install. Job-level `services:` with equivalent settings can also start
 the database before the first step. Confirm install hooks do not use the
 database and that startup does not read files created by install. Keep the

@@ -1689,3 +1689,55 @@ def test_database_overlap_verifier_rederives_uncredited_ceiling(tmp_path):
     out[0]["independent_steps"]["ceiling_s"] = 32
     checked = _check(tmp_path, doc, report)
     assert not checked.ok and "re-derived 25.0" in checked.detail
+
+
+def test_database_overlap_below_the_floor_is_quiet(tmp_path):
+    # A few seconds of overlap is not worth a card on a long pole.
+    out = cr._detect_opt83_parallel_steps([_pole([
+        ("Install dependencies", "install", 4), ("Start database", "setup", 3),
+        ("Run npm test", "test", 100)])], {_WF: _database_doc(None)}, {}, 0,
+        root=tmp_path)
+    assert out == []
+
+
+def test_compose_card_asks_for_a_readiness_health_check_and_names_services(tmp_path):
+    (tmp_path / "compose.yaml").write_text("services:\n  db:\n    image: postgres:16\n")
+    finding, = _database_overlap(tmp_path, "docker compose up --wait db")
+    card = " ".join("\n".join(bp._opt83_card(finding, "catalog")).split())
+    assert "add a `healthcheck`" in card
+    assert "job-level `services:`" in card
+
+
+@pytest.mark.parametrize("tamper", [
+    lambda c: c.replace("- **Where:**", "- **Saving:** 45s faster\n- **Where:**"),
+    lambda c: c.replace("`Start database` 32s", "`Run npm test` 32s"),
+])
+def test_database_overlap_verifier_rejects_a_tampered_card(tmp_path, tamper):
+    out = _database_overlap(tmp_path, None)
+    pole = _database_pole()
+    doc = {"findings": out, "pr_critical_path": {"poles": [pole]}}
+    card = "\n".join(bp._opt83_card(out[0], "catalog"))
+    report = _head(pole) + tamper(card) + "\n"
+    assert report != _head(pole) + card + "\n"
+    assert not _check(tmp_path, doc, report).ok
+
+
+def test_database_overlap_verifier_rejects_steps_out_of_workflow_order(tmp_path):
+    (tmp_path / "compose.yaml").write_text("services:\n  db:\n    image: postgres:16\n")
+    out = _database_overlap(tmp_path, "docker compose up -d db", wait=True)
+    pole = _database_pole(wait=True)
+    st = out[0]["independent_steps"]
+    st["steps"] = [st["steps"][2], st["steps"][0], st["steps"][1]]
+    st["ceiling_s"] = 10.0
+    doc = {"findings": out, "pr_critical_path": {"poles": [pole]}}
+    report = _head(pole) + "\n".join(bp._opt83_card(out[0], "catalog")) + "\n"
+    checked = _check(tmp_path, doc, report)
+    assert not checked.ok and "workflow order" in checked.detail
+
+
+def _database_doc(start):
+    start_step = {"run": start} if start else {"uses": "supercharge/redis-github-action@v1"}
+    return {"jobs": {"quality": {"runs-on": "ubuntu-latest", "steps": [
+        {"uses": "actions/checkout@v4"},
+        {"name": "Install dependencies", "run": "npm ci"},
+        {"name": "Start database", **start_step}, {"run": "npm test"}]}}}

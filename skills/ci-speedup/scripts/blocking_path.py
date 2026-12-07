@@ -13430,9 +13430,16 @@ def _opt83_card(f: dict[str, Any], catalog_url: str) -> list[str]:
     if st.get("kind") == "opt83_database_overlap":
         recipe = {
             "compose": ("Start the service before install with `docker compose up -d <db>`. "
-                        "Run `docker compose up --wait <db>` after install and before tests."),
+                        "Run `docker compose up --wait <db>` after install and before tests. "
+                        "`--wait` waits for health only when the service has a health check: "
+                        "if it has none, add a `healthcheck` that probes the database "
+                        "(for example `pg_isready`), or keep a bounded readiness probe "
+                        "after the wait. Moving it to job-level `services:` with equivalent "
+                        "settings and a health check is the alternative."),
             "docker": ("Move the detached database start before install. "
-                       "Keep a bounded health check immediately before tests."),
+                       "Keep a bounded health check immediately before tests. "
+                       "Moving it to job-level `services:` with equivalent settings and a "
+                       "health check is the alternative."),
             "action": ("Check whether the database can use job-level `services:` with "
                        "equivalent settings, or start it detached before install and "
                        "wait for health immediately before tests."),

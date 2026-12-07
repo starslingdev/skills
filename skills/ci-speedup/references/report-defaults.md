@@ -662,7 +662,7 @@ OPT81: 8 samples per label, a 30-second and 25% gap, 50% covered time, and a
 30-second cache-lever floor; its same-class downsize half needs 5 samples per
 size and allows at most a 5% absolute median-duration difference, and is never
 priced (its runner-cost saving is unsized); OPT82: 60 seconds; OPT83: 15% and 20
-seconds;
+seconds, and a 10-second overlap ceiling for its database-startup variant;
 OPT84: 0% minimum share and 20 seconds, and 15% of the pole for its
 install row (npm, pnpm or Yarn install to `bun install`); OPT106: OPT83's
 15% and 20 seconds for a runtime-loader step on the default (unsized) path, and
@@ -1068,8 +1068,10 @@ implementation lands.
     "sources": {
       "collect_runs.py:_OPT83_MIN_SHARE": 0.15,
       "collect_runs.py:_OPT83_MIN_STEP_S": 20.0,
+      "collect_runs.py:_OPT83_DATABASE_MIN_OVERLAP_S": 10.0,
       "verify_report.py:_VR_OPT83_MIN_SHARE": 0.15,
       "verify_report.py:_VR_OPT83_MIN_STEP_S": 20.0,
+      "verify_report.py:_VR_OPT83_DATABASE_MIN_OVERLAP_S": 10.0,
       "verify_report.py:_VR_OPT106_MIN_STEP_SHARE": 0.15,
       "verify_report.py:_VR_OPT106_MIN_STEP_S": 20.0
     }

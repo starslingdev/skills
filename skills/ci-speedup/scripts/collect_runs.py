@@ -23698,6 +23698,9 @@ _OPT83_DATABASE_ACTION_RE = _re.compile(
     r"(?:supercharge/redis-github-action|harmon758/postgresql-action|"
     r"mirromutth/mysql-action)@[\w.-]+"
 )
+# Below this, a same-runner overlap is noise next to a long pole's run-to-run
+# spread. VERBATIM-SYNC: `verify_report._VR_OPT83_DATABASE_MIN_OVERLAP_S`.
+_OPT83_DATABASE_MIN_OVERLAP_S = 10.0
 _OPT83_OVERLAP_INSTALL_RE = _re.compile(
     r"(?:npm (?:ci|install)|pnpm install|yarn install|bun install|"
     r"uv sync|pip install -r [\w./-]+)(?: --(?:frozen-lockfile|ignore-scripts|immutable))*"
@@ -23830,6 +23833,9 @@ def _opt83_database_overlap(
                     wait_name = _opt79_yaml_step_display(wait)
                     if names.count(wait_name) == 1 and measured.get(wait_name, ("", 0))[1] > 0:
                         step_names.append(wait_name)
+        install_s, *database_s = [measured[name][1] for name in step_names]
+        if min(install_s, sum(database_s)) < _OPT83_DATABASE_MIN_OVERLAP_S:
+            return None
         return step_names, kind
     return None
 
