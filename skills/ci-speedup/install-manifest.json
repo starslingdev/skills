@@ -43,6 +43,7 @@
     "scripts/scan.py",
     "scripts/secret_redaction.py",
     "scripts/shell_prefix.py",
+    "scripts/sling_source.py",
     "scripts/summary.py",
     "scripts/tsconfig.py",
     "scripts/untrusted_wrap.py",

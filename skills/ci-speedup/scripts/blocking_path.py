@@ -45,6 +45,7 @@ import pr_lifecycle
 from detectors import PATTERNS as _REGISTERED_PATTERNS, registered_mapping
 from installed_skill import release_suffix
 from secret_redaction import redact_secrets as _redact_secrets
+from sling_source import timing_source_cell as _timing_source_cell
 
 import claims  # same-skill module; typed claims layer (increment 1: headline family)
 from gate_frequency_contract import (
@@ -9997,6 +9998,18 @@ def _opt97_capacity_cells(doc: dict[str, Any]) -> tuple[str, str, str]:
     return (capped(check) if check else "", capped(held) if held else "", fetch)
 
 
+def _timing_source_row(doc: dict[str, Any]) -> "tuple[str, str, str] | None":
+    """The Data sources row naming where each run-timing family came from: sling
+    (when installed, signed in and able to read the repository) or gh. Rendered
+    from fixed family labels only, never from sling or gh text. None for a
+    findings file written before the `timing_sources` stamp existed."""
+    sources = doc.get("timing_sources")
+    if not isinstance(sources, dict):
+        return None
+    return ("Timing source", _timing_source_cell(sources),
+            "Where each run-timing family came from")
+
+
 def _data_sources_footer(doc: dict[str, Any], repo: str,
                          lead: "list[str] | None" = None) -> list[str]:
     """A structured Data Sources table at the foot of the report - which tiers ran,
@@ -10062,6 +10075,9 @@ def _data_sources_footer(doc: dict[str, Any], repo: str,
     else:
         rows.append(("job logs", "not run",
                      "Sampled only for a slow pole worth log-level inspection"))
+    _timing_row = _timing_source_row(doc)
+    if _timing_row is not None:
+        rows.append(_timing_row)
     # The cache-cost comparison (OPT79) reads job logs during COLLECTION, not in
     # the pole drill and not behind `--with-logs`, so the row above can honestly
     # say "not run" while that comparison quotes real log lines. A separate row,

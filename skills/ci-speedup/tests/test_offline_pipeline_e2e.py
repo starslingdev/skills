@@ -933,6 +933,14 @@ def test_offline_pipeline_scan_collect_render_verify(tmp_path):
 
     data = json.loads(findings_path.read_text(encoding="utf-8"))
 
+    # Issue #562: a replay never reaches for `sling`, and says so. Every timing
+    # family is labelled gh; the report's Timing source row (checked by
+    # verify_report below) re-derives from this stamp.
+    assert data["timing_sources"]["timing_source"] == "gh", data.get("timing_sources")
+    assert data["timing_sources"]["reason"] == "offline_replay"
+    assert set(data["timing_sources"]["families"].values()) == {"gh"}
+    assert "sling_timings" not in data
+
     # OPT82 end to end: scan read the type-aware config off the checkout, and
     # the collector joined it to `lint.yml`'s 93s lint job through two package
     # scripts. The finding carries NO number and names every enumerable rule,
@@ -1455,6 +1463,7 @@ def test_offline_pipeline_scan_collect_render_verify(tmp_path):
     )
     assert render.returncode == 0, f"blocking_path.py failed:\n{render.stderr}"
     report = report_path.read_text(encoding="utf-8")
+    assert "| Timing source | gh for every timing (offline replay) |" in report
     assert report.strip()
     # The staged eval uses this same repository and replay. Its report check
     # must recognize the rendered first pole and fail when that drill is gone.

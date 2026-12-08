@@ -77,6 +77,7 @@ TRIAGE_ALLOWLIST = {
     "data basis disclosed; coverage gaps named, not silent": AUTO_SEED,                             # check_coverage_disclosed
     "PR gate sample stop reason matches its bounded collection facts": AUTO_SEED,                  # check_pr_sample_stop_reason
     "workflows missing from the sample are NAMED in the report": AUTO_SEED,                         # check_run_list_gaps_named
+    "timing source row matches findings.timing_sources": AUTO_SEED,                                 # check_timing_source_row (#562)
     "required-check advice is backed by both protection reads": AUTO_SEED,                         # check_required_check_advice_proof
     "report uses ASCII hyphens only (no em/en/figure/bar/minus dash)": AUTO_SEED,                   # check_no_typographic_dashes
     "PR lifecycle block is consistent with its own shares": AUTO_SEED,                              # check_pr_lifecycle_block
@@ -218,6 +219,7 @@ CHECK_CLASS = {
     "data basis disclosed; coverage gaps named, not silent": "coverage-gap-dead-end",     # exact match (the spec's own no-silent-drop framing)
     "PR gate sample stop reason matches its bounded collection facts": "coverage-gap-dead-end",  # the stated sampling boundary disagrees with its collection facts
     "workflows missing from the sample are NAMED in the report": "coverage-gap-dead-end",  # a workflow that vanished from the sample rendering as measured
+    "timing source row matches findings.timing_sources": "fabricated-or-unsupported-finding",  # #562: the report names a timing source the findings do not record
     "required-check advice is backed by both protection reads": "fabricated-or-unsupported-finding",  # off-PR advice without both source reads is an unsupported authorization claim
     "report uses ASCII hyphens only (no em/en/figure/bar/minus dash)": "other",           # pure formatting, no semantic root-cause fits
     "PR lifecycle block is consistent with its own shares": "fabricated-or-unsupported-finding",  # a headline or share the block's own numbers do not support
