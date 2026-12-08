@@ -245,7 +245,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
      check when known. When looking at a captured log, use the phase 4a example.
      For broader updates, say "Analyzing your CI…" or "Checking the report against
      your run data…".
-6. **Present & hand off — the first line is the measured wait.** The final message's first line is the measured merge wait itself, as a heading that quotes the report's figure: `## Your CI: 8m36s until all checks finish`. Your last progress line goes in an earlier message, before your last tool call; the close starts at that heading. The
+6. **Present & hand off — the first line is the measured wait.** The final message's first line is the measured merge wait itself, as a heading that quotes the report's figure: `## Your CI: 8m36s until all checks finish`. No lead-in sentence comes before it: not "Audit complete", not "Here's what your CI data shows", not a recap of what you checked. The one exception is an era disclosure (below): when one applies it is the first line, and the heading follows it. Your last progress line goes in an earlier message, before your last tool call; the close starts at that heading. The
    closing message is short and is *about their CI*, never about the skill.
    **Write it in plain English for a non-engineer.** NEVER surface an internal
    catalog OPT-id (`OPT70`, `OPT75`, …) in the chat — those live in the report

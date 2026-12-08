@@ -286,3 +286,39 @@ def test_data_pass_runs_in_the_foreground_until_it_finishes():
     start = _SKILL_MD.index("3. **gh data pass**")
     phase3 = re.sub(r"\s+", " ", _SKILL_MD[start:_SKILL_MD.index("4. **Render**", start)])
     assert "Run `run.py` in the foreground and wait for it in the same turn" in phase3
+
+
+def test_close_bans_a_lead_in_sentence_before_the_wait():
+    """Two hosted eval-1 runs on 2026-12-07 opened with a lead-in ("Audit complete.
+    Here's what your CI data shows." / "All five gating checks are drilled ... Here's
+    what the run data shows.") ahead of the era note and the heading. The opening rule
+    named neither the lead-in nor the era-note ordering where the close starts."""
+    import json
+    close = re.sub(r"\s+", " ", _phase6())
+    head = close[:900]
+    assert "No lead-in sentence comes before it" in head, (
+        "phase 6 does not ban a lead-in sentence where the close starts")
+    assert "Here's what" in head, "phase 6 does not name the observed lead-in shape"
+    assert "era disclosure" in head and "the heading follows it" in head, (
+        "phase 6 does not say, where the close starts, that only an era note may precede the heading")
+    # The two observed openings fail eval 1's own check: the ban targets a real failure.
+    evals = json.loads((Path(__file__).resolve().parents[1] / "evals" / "evals.json")
+                       .read_text(encoding="utf-8"))
+    entry = next(e for e in evals["evals"] if e["id"] == 1)
+    pattern = next(c for c in entry["checks"]
+                   if c["name"] == "close-opens-with-measured-wait")["pattern"]
+    observed = [
+        "Audit complete. Here's what your CI data shows.\n\n---\n\nOne note on the data "
+        "first: `lint-github-actions.yml` changed about 9 days ago, so this audit measures "
+        "only the 17 runs since that change.\n\n## Your CI: 2m 38s until all checks finish\n",
+        "All five gating checks are drilled with a named root cause. Here's what the run "
+        "data shows.\n\n*(Coverage note: `lint-github-actions.yml` changed ~9 days ago, so "
+        "the report measures only the 17 runs since that change.)*\n\n"
+        "## Your CI: 2m 38s until all checks finish\n",
+    ]
+    for opening in observed:
+        assert not re.search(pattern, opening), opening[:60]
+    # The same closes without the lead-in pass: the era note, then the heading.
+    for opening in observed:
+        fixed = opening.split("\n\n", 1)[1].lstrip("-\n ")
+        assert re.search(pattern, fixed), fixed[:60]
