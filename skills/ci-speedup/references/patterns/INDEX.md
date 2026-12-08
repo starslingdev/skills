@@ -115,7 +115,7 @@ This order is also the compiled file's order; contributors see `README.md`.
 - OPT94 — The .NET SDK Can Reconcile Unrelated Machine-Wide Workloads (MEDIUM, data-driven) — benchmark a pinned isolated SDK
 - OPT104 — Rust Coverage Loads Unoptimized Debug Artifacts (MEDIUM, structural) — measured coverage pole uses Cargo's debug/unoptimized test profile
 - OPT116 — The Test Database Is Rebuilt From an Empty Schema on Every Run (HIGH, data-driven) — measured schema setup or repeated worker database builds
-- OPT118 — Test files repeatedly create a jsdom environment (MEDIUM, data-driven) — timed Vitest environment work or a static Jest observation
+- OPT118 — Test files repeatedly create a jsdom environment (MEDIUM, data-driven) — timed Vitest environment work, a static Jest observation, or profiled jsdom computed-style selector matching in the tests phase
 - OPT119 — Test suite rebuilds the web app for every test (MEDIUM, data-driven) — a function-scoped pytest fixture builds the app; sized only from a --durations table
 ## Category 13 — Hidden Failures and Dead Config
 - OPT64 — Repeated Workflow Attempts From Same Failing Job (LOW, data-driven) — re-runs of the same failing job

@@ -12,7 +12,8 @@ from test_e2e_fixture_set import FIXTURE_ROOT, run_fixture
 
 
 def _replay(tmp_path, monkeypatch, *, runner="vitest", config="'jsdom'",
-            tests_s=9, env_s=28, docblock=False, malformed=False, package_script=False, extra="", tail="", config_suffix="", phase="import", files=None):
+            tests_s=9, env_s=28, docblock=False, malformed=False, package_script=False, extra="", tail="", config_suffix="", phase="import", files=None,
+            prepare=None):
     fixture = tmp_path / "dom-environment"
     shutil.copytree(FIXTURE_ROOT / "serial-chain", fixture)
     command = ("pnpm vitest run" if runner == "vitest" else "pnpm jest --ci") + extra
@@ -29,6 +30,8 @@ def _replay(tmp_path, monkeypatch, *, runner="vitest", config="'jsdom'",
     (fixture / "src").mkdir()
     if docblock:
         (fixture / "src" / "widget.test.ts").write_text("// @vitest-environment jsdom\n")
+    if prepare is not None:
+        prepare(fixture)
 
     response_path = fixture / "responses.json"
     data = json.loads(response_path.read_text())
