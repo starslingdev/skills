@@ -16740,6 +16740,7 @@ _VR_LEAF_STEP_CATEGORY: dict[str, str | frozenset[str]] = {
     "vitest-v8-coverage": "test",
     "vitest-isolate-pool": "test",
     "vitest-import-bound": "test",
+    "vitest-jsdom-css-parse": "test",
     "pytest-startup-collection": "test",
     "pytest-startup-bound": "test",
     "playwright-parallel": "test",
