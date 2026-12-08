@@ -673,7 +673,10 @@ comment-triggered run under 30 seconds counts as a rejected comment (the drill's
 self-skip floor, `_NOOP_FLOOR_S`), and at least 3 such runs must be priced
 before its runner-minute saving is credited; OPT116: OPT84's 20 seconds and
 15% of the pole for a measured schema build, and a 20-second span before a
-fully timed setup step whose segment cannot be measured gets its withheld leaf.
+fully timed setup step whose segment cannot be measured gets its withheld leaf;
+`vitest-jsdom-css-parse`: at least 100 full-line `Could not parse CSS
+stylesheet` errors in one tests-dominated vitest run whose wall is at least 15
+seconds.
 
 **Report statements:** whether each named pattern is promoted, withheld, or
 uncredited, plus its evidence and saving.
@@ -1294,6 +1297,13 @@ implementation lands.
     "symbols": [
       "blocking_path.py:_render_core"
     ]
+  },
+  "vitest-jsdom-css-parse-minimums": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "blocking_path.py:_CSS_PARSE_MIN_ERRORS": 100,
+      "blocking_path.py:_CSS_PARSE_MIN_WALL_S": 15.0
+    }
   },
   "workflow-timing-depth": {
     "decision": "workflow-timing-depth",

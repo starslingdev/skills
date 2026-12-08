@@ -25,6 +25,7 @@ _DIR = Path(__file__).resolve().parent
 if str(_DIR) not in sys.path:
     sys.path.insert(0, str(_DIR))
 from pr_sample_contract import pr_sample_goal_text, pr_sample_stop_reason_label
+from sling_source import timing_source_cell
 
 def _clock(s: Any) -> str:
     if s is None:
@@ -599,6 +600,12 @@ def build_summary(doc: dict[str, Any], findings_path: str = "FINDINGS.json",
                    "rulesets and branch protection, but at least one source was unavailable. "
                    "Ranking falls back to the slowest checks across sampled PRs.")
     out.append("")
+
+    # Where the run timings came from (issue #562): sling when installed, signed in and
+    # able to read the repository; gh otherwise. Fixed labels only.
+    if isinstance(doc.get("timing_sources"), dict):
+        out.append("Timing source: " + timing_source_cell(doc["timing_sources"]) + ".")
+        out.append("")
 
     repo_pub = cp.get("required_checks_repo_published") or []
     if repo_pub and not cp.get("unresolved_reason"):

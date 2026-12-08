@@ -74,6 +74,8 @@ logger = logging.getLogger("collect_runs")
 # import would execute a second copy whose run-time globals were never set.
 sys.modules.setdefault("collect_runs", sys.modules[__name__])
 
+import sling_source  # noqa: E402  (sling-first run timings, issue #562)
+
 # The wall-clock lever model (critical-path / cross-workflow bound cascade)
 # lives in its own leaf module so the bounds are unit-testable in isolation.
 # Re-imported here so existing call sites + test imports resolve unchanged.
@@ -36086,6 +36088,38 @@ def _closes_runner_min_states(fn):
     return wrapper
 
 
+# The real gh client class, captured before any test can monkeypatch `GhClient`:
+# only a live, non-replaying instance of it may reach for `sling` (issue #562).
+_LIVE_GH_CLIENT_CLASS = GhClient
+
+
+def _stamp_timing_sources(findings_doc: dict[str, Any], client: Any, repo: str,
+                          wf_by_path: dict[str, Any], *,
+                          runner: Callable[[list[str]], Any] | None = None,
+                          which: Callable[[str], Any] | None = None) -> None:
+    """Stamp where each run-timing family came from (`timing_sources`) and, when
+    `sling` supplied any, its numbers (`sling_timings`). sling is used only when
+    installed, signed in and able to read `repo`; an offline replay, a recording,
+    or a test double never reaches it. Families sling cannot supply stay on gh
+    and are labelled so. See `sling_source`."""
+    live = (isinstance(client, _LIVE_GH_CLIENT_CLASS)
+            and not getattr(client, "_fixtures_dir", None)
+            and not getattr(client, "_record_dir", None))
+    run = runner or sling_source.run_sling
+    decision = sling_source.select_timing_source(
+        repo, runner=run, which=which or shutil.which, live=live)
+    # The critical path is asked for the workflows that hold the long poles.
+    pole_wfs: list[str] = []
+    cp = findings_doc.get("pr_critical_path")
+    for pole in (cp.get("poles") or []) if isinstance(cp, dict) else []:
+        wf = wf_by_path.get(str((pole or {}).get("workflow_file") or ""))
+        name = wf.get("name") if isinstance(wf, dict) else None
+        if isinstance(name, str) and name and name not in pole_wfs:
+            pole_wfs.append(name)
+    findings_doc.update(sling_source.build_timing_sources(
+        repo, decision, runner=run, workflows=pole_wfs))
+
+
 @_closes_runner_min_states
 def collect(findings_doc: dict[str, Any], repo: str | None,
             max_runs: int, with_logs: bool = False,
@@ -41473,6 +41507,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             sum(s["prior_attempt_job_minutes"] for s in _gate_stats), 1),
         "sampled_prs": int(findings_doc["pr_critical_path"].get("sampled_pr_count") or 0),
     }
+    _stamp_timing_sources(findings_doc, client, repo, wf_by_path)
     findings_doc["runner_minute_effect_schema"] = 1
     return findings_doc
 

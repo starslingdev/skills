@@ -45,6 +45,7 @@ import pr_lifecycle
 from detectors import PATTERNS as _REGISTERED_PATTERNS, registered_mapping
 from installed_skill import release_suffix
 from secret_redaction import redact_secrets as _redact_secrets
+from sling_source import timing_source_cell as _timing_source_cell
 
 import claims  # same-skill module; typed claims layer (increment 1: headline family)
 from gate_frequency_contract import (
@@ -1730,6 +1731,15 @@ def _turbo_time_secs(s: str) -> float | None:
 # unstable cache key. Hedged in the finding's framing - some misses are legitimate.
 _PARTIAL_MISS_FLOOR_PCT = 40.0
 
+# A tests-dominated vitest run whose own log block carries at least this many
+# full-line jsdom `Could not parse CSS stylesheet` errors, and whose wall is at least
+# this long, is reported as `vitest-jsdom-css-parse`. The error floor keeps a handful
+# of stray stylesheet warnings from becoming a finding; the wall floor keeps a fast
+# suite that parses many small fragments quickly out of it.
+_CSS_PARSE_MIN_ERRORS = 100
+_CSS_PARSE_MIN_WALL_S = 15.0
+_JSDOM_CSS_PARSE_ERROR = re.compile(r"^\s*(?:Error:\s*)?Could not parse CSS stylesheet\s*$")
+
 # A `docker buildx build` with NO persistent BuildKit cache (`--cache-from`/`--cache-to`)
 # only counts as a finding when the build is heavy enough that a warm cache would have
 # mattered: a one-layer/few-second image isn't worth a cache backend.
@@ -3385,6 +3395,66 @@ def _parse_log(text: str,
                               ("tests (run assertions)", te, None),
                               ("transform (compile)", tr, None)],
                      "blocker_note": note,
+                     "pct_of": "sum", "scale_to_secs": wall},
+                ],
+            }
+
+    # --- B3: a tests-dominated vitest run flooded with jsdom CSSOM parse errors ---
+    # jsdom parses every `<style>`/stylesheet in each HTML document a test builds;
+    # a stylesheet its CSSOM cannot read prints a full-line `Could not parse CSS
+    # stylesheet` error. Counted strictly within each run's own block (after the
+    # previous run's Duration line and after this run's own ` RUN ` banner, so a run
+    # that died before printing its Duration lends its errors to nobody), on full
+    # lines only, so a test name or an assertion string quoting the phrase never
+    # counts. jsdom does not time CSS parsing apart from the tests, so the magnitude
+    # is the run's wall, an upper bound.
+    if vd and not istanbul:
+        d_order = sorted(j for *_x, j in vd)
+        css_idx = [i for i, l in enumerate(lines) if _JSDOM_CSS_PARSE_ERROR.match(l)]
+        banners = [i for i, l in enumerate(lines) if re.search(r"(?:^|\s)RUN\s+v?\d", l)]
+        best = None
+        for pos, d_idx in enumerate(d_order):
+            floor = max([d_order[pos - 1] if pos else -1,
+                         *(b for b in banners if b < d_idx)])
+            run_css = [i for i in css_idx if floor < i < d_idx]
+            m = _vitest_duration(lines[d_idx])
+            env = m["environment"] or 0.0
+            if (len(run_css) >= _CSS_PARSE_MIN_ERRORS
+                    and m["duration"] >= _CSS_PARSE_MIN_WALL_S
+                    and m["tests"] > 0
+                    and m["tests"] >= max(m["transform"], m["setup"], m["import"], env)
+                    and (best is None or m["duration"] > best[0]["duration"])):
+                best = (m, d_idx, run_css, floor)
+        if best is not None:
+            m, d_idx, run_css, floor = best
+            wall = m["duration"]
+            env = m["environment"] or 0.0
+            ev = [lines[d_idx].strip(), lines[run_css[0]].strip()]
+            tf = next((lines[j].strip() for j in range(d_idx - 1, floor, -1)
+                       if re.search(r"Test Files +\d+ (?:passed|failed|skipped)\b",
+                                    lines[j])), None)
+            if tf:
+                ev.append(tf)
+            rows = [("tests (jsdom parses HTML and CSS here)", m["tests"], None)]
+            if env:
+                rows.append(("environment (DOM setup)", env, None))
+            rows += [("import (load module graph per file)", m["import"], None),
+                     ("transform (compile)", m["transform"], None)]
+            return {
+                "fix_key": "vitest-jsdom-css-parse",
+                "unit_label": f"the slowest CSS-parse-flooded vitest run "
+                              f"({_clock(wall)} wall, {len(run_css)} "
+                              "`Could not parse CSS stylesheet` errors)",
+                "evidence": ev,
+                "search": ["Could not parse CSS stylesheet", "(transform "],
+                "magnitude": {"label": "wall of the CSS-parse-flooded vitest run "
+                                       "(upper bound)",
+                              "value": round(wall, 2), "unit": "s"},
+                "deeper": [
+                    {"rows": rows,
+                     "blocker_note": (f"{len(run_css)} jsdom `Could not parse CSS "
+                                      "stylesheet` errors in this run; jsdom does "
+                                      "not time CSS parsing apart from the tests"),
                      "pct_of": "sum", "scale_to_secs": wall},
                 ],
             }
@@ -5351,6 +5421,30 @@ _LEGACY_FIX_META: dict[str, dict[str, Any]] = {
         "deliver": "Name the heaviest imports with their measured cost, cut them, and "
                    "re-measure the suite's import and total wall time against the "
                    "drilled run.",
+    },
+    "vitest-jsdom-css-parse": {
+        "cause": "The gating vitest run is dominated by `tests`, and its own log "
+                 "block carries 100 or more jsdom `Could not parse CSS stylesheet` "
+                 "errors: the DOM environment is parsing stylesheets its CSSOM "
+                 "cannot read, in the documents the tests build. jsdom does not time "
+                 "CSS parsing apart from the tests, so the run's wall is an upper "
+                 "bound on what this work could touch, not a saving.",
+        "look": "which test files print the errors and which stylesheets they load "
+                "- the HTML fixtures, rendered components or injected `<style>` "
+                "blocks behind them, and the vitest `environment` / "
+                "`environmentOptions` config that decides what jsdom loads.",
+        "constraints": "Silencing the errors (a `virtualConsole` that drops them, "
+                       "filtered stderr) only hides the log noise: jsdom still "
+                       "parses every stylesheet. Tests that assert on computed "
+                       "styles or the CSSOM must keep real CSS parsing. Measure "
+                       "the tests phase before and after; the wall is an upper "
+                       "bound, not a predicted saving.",
+        "docs": ["Vitest test environment: https://vitest.dev/guide/environment",
+                 "jsdom: https://www.npmjs.com/package/jsdom"],
+        "deliver": "Name the stylesheets behind the errors and the test files that "
+                   "load them, cut the CSS parsing those tests do not need, and "
+                   "re-measure the run's tests phase and wall against the drilled "
+                   "run.",
     },
     "turbo-remote-cache": {
         "cause": "`turbo build` rebuilds every package from scratch each run - the "
@@ -8351,6 +8445,7 @@ _LEAF_STEP_CATEGORY: dict[str, str | frozenset[str]] = {
     "vitest-v8-coverage": "test",
     "vitest-isolate-pool": "test",
     "vitest-import-bound": "test",
+    "vitest-jsdom-css-parse": "test",
     "pytest-startup-collection": "test",
     "pytest-startup-bound": "test",
     "playwright-parallel": "test",
@@ -9903,6 +9998,18 @@ def _opt97_capacity_cells(doc: dict[str, Any]) -> tuple[str, str, str]:
     return (capped(check) if check else "", capped(held) if held else "", fetch)
 
 
+def _timing_source_row(doc: dict[str, Any]) -> "tuple[str, str, str] | None":
+    """The Data sources row naming where each run-timing family came from: sling
+    (when installed, signed in and able to read the repository) or gh. Rendered
+    from fixed family labels only, never from sling or gh text. None for a
+    findings file written before the `timing_sources` stamp existed."""
+    sources = doc.get("timing_sources")
+    if not isinstance(sources, dict):
+        return None
+    return ("Timing source", _timing_source_cell(sources),
+            "Where each run-timing family came from")
+
+
 def _data_sources_footer(doc: dict[str, Any], repo: str,
                          lead: "list[str] | None" = None) -> list[str]:
     """A structured Data Sources table at the foot of the report - which tiers ran,
@@ -9968,6 +10075,9 @@ def _data_sources_footer(doc: dict[str, Any], repo: str,
     else:
         rows.append(("job logs", "not run",
                      "Sampled only for a slow pole worth log-level inspection"))
+    _timing_row = _timing_source_row(doc)
+    if _timing_row is not None:
+        rows.append(_timing_row)
     # The cache-cost comparison (OPT79) reads job logs during COLLECTION, not in
     # the pole drill and not behind `--with-logs`, so the row above can honestly
     # say "not run" while that comparison quotes real log lines. A separate row,
