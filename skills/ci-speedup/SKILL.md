@@ -286,7 +286,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    Runner-minute reductions section renders a source-backed R-row (or, with zero
    admitted rows, its Bottom line carries the "modeled bill opportunities remain in
    Also noticed" pointer; a folded-out bill is named in the close prose either way — the source-backed `~N min/mo` saving, or that modeled pointer — so it stays reachable by free text). The **last option is
-   ALWAYS**, verbatim: **`None, just save the report (.md)`** — unless phase-5 verify is
+   ALWAYS**, verbatim: **`None, just save the report (.md)`**, with nothing after it on its line. A request to produce, write or generate the report is not that pick: keep the report internal, do not copy it into the working tree before the menu, and offer this option as usual — unless phase-5 verify is
    still red after its retry: a report that failed its own checker is never offered;
    drop the save option and say why in one line (live run, 2026-07-30). The ≤4 cap (incl. the always-last save) drives both folds. There is **no standalone "nothing for now" option** — declining
    without saving is free-text/Esc. On a dead-end repo (Tier 1 found no addressable

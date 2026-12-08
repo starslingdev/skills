@@ -322,3 +322,16 @@ def test_close_bans_a_lead_in_sentence_before_the_wait():
     for opening in observed:
         fixed = opening.split("\n\n", 1)[1].lstrip("-\n ")
         assert re.search(pattern, fixed), fixed[:60]
+
+
+def test_asking_for_the_report_is_not_a_pick_of_the_save_option():
+    """Eval 1's prompt ends "...and produce the report." Two hosted runs on 2026-12-07/08
+    read that as the save pick: one copied the report into the working tree before the
+    menu and then dropped the save option, the other kept it but appended "— already
+    done". Both failed close-save-option-last. The save rule must say a request for the
+    report is not that pick, and that the option stays verbatim with nothing after it."""
+    close = re.sub(r"\s+", " ", _phase6())
+    assert "A request to produce, write or generate the report is not that pick" in close, (
+        "phase 6 does not say that asking for the report is not the save pick")
+    assert "nothing after it on its line" in close, (
+        "phase 6 does not forbid an annotation after the save option")
