@@ -76,23 +76,24 @@ the full [data-handling policy](SECURITY.md).
 
 Install the skills for the agent you are with your row below, then read the
 installed `SKILL.md` of the skill the person asked for and follow it. These
-commands install for every project (`-g`) without prompting (`-y`).
+commands install for every project (`-g`) with no prompts: `--yes` lets `npx`
+fetch the `skills` CLI, and `-y` answers its own questions.
 
 | You are | Run | Skills land in |
 |---|---|---|
-| Claude Code | `npx skills add starslingdev/skills -g -y -a claude-code` | `~/.claude/skills/` |
-| Codex | `npx skills add starslingdev/skills -g -y -a codex` | `~/.agents/skills/` |
-| Cursor | `npx skills add starslingdev/skills -g -y -a cursor` | `~/.cursor/skills/` |
-| Gemini CLI | `npx skills add starslingdev/skills -g -y -a gemini-cli` | `~/.gemini/skills/` |
-| GitHub Copilot | `npx skills add starslingdev/skills -g -y -a github-copilot` | `~/.copilot/skills/` |
-| OpenCode | `npx skills add starslingdev/skills -g -y -a opencode` | `~/.config/opencode/skills/` |
-| Amp | `npx skills add starslingdev/skills -g -y -a amp` | `~/.config/agents/skills/` |
-| Cline | `npx skills add starslingdev/skills -g -y -a cline` | `~/.agents/skills/` |
-| Windsurf | `npx skills add starslingdev/skills -g -y -a windsurf` | `~/.codeium/windsurf/skills/` |
-| Goose | `npx skills add starslingdev/skills -g -y -a goose` | `~/.config/goose/skills/` |
+| Claude Code | `npx --yes skills add starslingdev/skills -g -y -a claude-code` | `~/.claude/skills/` |
+| Codex | `npx --yes skills add starslingdev/skills -g -y -a codex` | `~/.agents/skills/` |
+| Cursor | `npx --yes skills add starslingdev/skills -g -y -a cursor` | `~/.cursor/skills/` |
+| Gemini CLI | `npx --yes skills add starslingdev/skills -g -y -a gemini-cli` | `~/.gemini/skills/` |
+| GitHub Copilot | `npx --yes skills add starslingdev/skills -g -y -a github-copilot` | `~/.copilot/skills/` |
+| OpenCode | `npx --yes skills add starslingdev/skills -g -y -a opencode` | `~/.config/opencode/skills/` |
+| Amp | `npx --yes skills add starslingdev/skills -g -y -a amp` | `~/.config/agents/skills/` |
+| Cline | `npx --yes skills add starslingdev/skills -g -y -a cline` | `~/.agents/skills/` |
+| Windsurf | `npx --yes skills add starslingdev/skills -g -y -a windsurf` | `~/.codeium/windsurf/skills/` |
+| Goose | `npx --yes skills add starslingdev/skills -g -y -a goose` | `~/.config/goose/skills/` |
 | No Node available | `gh skill install starslingdev/skills --all --scope user --agent <your-agent>` | Your agent's skills folder |
 
-To install one skill, add `--skill <name>` to the `npx skills` command (for
+To install one skill, add `--skill <name>` to the `npx` command (for
 example `--skill ci-speedup`). Install only for yourself, and ask the person
 before changing tracked files.
 
