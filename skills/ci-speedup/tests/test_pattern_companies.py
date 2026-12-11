@@ -93,3 +93,43 @@ def test_shipped_results_are_measured_outcomes():
         for r in rows:
             if "result" in r:
                 assert unit.search(r["result"]), r["result"]
+
+
+# --- the verifier judges the whole teams line ---------------------------------
+
+def _catalog(pid: str) -> str:
+    return f"- **Catalog (background + fix recipe):** {_URL}#{pid.lower()}--x"
+
+
+def _shipped_pattern_with_result() -> str:
+    data = json.loads(pc.DATA.read_text(encoding="utf-8"))
+    return next(pid for pid, rows in data["patterns"].items() if any(r.get("result") for r in rows))
+
+
+def test_verifier_passes_the_rendered_line():
+    import verify_report as vr
+    report = pc.add_team_lines(_catalog(_shipped_pattern_with_result()))
+    assert vr.check_team_lines(report).ok
+
+
+def test_verifier_refuses_a_teams_line_with_no_team_in_it():
+    import verify_report as vr
+    report = "\n".join([_catalog(_shipped_pattern_with_result()),
+                        "- **Teams that made this fix:** most large companies already did this."])
+    assert not vr.check_team_lines(report).ok
+
+
+def test_verifier_refuses_a_claim_appended_to_a_real_result():
+    import verify_report as vr
+    line = pc.add_team_lines(_catalog(_shipped_pattern_with_result())).split("\n")[1]
+    report = "\n".join([_catalog(_shipped_pattern_with_result()), line + " It halved their bill."])
+    assert not vr.check_team_lines(report).ok
+
+
+def test_verifier_refuses_a_relinked_team():
+    import verify_report as vr
+    line = pc.add_team_lines(_catalog(_shipped_pattern_with_result())).split("\n")[1]
+    relinked = re.sub(r"\(https://starsling\.dev/ci-playbooks/techniques/[^)]+\)", "(https://example.invalid/x)", line, count=1)
+    assert relinked != line
+    report = "\n".join([_catalog(_shipped_pattern_with_result()), relinked])
+    assert not vr.check_team_lines(report).ok

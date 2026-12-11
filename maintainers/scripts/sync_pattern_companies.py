@@ -20,7 +20,10 @@ skill needs an update, once that pull request is live on starsling.dev.
     python3 maintainers/scripts/sync_pattern_companies.py --check       # CI: diff only, no network
 
 Nothing here is hand-edited. `--check` regenerates the README section from the
-committed JSON and exits 1 when README.md or a logo differs.
+committed JSON and exits 1 when README.md or a logo differs. Logos are checked
+through docs/assets/playbook-logos/manifest.json, which sync writes: for each
+file, the logo URL and metrics it was drawn from and the file's own sha256. A
+logo file swapped by hand, or a JSON whose logo moved without a re-sync, fails.
 
 Logo sizing: every logo is drawn as a one-colour silhouette with its viewBox
 cropped to the ink box, at a height that gives each the same visual weight
@@ -46,6 +49,7 @@ DATA = SKILL / "references" / "pattern-companies.json"
 PATTERNS = SKILL / "references" / "patterns"
 README = REPO / "README.md"
 LOGOS = REPO / "docs" / "assets" / "playbook-logos"
+LOGO_MANIFEST = LOGOS / "manifest.json"
 
 SITE = "https://starsling.dev"
 SOURCE = f"{SITE}/ci-playbooks"
@@ -225,7 +229,7 @@ def _readme_section(data: dict, digest: str) -> str:
         n = len(pb["patterns"])
         link = _possessive(name).replace(" ", "&nbsp;")
         rows.append(
-            f"| {team} | {_md(pb['technique'])} | **{_md(h['multiple'])}** {_md(h['detail'])}"
+            f"| {team} | **{_md(h['multiple'])}** {_md(h['detail'])}"
             f"<br><sub>{_md(h['scope'])}</sub> | [{link}&nbsp;playbook&nbsp;→]({url})"
             f"<br><sub>{n}&nbsp;ci-speedup&nbsp;pattern{'s' if n != 1 else ''}</sub> |")
     return "\n".join([
@@ -240,8 +244,8 @@ def _readme_section(data: dict, digest: str) -> str:
         "and posts. When ci-speedup reports a finding, it names the teams that made the",
         "same fix and links their result.",
         "",
-        "| Team | What they did | Headline | Playbook |",
-        "|:---:|---|---|---|",
+        "| Team | Headline | Playbook |",
+        "|:---:|---|---|",
         *rows,
         README_END,
     ])
@@ -309,6 +313,14 @@ def _fetch(url: str) -> bytes:
 
 
 
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _metrics_sha(metrics: dict) -> str:
+    return _sha(json.dumps(metrics, sort_keys=True).encode())
+
+
 def check() -> list[str]:
     """Committed files that differ from what the committed JSON generates."""
     data = validate(json.loads(DATA.read_text(encoding="utf-8")))
@@ -316,12 +328,36 @@ def check() -> list[str]:
     readme = README.read_text(encoding="utf-8")
     if replace_readme_section(readme, readme_section(data)) != readme:
         stale.append("README.md")
+    stale += _logo_problems(data)
+    return stale
+
+
+def _rel(p: Path) -> str:
+    return str(p.relative_to(REPO)) if p.is_relative_to(REPO) else str(p)
+
+
+def _logo_problems(data: dict) -> list[str]:
+    try:
+        manifest = json.loads(LOGO_MANIFEST.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [_rel(LOGO_MANIFEST)]
+    stale = []
+    expected = set()
     for pb in data["playbooks"]:
-        if pb.get("logo"):
-            for scheme in ("light", "dark"):
-                p = LOGOS / f"{pb['slug']}-{scheme}.svg"
-                if not p.is_file():
-                    stale.append(str(p.relative_to(REPO)))
+        if not pb.get("logo"):
+            continue
+        for scheme in ("light", "dark"):
+            name = f"{pb['slug']}-{scheme}.svg"
+            expected.add(name)
+            p = LOGOS / name
+            entry = manifest.get(name)
+            if (not p.is_file() or not isinstance(entry, dict)
+                    or entry.get("source") != pb["logo"]["url"]
+                    or entry.get("metrics_sha256") != _metrics_sha(pb["logo"]["metrics"])
+                    or entry.get("sha256") != _sha(p.read_bytes())):
+                stale.append(_rel(p))
+    extra = ({p.name for p in LOGOS.glob("*.svg")} | set(manifest)) - expected
+    stale += sorted(_rel(LOGOS / n) for n in extra)
     return stale
 
 
@@ -330,19 +366,29 @@ def sync(raw: bytes, logos_from: Path | None) -> None:
     DATA.write_bytes(raw)
     LOGOS.mkdir(parents=True, exist_ok=True)
     wanted = set()
+    manifest = {}
     for pb in data["playbooks"]:
         if not pb.get("logo"):
             continue
         name = pb["logo"]["url"].rsplit("/", 1)[1]
-        svg = ((logos_from / name).read_text(encoding="utf-8") if logos_from
-               else _fetch(pb["logo"]["url"]).decode("utf-8"))
+        raw_svg = ((logos_from / name).read_bytes() if logos_from
+                   else _fetch(pb["logo"]["url"]))
+        svg = raw_svg.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
         for scheme, colour in (("light", INK_LIGHT), ("dark", INK_DARK)):
             target = LOGOS / f"{pb['slug']}-{scheme}.svg"
-            target.write_text(mono_svg(svg, pb["logo"]["metrics"], colour), encoding="utf-8")
+            out = mono_svg(svg, pb["logo"]["metrics"], colour).encode("utf-8")
+            target.write_bytes(out)
             wanted.add(target)
+            manifest[target.name] = {
+                "source": pb["logo"]["url"],
+                "source_sha256": _sha(raw_svg),
+                "metrics_sha256": _metrics_sha(pb["logo"]["metrics"]),
+                "sha256": _sha(out),
+            }
     for stale in LOGOS.glob("*.svg"):
         if stale not in wanted:
             stale.unlink()
+    LOGO_MANIFEST.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     readme = README.read_text(encoding="utf-8")
     README.write_text(replace_readme_section(readme, readme_section(data)), encoding="utf-8")
 

@@ -1,0 +1,134 @@
+{
+  "anthropic-dark.svg": {
+    "metrics_sha256": "8a01e5b90765dd0b84fec8a277290c4428e0d521ad6c51aeeb6a38060088db55",
+    "sha256": "9abff445d23436c39241c7c12a97ba0b6d6ceca47a2725d0ab3062eae7f4e6a7",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/anthropic-wordmark.svg",
+    "source_sha256": "4278eb78a584084a1857acbc2e89c846a0cc7434e68bbb70a63b6df0baa7b255"
+  },
+  "anthropic-light.svg": {
+    "metrics_sha256": "8a01e5b90765dd0b84fec8a277290c4428e0d521ad6c51aeeb6a38060088db55",
+    "sha256": "eda3ab7d456eab7a47d1ca841fd9d50bc70225fa533ff1acdbbdb8d924126e96",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/anthropic-wordmark.svg",
+    "source_sha256": "4278eb78a584084a1857acbc2e89c846a0cc7434e68bbb70a63b6df0baa7b255"
+  },
+  "doordash-dark.svg": {
+    "metrics_sha256": "94c2bdefa9440451dfe20a148e62d8b5cfc9670f79af4de47ee1321447b43430",
+    "sha256": "30c0e2c5271282a0f526324168176eeab7f78477bb72e5b6f3435aa45b42dad8",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/doordash-wordmark.svg",
+    "source_sha256": "6007a4e64e2be58aca1082d534488bf82a564a31c330f3a82839026e1eb5008e"
+  },
+  "doordash-light.svg": {
+    "metrics_sha256": "94c2bdefa9440451dfe20a148e62d8b5cfc9670f79af4de47ee1321447b43430",
+    "sha256": "52808b41ddda539484a0505c63b1ed1e1613acf2dec16cc9f51f9196d00c526e",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/doordash-wordmark.svg",
+    "source_sha256": "6007a4e64e2be58aca1082d534488bf82a564a31c330f3a82839026e1eb5008e"
+  },
+  "linear-dark.svg": {
+    "metrics_sha256": "8716b77c6bd48d6342d1df2f22c438ba82c06efa317eb5716492d2a8913ec860",
+    "sha256": "507d5676b8680357e220902d614415dc5e2aff56dbc3bd9d9f4cf6c14fab0436",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/linear-lockup.svg",
+    "source_sha256": "38edb7e21a41025b9c9c173557ddc2dac97bb0c3d977a2aab75d3586170f08ff"
+  },
+  "linear-light.svg": {
+    "metrics_sha256": "8716b77c6bd48d6342d1df2f22c438ba82c06efa317eb5716492d2a8913ec860",
+    "sha256": "66dd1f8aa7ea3e0c0971bfeb9deb8a741e05ef31f05377c431c7f5680205dfd8",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/linear-lockup.svg",
+    "source_sha256": "38edb7e21a41025b9c9c173557ddc2dac97bb0c3d977a2aab75d3586170f08ff"
+  },
+  "mastra-dark.svg": {
+    "metrics_sha256": "ac489b87b115a71164997b6bf3f99cb517a0270d739acac5c8078abd56d5ad58",
+    "sha256": "6e3d746cf4262d23b47f5cd5b0a9eb817bad47389f4057d014db1a186ee9839e",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/mastra-wordmark.svg",
+    "source_sha256": "0f3d60ea1d5149a1412eae267c5674bc1ad4e6afd831b80ce5ed2fa218a2e3b8"
+  },
+  "mastra-light.svg": {
+    "metrics_sha256": "ac489b87b115a71164997b6bf3f99cb517a0270d739acac5c8078abd56d5ad58",
+    "sha256": "403029005d6df443e6333f2f00638def7314a14a7f0b13060e76a5641756ef72",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/mastra-wordmark.svg",
+    "source_sha256": "0f3d60ea1d5149a1412eae267c5674bc1ad4e6afd831b80ce5ed2fa218a2e3b8"
+  },
+  "openai-dark.svg": {
+    "metrics_sha256": "6c7eb249fff8054809d7b5e7762038e4176d43c8d0b6fdf0507f5586f2e25804",
+    "sha256": "2929de25086092a93de9a4cd9057c93cd40ded0099f6bf92c90b4fb570f65842",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/openai-wordmark.svg",
+    "source_sha256": "6e4c87d52178f47077b698ced2fb181a8b0115e031cce42f62c6ca7c83d46b9d"
+  },
+  "openai-light.svg": {
+    "metrics_sha256": "6c7eb249fff8054809d7b5e7762038e4176d43c8d0b6fdf0507f5586f2e25804",
+    "sha256": "61f1242ecef342fab7e91cdca686d1129cdb3820eeb045ec832d90b9335983b9",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/openai-wordmark.svg",
+    "source_sha256": "6e4c87d52178f47077b698ced2fb181a8b0115e031cce42f62c6ca7c83d46b9d"
+  },
+  "openclaw-dark.svg": {
+    "metrics_sha256": "b273cc8894b732715f036493e48b762da1dd1436c7e94969ecb61a110f6c3e3a",
+    "sha256": "31adcf99c88b84194c6373818e5a425945a4e015dce41f25fce6ea04a8c611b1",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/openclaw-lockup.svg",
+    "source_sha256": "60a42b06f6c87b72cf5f74473109ddce992d37f63c7ab455e63e5795dfd35cff"
+  },
+  "openclaw-light.svg": {
+    "metrics_sha256": "b273cc8894b732715f036493e48b762da1dd1436c7e94969ecb61a110f6c3e3a",
+    "sha256": "20958dfc43cf7b3d102850d2a5bacf5af6cdc3c066651131aedba2847afca5e9",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/openclaw-lockup.svg",
+    "source_sha256": "60a42b06f6c87b72cf5f74473109ddce992d37f63c7ab455e63e5795dfd35cff"
+  },
+  "ramp-dark.svg": {
+    "metrics_sha256": "072a361c862d699fd43e4b27c04ca5ff5677b34097bd8a36b469fed0c7cf3ff2",
+    "sha256": "32b8f9f465564060dc4b502d79c3df2836837920347b0e0e13a4c9a5bffe298f",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/ramp-wordmark.svg",
+    "source_sha256": "9e8a0721125038f7c8aa80527d449d92866470d6272453c624d9ca9d3731b3f1"
+  },
+  "ramp-light.svg": {
+    "metrics_sha256": "072a361c862d699fd43e4b27c04ca5ff5677b34097bd8a36b469fed0c7cf3ff2",
+    "sha256": "667e6dad7c8acc9d46df811c27d08c154c075301958a649a74ecd81bfd3ca381",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/ramp-wordmark.svg",
+    "source_sha256": "9e8a0721125038f7c8aa80527d449d92866470d6272453c624d9ca9d3731b3f1"
+  },
+  "shopify-dark.svg": {
+    "metrics_sha256": "2a0ee8f8ab117d5e20efa3bef03f3647ecb977f2b1083c9069d5645859376bb9",
+    "sha256": "1c73d8d86c5bf6d8e48bf7dffc4d05872c9d7711a78b9e354ebea87a1644085e",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/shopify-lockup.svg",
+    "source_sha256": "7edf88561b256e005e9b9d003c283c39dcbd74ec844dfc9a3912edeec39b4d7e"
+  },
+  "shopify-light.svg": {
+    "metrics_sha256": "2a0ee8f8ab117d5e20efa3bef03f3647ecb977f2b1083c9069d5645859376bb9",
+    "sha256": "de4e15c53e914ebefdbb1f9fc85b07a0b73dc6d6a64ca38dab8eeed30715051f",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/shopify-lockup.svg",
+    "source_sha256": "7edf88561b256e005e9b9d003c283c39dcbd74ec844dfc9a3912edeec39b4d7e"
+  },
+  "spotify-dark.svg": {
+    "metrics_sha256": "1f493e9cb4b458ea0b5f40d3992c476b130200ffcc4e092f0f6c290157282ff6",
+    "sha256": "0e1e0c5fef53f0963eaaccfc615f050094ad692f46776991fe9e9bf4e6eac328",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/spotify-lockup.svg",
+    "source_sha256": "31cdfcdd58d3533a32d287267a1c404f376749b1fc4da99e4baa2233684f053c"
+  },
+  "spotify-light.svg": {
+    "metrics_sha256": "1f493e9cb4b458ea0b5f40d3992c476b130200ffcc4e092f0f6c290157282ff6",
+    "sha256": "115e14c865abf80a07441ebc6fda3e02f84a491a9a7a825234177139dd0c2464",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/spotify-lockup.svg",
+    "source_sha256": "31cdfcdd58d3533a32d287267a1c404f376749b1fc4da99e4baa2233684f053c"
+  },
+  "stripe-dark.svg": {
+    "metrics_sha256": "1315ba1076e086ab66d613383cf95cdafd4057f5f80b36007ae2d3d09a6b9725",
+    "sha256": "b31e53552e0d559b14be98784e51f7ad77591e0d698d5e09672512fb3c658656",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/stripe-wordmark.svg",
+    "source_sha256": "c3b7d6fce2f2beb40d808a094b02b32eaa60ff8fa2f97e8bc7a7785e7a859a2b"
+  },
+  "stripe-light.svg": {
+    "metrics_sha256": "1315ba1076e086ab66d613383cf95cdafd4057f5f80b36007ae2d3d09a6b9725",
+    "sha256": "b7d03aeb60f8702a6373d45a030f8ce52ee61eb426e5947c9bbd2ea68d6563b6",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/stripe-wordmark.svg",
+    "source_sha256": "c3b7d6fce2f2beb40d808a094b02b32eaa60ff8fa2f97e8bc7a7785e7a859a2b"
+  },
+  "uber-dark.svg": {
+    "metrics_sha256": "f311a388075e736b94449cbd91ba5f93a312124549e10a95e2fa4bf1da16e61d",
+    "sha256": "cebd84c84b1883920fd8ee46224994f71cd7c9a3641da859473a5f060553a4cf",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/uber-wordmark.svg",
+    "source_sha256": "be2e4d01f03207b8da8ff584516e52c2c861e1070487caab185dabcf55d6b156"
+  },
+  "uber-light.svg": {
+    "metrics_sha256": "f311a388075e736b94449cbd91ba5f93a312124549e10a95e2fa4bf1da16e61d",
+    "sha256": "bae63805dd8d5ef63e0a49baae5c983cc4e9e651d26df142f60cd45ff4a97259",
+    "source": "https://starsling.dev/images/ci-playbooks/logos/uber-wordmark.svg",
+    "source_sha256": "be2e4d01f03207b8da8ff584516e52c2c861e1070487caab185dabcf55d6b156"
+  }
+}

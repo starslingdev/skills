@@ -19683,9 +19683,41 @@ def _without_team_lines(report: str) -> str:
     return "\n".join(out)
 
 
+def _expected_team_line(rows: list[dict]) -> str | None:
+    """The one teams line the shipped map supports for a pattern, rebuilt here
+    from the JSON on its own (this file never imports the renderer): the first
+    row with a result in full, then every other team by name, at most five and a
+    count of the rest."""
+    md = lambda t: re.sub(r"([\\\[\]*])", r"\\\1", t)
+    rows = [r for r in rows if isinstance(r, dict) and r.get("company") and r.get("playbook")]
+    if not rows:
+        return None
+    lead = next((r for r in rows if r.get("result")), None)
+    text = _TEAMS_PREFIX
+    if lead:
+        source = f" ([source]({lead['source']}))" if lead.get("source") else ""
+        result = md(lead["result"]).rstrip()
+        text += (f" **{md(lead['company'])}**, [{md(lead.get('title', ''))}]"
+                 f"({lead.get('technique', lead['playbook'])}){source}: {result}")
+        if not result.endswith((".", "!", "?")):
+            text += "."
+    others: dict[str, str] = {}
+    for r in rows:
+        if not lead or r["company"] != lead["company"]:
+            others.setdefault(r["company"], r["playbook"])
+    names = [f"[{md(n)}]({u})" for n, u in sorted(others.items(), key=lambda kv: kv[0].casefold())]
+    if len(names) > 5:
+        names = names[:5] + [f"{len(others) - 5} more"]
+    if names:
+        text += (" Also: " if lead else " ") + ", ".join(names) + "."
+    return text
+
+
 def check_team_lines(report: str) -> Check:
-    """Each "Teams that made this fix" line follows a catalog link, names only teams
-    the shipped map lists for that pattern, and quotes any result word for word."""
+    """Each "Teams that made this fix" line sits directly under a catalog link and
+    is, character for character, the line the shipped map supports for that
+    pattern: no team, number, link or word the map does not carry. The line is
+    removed before the other checks run, so this check is all that judges it."""
     name = "teams named under a finding come from the shipped map, results word for word"
     lines = report.split("\n")
     found = [i for i in range(len(lines)) if _team_line_at(lines, i)]
@@ -19696,30 +19728,23 @@ def check_team_lines(report: str) -> Check:
         patterns = json.loads(path.read_text(encoding="utf-8"))["patterns"]
     except (OSError, ValueError, KeyError, TypeError):
         return Check(name, False, f"{len(found)} teams line(s) but no readable {path.name}")
-    norm = lambda t: _TEAMS_DASHES.sub("-", re.sub(r"\\([\\\[\]*])", r"\1", t))
+    # The renderer flattens typographic dashes after adding the line.
+    norm = lambda t: _TEAMS_DASHES.sub("-", t)
     bad: list[str] = []
     for i in found:
         line = lines[i]
-        j = i - 1 if line.startswith("- ") else i - 2
+        bullet = line.startswith("- ")
+        j = i - 1 if bullet else i - 2
         m = _TEAMS_CATALOG.match(lines[j]) if j >= 0 else None
-        if not m or (not line.startswith("- ") and lines[i - 1] != ""):
+        if not m or (not bullet and lines[i - 1] != ""):
             bad.append(f"line {i + 1}: not directly under a catalog link")
             continue
         pid = m.group(2).upper()
-        rows = [r for r in patterns.get(pid) or [] if isinstance(r, dict)]
-        companies = {r.get("company") for r in rows}
-        named = set(re.findall(r"\*\*([^*]+)\*\*,", line)) | set(
-            re.findall(r"\[([^\]]+)\]\(https://starsling\.dev/ci-playbooks/[a-z0-9-]+\)", line))
-        stray = sorted(norm(n) for n in named if norm(n) not in {norm(c) for c in companies if c})
-        if stray:
-            bad.append(f"line {i + 1} ({pid}): names {stray}, not in the map for {pid}")
-            continue
-        lead = re.match(r".*?\*\*([^*]+)\*\*, ", line[len(line) - len(line.lstrip("- ")):][len(_TEAMS_PREFIX):])
-        if lead:
-            results = [norm(r["result"]) for r in rows
-                       if r.get("result") and norm(r.get("company", "")) == norm(lead.group(1))]
-            if not any(res.rstrip(".") in norm(line) for res in results):
-                bad.append(f"line {i + 1} ({pid}): {lead.group(1)}'s result is not quoted word for word")
+        expected = _expected_team_line(patterns.get(pid) or [])
+        if expected is None:
+            bad.append(f"line {i + 1} ({pid}): the shipped map names no team for {pid}")
+        elif norm(line[2:] if bullet else line) != norm(expected):
+            bad.append(f"line {i + 1} ({pid}): differs from the line the shipped map supports")
     return Check(name, not bad,
                  f"{len(found)} teams line(s) match the shipped map" if not bad else "; ".join(bad))
 

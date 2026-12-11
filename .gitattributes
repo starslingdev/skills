@@ -1,0 +1,3 @@
+# The ci-speedup company map is a byte-for-byte copy of the published JSON.
+# Never let git rewrite its line endings on checkout.
+skills/ci-speedup/references/pattern-companies.json -text

@@ -107,7 +107,6 @@
         "OPT1",
         "OPT54",
         "OPT79",
-        "OPT6",
         "OPT77",
         "OPT83",
         "OPT25",
@@ -140,7 +139,7 @@
       "headline": {
         "multiple": "5.87x",
         "detail": "29m 56s to 5m 06s Combined store Tests wall-clock p95 on StarSling runners",
-        "scope": "mastra-ai/mastra"
+        "scope": "Mastra’s Combined store Tests workflow, slow-tail p95"
       },
       "patterns": [
         "OPT81",
@@ -624,14 +623,6 @@
       }
     ],
     "OPT6": [
-      {
-        "slug": "linear",
-        "company": "Linear",
-        "title": "Remove a cache when restoring it costs more than rebuilding",
-        "playbook": "https://starsling.dev/ci-playbooks/linear",
-        "technique": "https://starsling.dev/ci-playbooks/techniques/remove-expensive-caches",
-        "evidenceTier": "Documented technique"
-      },
       {
         "slug": "openai",
         "company": "OpenAI",

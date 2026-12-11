@@ -42,6 +42,52 @@ def test_check_notices_a_stale_readme(monkeypatch, tmp_path):
     assert "README.md" in spc.check()
 
 
+def _logos_copy(monkeypatch, tmp_path) -> Path:
+    logos = tmp_path / "logos"
+    logos.mkdir()
+    for f in spc.LOGOS.iterdir():
+        (logos / f.name).write_bytes(f.read_bytes())
+    monkeypatch.setattr(spc, "LOGOS", logos)
+    monkeypatch.setattr(spc, "LOGO_MANIFEST", logos / "manifest.json")
+    return logos
+
+
+def test_check_notices_a_swapped_logo(monkeypatch, tmp_path):
+    # Same file name, another company's artwork: a filename check would pass.
+    logos = _logos_copy(monkeypatch, tmp_path)
+    (logos / "linear-light.svg").write_bytes((logos / "openai-light.svg").read_bytes())
+    assert any(s.endswith("linear-light.svg") for s in spc.check())
+
+
+def test_check_notices_a_logo_source_that_moved(monkeypatch, tmp_path, data):
+    # The JSON points a playbook at another logo and nobody re-ran the sync.
+    _logos_copy(monkeypatch, tmp_path)
+    moved = copy.deepcopy(data)
+    pb = next(p for p in moved["playbooks"] if p["slug"] == "linear")
+    pb["logo"]["url"] = pb["logo"]["url"].rsplit("/", 1)[0] + "/linear-wordmark.svg"
+    path = tmp_path / "pattern-companies.json"
+    path.write_text(json.dumps(moved), encoding="utf-8")
+    monkeypatch.setattr(spc, "DATA", path)
+    stale = spc.check()
+    assert any(s.endswith("linear-light.svg") for s in stale)
+    assert any(s.endswith("linear-dark.svg") for s in stale)
+
+
+def test_check_notices_an_extra_logo(monkeypatch, tmp_path):
+    logos = _logos_copy(monkeypatch, tmp_path)
+    (logos / "acme-light.svg").write_text("<svg/>", encoding="utf-8")
+    assert any(s.endswith("acme-light.svg") for s in spc.check())
+
+
+def test_readme_pairs_no_technique_with_a_headline(data):
+    # A playbook's headline result need not come from its lead technique, so
+    # the README row carries the headline alone.
+    readme = spc.README.read_text(encoding="utf-8")
+    for pb in data["playbooks"]:
+        row = next(l for l in readme.splitlines() if f"]({pb['playbook']})" in l)
+        assert pb["technique"] not in row, pb["slug"]
+
+
 def test_readme_names_every_playbook_and_its_logo(data):
     readme = spc.README.read_text(encoding="utf-8")
     for pb in data["playbooks"]:
