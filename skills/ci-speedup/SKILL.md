@@ -273,7 +273,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    report is **opt-in** (issue #18), one of the fix options below, not the default
    deliverable. It is still **rendered and verify-gated internally** every run (phases 4–5,
    unconditional); opting in merely copies the verified artifact. **Quote the report's
-   merge-wait figure verbatim** — one canonical value everywhere in the close; never re-round or restyle (`8m36s` stays `8m36s`). Keep the close about their CI rather than
+   merge-wait figure verbatim** — one canonical value everywhere in the close; never re-round or restyle (`8m36s` stays `8m36s`). When a finding's **Teams that made this fix** line names a team, you may name it in the close, copying the team and its result from that line word for word; never add a team, a number or a claim the line does not carry. Keep the close about their CI rather than
    a walkthrough of how the report was built; if the user asks, explain it plainly. Then ask which pole to fix **via the interaction
    contract above (AskUserQuestion where available) — ONE question, ONE page, never
    multiple questions** (extra questions render as hidden tabs — a real run buried the

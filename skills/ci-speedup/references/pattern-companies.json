@@ -1,0 +1,2926 @@
+{
+  "schema": 1,
+  "source": "https://starsling.dev/ci-playbooks",
+  "playbooks": [
+    {
+      "slug": "anthropic",
+      "company": "Anthropic",
+      "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+      "technique": "Run only affected tests",
+      "headline": {
+        "multiple": "25x",
+        "detail": "more CI jobs in six months",
+        "scope": "Anthropic’s CI"
+      },
+      "patterns": [
+        "OPT70",
+        "OPT34",
+        "OPT32",
+        "OPT40",
+        "OPT39",
+        "OPT47",
+        "OPT38",
+        "OPT57",
+        "OPT46",
+        "OPT2",
+        "OPT61",
+        "OPT85",
+        "OPT78",
+        "OPT88",
+        "OPT83",
+        "OPT19",
+        "OPT21",
+        "OPT24",
+        "OPT25"
+      ],
+      "logo": {
+        "url": "https://starsling.dev/images/ci-playbooks/logos/anthropic-wordmark.svg",
+        "metrics": {
+          "aspect": 8.6765,
+          "inkLeft": 0.0006,
+          "inkRight": 0.9994,
+          "inkTop": 0.0125,
+          "inkBottom": 0.9875,
+          "bodyTop": 0.03,
+          "bodyBottom": 0.97,
+          "coverage": 0.425571
+        },
+        "optical": 1.3
+      }
+    },
+    {
+      "slug": "doordash",
+      "company": "DoorDash",
+      "playbook": "https://starsling.dev/ci-playbooks/doordash",
+      "technique": "Run build and test in parallel, sharded across CI agents",
+      "headline": {
+        "multiple": "86%",
+        "detail": "fewer build-agent minutes per CI run. 220 → 30 minutes",
+        "scope": "DoorDash.com (consumer-web-next), build-agent minutes per run"
+      },
+      "patterns": [
+        "OPT83",
+        "OPT79",
+        "OPT24",
+        "OPT88",
+        "OPT89",
+        "OPT16",
+        "OPT90",
+        "OPT56",
+        "OPT40",
+        "OPT61",
+        "OPT57"
+      ],
+      "logo": {
+        "url": "https://starsling.dev/images/ci-playbooks/logos/doordash-wordmark.svg",
+        "metrics": {
+          "aspect": 8.5976,
+          "inkLeft": 0.0012,
+          "inkRight": 0.9988,
+          "inkTop": 0,
+          "inkBottom": 1,
+          "bodyTop": 0.0225,
+          "bodyBottom": 0.98,
+          "coverage": 0.436771
+        },
+        "optical": 1.25
+      }
+    },
+    {
+      "slug": "linear",
+      "company": "Linear",
+      "playbook": "https://starsling.dev/ci-playbooks/linear",
+      "technique": "Benchmark the same job on faster hardware",
+      "headline": {
+        "multiple": "73%",
+        "detail": "less time on the typecheck job after switching to tsgo, the native TypeScript compiler (weekly median)",
+        "scope": "Linear’s tsc check, weekly median"
+      },
+      "patterns": [
+        "OPT81",
+        "OPT84",
+        "OPT82",
+        "OPT28",
+        "OPT80",
+        "OPT71",
+        "OPT73",
+        "OPT1",
+        "OPT54",
+        "OPT79",
+        "OPT6",
+        "OPT77",
+        "OPT83",
+        "OPT25",
+        "OPT24",
+        "OPT78",
+        "OPT5",
+        "OPT2",
+        "OPT61"
+      ],
+      "logo": {
+        "url": "https://starsling.dev/images/ci-playbooks/logos/linear-lockup.svg",
+        "metrics": {
+          "aspect": 4,
+          "inkLeft": 0,
+          "inkRight": 1,
+          "inkTop": 0,
+          "inkBottom": 1,
+          "bodyTop": 0.3475,
+          "bodyBottom": 0.845,
+          "coverage": 0.312769
+        },
+        "optical": 0.95
+      }
+    },
+    {
+      "slug": "mastra",
+      "company": "Mastra",
+      "playbook": "https://starsling.dev/ci-playbooks/mastra",
+      "technique": "StarSling runners for the slowest test workflow",
+      "headline": {
+        "multiple": "5.87x",
+        "detail": "29m 56s to 5m 06s Combined store Tests wall-clock p95 on StarSling runners",
+        "scope": "mastra-ai/mastra"
+      },
+      "patterns": [
+        "OPT81",
+        "OPT75",
+        "OPT28",
+        "OPT58",
+        "OPT53",
+        "OPT59",
+        "OPT8",
+        "OPT45",
+        "OPT46",
+        "OPT57",
+        "OPT1",
+        "OPT34",
+        "OPT32",
+        "OPT40",
+        "OPT38",
+        "OPT54",
+        "OPT16",
+        "OPT17",
+        "OPT20",
+        "OPT19",
+        "OPT83",
+        "OPT24",
+        "OPT88",
+        "OPT12",
+        "OPT14"
+      ],
+      "logo": {
+        "url": "https://starsling.dev/images/ci-playbooks/logos/mastra-wordmark.svg",
+        "metrics": {
+          "aspect": 4.0938,
+          "inkLeft": 0.3687,
+          "inkRight": 0.9835,
+          "inkTop": 0.2225,
+          "inkBottom": 0.6975,
+          "bodyTop": 0.3325,
+          "bodyBottom": 0.6875,
+          "coverage": 0.116859
+        },
+        "optical": 0.94
+      }
+    },
+    {
+      "slug": "openai",
+      "company": "OpenAI",
+      "playbook": "https://starsling.dev/ci-playbooks/openai",
+      "technique": "Rank CI fixes by the minutes they save",
+      "headline": {
+        "multiple": "95%",
+        "detail": "less time on one test suite after adding a missing mock. 592.6s → 29.8s, all 63 tests kept",
+        "scope": "OpenAI Core Experimentation team, one 63-test resolver suite"
+      },
+      "patterns": [
+        "OPT87",
+        "OPT85",
+        "OPT86",
+        "OPT24",
+        "OPT25",
+        "OPT89",
+        "OPT14",
+        "OPT88",
+        "OPT81",
+        "OPT61",
+        "OPT90",
+        "OPT91",
+        "OPT83",
+        "OPT6",
+        "OPT50",
+        "OPT9",
+        "OPT16",
+        "OPT30",
+        "OPT38",
+        "OPT40",
+        "OPT28"
+      ],
+      "logo": {
+        "url": "https://starsling.dev/images/ci-playbooks/logos/openai-wordmark.svg",
+        "metrics": {
+          "aspect": 3.7186,
+          "inkLeft": 0,
+          "inkRight": 1,
+          "inkTop": 0,
+          "inkBottom": 1,
+          "bodyTop": 0.1025,
+          "bodyBottom": 0.78,
+          "coverage": 0.347969
+        },
+        "optical": 1.1
+      }
+    },
+    {
+      "slug": "openclaw",
+      "company": "OpenClaw",
+      "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+      "technique": "Select only the tests and proofs a change can affect",
+      "headline": {
+        "multiple": "95.5%",
+        "detail": "lower estimated compute value. $1,268,958 → $57,324 per 30 days",
+        "scope": "All repositories on the account; peak week September 17 to 24, latest week November 6 to 13, 2026; workload changed"
+      },
+      "patterns": [
+        "OPT90",
+        "OPT39",
+        "OPT32",
+        "OPT38",
+        "OPT31",
+        "OPT46",
+        "OPT70",
+        "OPT13",
+        "OPT84",
+        "OPT73",
+        "OPT75",
+        "OPT78",
+        "OPT85",
+        "OPT72",
+        "OPT28",
+        "OPT77",
+        "OPT25",
+        "OPT81",
+        "OPT14",
+        "OPT91",
+        "OPT16",
+        "OPT83",
+        "OPT1",
+        "OPT24",
+        "OPT61",
+        "OPT19",
+        "OPT88",
+        "OPT36",
+        "OPT106",
+        "OPT107",
+        "OPT108",
+        "OPT109",
+        "OPT112",
+        "OPT113",
+        "OPT114",
+        "OPT111",
+        "OPT110"
+      ],
+      "logo": {
+        "url": "https://starsling.dev/images/ci-playbooks/logos/openclaw-lockup.svg",
+        "metrics": {
+          "aspect": 4.8705,
+          "inkLeft": 0,
+          "inkRight": 0.9995,
+          "inkTop": 0,
+          "inkBottom": 1,
+          "bodyTop": 0.1725,
+          "bodyBottom": 0.82,
+          "coverage": 0.435702
+        },
+        "optical": 1.3
+      }
+    },
+    {
+      "slug": "ramp",
+      "company": "Ramp",
+      "playbook": "https://starsling.dev/ci-playbooks/ramp",
+      "technique": "Type-check with a native checker",
+      "headline": {
+        "multiple": "200+ hours",
+        "detail": "of waiting saved every week on Glass’s CI",
+        "scope": "Glass at Ramp, reported November 2026"
+      },
+      "patterns": [
+        "OPT84",
+        "OPT25",
+        "OPT70",
+        "OPT21",
+        "OPT83",
+        "OPT61",
+        "OPT9",
+        "OPT72"
+      ],
+      "logo": {
+        "url": "https://starsling.dev/images/ci-playbooks/logos/ramp-wordmark.svg",
+        "metrics": {
+          "aspect": 3.55,
+          "inkLeft": 0,
+          "inkRight": 0.9866,
+          "inkTop": 0,
+          "inkBottom": 0.9975,
+          "bodyTop": 0.2225,
+          "bodyBottom": 0.785,
+          "coverage": 0.261125
+        },
+        "optical": 1.06
+      }
+    },
+    {
+      "slug": "shopify",
+      "company": "Shopify",
+      "playbook": "https://starsling.dev/ci-playbooks/shopify",
+      "technique": "Let an agent iterate against one CI metric",
+      "headline": {
+        "multiple": "65% faster",
+        "detail": "the Polaris build every CI pipeline depends on",
+        "scope": "Shopify’s Polaris team, found by an agent running experiments"
+      },
+      "patterns": [
+        "OPT70",
+        "OPT88",
+        "OPT24",
+        "OPT54",
+        "OPT2",
+        "OPT32",
+        "OPT33",
+        "OPT40",
+        "OPT47",
+        "OPT46",
+        "OPT61",
+        "OPT57",
+        "OPT21",
+        "OPT90",
+        "OPT9",
+        "OPT91",
+        "OPT72",
+        "OPT48"
+      ],
+      "logo": {
+        "url": "https://starsling.dev/images/ci-playbooks/logos/shopify-lockup.svg",
+        "metrics": {
+          "aspect": 3.5066,
+          "inkLeft": 0,
+          "inkRight": 1,
+          "inkTop": 0,
+          "inkBottom": 1,
+          "bodyTop": 0.385,
+          "bodyBottom": 0.81,
+          "coverage": 0.345588
+        },
+        "optical": 0.95
+      }
+    },
+    {
+      "slug": "spotify",
+      "company": "Spotify",
+      "playbook": "https://starsling.dev/ci-playbooks/spotify",
+      "technique": "Build arm64 on native arm64 runners",
+      "headline": {
+        "multiple": "8.7x",
+        "detail": "2h28m to ~17 min",
+        "scope": "Deployer image build, native arm64 runners, one run each, measured on a test workflow"
+      },
+      "patterns": [
+        "OPT61",
+        "OPT81",
+        "OPT16",
+        "OPT4",
+        "OPT15",
+        "OPT24",
+        "OPT88",
+        "OPT84",
+        "OPT47",
+        "OPT57"
+      ],
+      "logo": {
+        "url": "https://starsling.dev/images/ci-playbooks/logos/spotify-lockup.svg",
+        "metrics": {
+          "aspect": 3.6558,
+          "inkLeft": 0.0144,
+          "inkRight": 0.9856,
+          "inkTop": 0.015,
+          "inkBottom": 0.985,
+          "bodyTop": 0.3875,
+          "bodyBottom": 0.745,
+          "coverage": 0.317363
+        },
+        "optical": 0.9
+      }
+    },
+    {
+      "slug": "stripe",
+      "company": "Stripe",
+      "playbook": "https://starsling.dev/ci-playbooks/stripe",
+      "technique": "Run only the tests a change can reach",
+      "headline": {
+        "multiple": "95%",
+        "detail": "fewer tests run per build",
+        "scope": "Stripe’s Ruby monorepo, Selective Test Execution, reported April 2026"
+      },
+      "patterns": [
+        "OPT70",
+        "OPT64",
+        "OPT28",
+        "OPT1",
+        "OPT24",
+        "OPT9",
+        "OPT16",
+        "OPT34",
+        "OPT32",
+        "OPT31",
+        "OPT75",
+        "OPT13",
+        "OPT85",
+        "OPT25",
+        "OPT88",
+        "OPT81",
+        "OPT46",
+        "OPT61",
+        "OPT4",
+        "OPT83",
+        "OPT14",
+        "OPT19",
+        "OPT17",
+        "OPT2",
+        "OPT77",
+        "OPT91"
+      ],
+      "logo": {
+        "url": "https://starsling.dev/images/ci-playbooks/logos/stripe-wordmark.svg",
+        "metrics": {
+          "aspect": 2.3841,
+          "inkLeft": 0,
+          "inkRight": 1,
+          "inkTop": 0.005,
+          "inkBottom": 0.995,
+          "bodyTop": 0.2225,
+          "bodyBottom": 0.805,
+          "coverage": 0.422833
+        },
+        "optical": 1.3
+      }
+    },
+    {
+      "slug": "uber",
+      "company": "Uber",
+      "playbook": "https://starsling.dev/ci-playbooks/uber",
+      "technique": "Build the merge-queue speculations most likely to be needed",
+      "headline": {
+        "multiple": "53%",
+        "detail": "less CI resource usage, with wait times sped up by 37%",
+        "scope": "SubmitQueue across Uber’s Go, iOS and Android monorepos, 21-week evaluation reported June 2025"
+      },
+      "patterns": [
+        "OPT83",
+        "OPT86",
+        "OPT33",
+        "OPT46",
+        "OPT17",
+        "OPT48",
+        "OPT61",
+        "OPT88",
+        "OPT13",
+        "OPT87",
+        "OPT18",
+        "OPT19",
+        "OPT28"
+      ],
+      "logo": {
+        "url": "https://starsling.dev/images/ci-playbooks/logos/uber-wordmark.svg",
+        "metrics": {
+          "aspect": 2.8806,
+          "inkLeft": 0,
+          "inkRight": 1,
+          "inkTop": 0,
+          "inkBottom": 1,
+          "bodyTop": 0.2625,
+          "bodyBottom": 0.9825,
+          "coverage": 0.382441
+        },
+        "optical": 1.25
+      }
+    }
+  ],
+  "patterns": {
+    "OPT1": [
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Bake stable system dependencies into the CI image",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/prebuild-runner-images",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "Together, the CI base image, the filtered install and dropping the node_modules cache reduced per-shard setup time by roughly 44%, from 110-140 seconds to 67-73 seconds.",
+        "source": "https://linear.app/now/ci-bottleneck-reworked#don%27t-cache-when-it%27s-faster-to-rebuild"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Install tools only where they are used",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/install-consumed-tools",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "Ruby installation, about 2 minutes per the author, now runs only in the jobs that use Ruby."
+      },
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Install only what the change detector needs",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/install-consumed-tools",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Check the local runtime before restoring an unused toolchain cache",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/skip-compatible-toolchain-restore",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Test supported runtimes concurrently",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/matrix-by-supported-runtime",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT2": [
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Bake versioned build downloads into the runner image",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/prebuild-runner-images",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Cache compiled lint tools between runs",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/cache-tool-downloads",
+        "evidenceTier": "Estimate"
+      },
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Cache pinned tool and matrix downloads",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/cache-tool-downloads",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "shopify",
+        "company": "Shopify",
+        "title": "Reuse browser downloads and keep the repair step",
+        "playbook": "https://starsling.dev/ci-playbooks/shopify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/cache-tool-downloads",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Reuse a downloaded toolchain",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/cache-tool-downloads",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT4": [
+      {
+        "slug": "spotify",
+        "company": "Spotify",
+        "title": "Restore image layers from the registry cache",
+        "playbook": "https://starsling.dev/ci-playbooks/spotify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reuse-docker-layers",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Persist Docker build layers across runners",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reuse-docker-layers",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT5": [
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Cache the pnpm store, in the right setup order",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reuse-package-downloads",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT6": [
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Remove a cache when restoring it costs more than rebuilding",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/remove-expensive-caches",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Remove unrelated environment churn from cache inputs",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/content-based-cache-keys",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT8": [
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Key nested installs from their own lockfile",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/nested-lockfile",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT9": [
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Persist the tool’s analysis state separately",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/persist-tool-analysis",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "ramp",
+        "company": "Ramp",
+        "title": "Persist the compiler cache and warm it from the default branch",
+        "playbook": "https://starsling.dev/ci-playbooks/ramp",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/persist-compiler-cache",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "shopify",
+        "company": "Shopify",
+        "title": "Let the build tool reuse unchanged work",
+        "playbook": "https://starsling.dev/ci-playbooks/shopify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/persist-tool-analysis",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Cache Gradle configuration as well as dependencies",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/persist-tool-analysis",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Use the ecosystem’s cache integration",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reuse-package-downloads",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT12": [
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Publish test packages once and hand off the registry",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reuse-shared-test-inputs",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT13": [
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Prepare only the worker and fixture graph a focused test consumes",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/narrow-test-fixtures",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "Median wall time for the focused test fell from 56.36 to 48.42 seconds, and median peak memory from 6.30 to 3.27 GiB, on one Linux host."
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Run targeted lint without preparing unused package-boundary declarations",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/trim-lint-preparation",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "Across six fresh one-shot Testbox runs per side, median targeted core lint time fell from 144.845 seconds to 11.845 seconds."
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Build runtime prerequisites without unrelated declarations and interface assets",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/runtime-only-builds",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Build before starting the emulator",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/avoid-emulator-build-contention",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Build only what the analysis consumes",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/build-only-consumed-inputs",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "uber",
+        "company": "Uber",
+        "title": "Build only the services each test consumes",
+        "playbook": "https://starsling.dev/ci-playbooks/uber",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/build-only-consumed-inputs",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "uber",
+        "company": "Uber",
+        "title": "Build test dependencies in the test lane",
+        "playbook": "https://starsling.dev/ci-playbooks/uber",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/build-only-consumed-inputs",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT14": [
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Restore verified compiled workers only to eligible default-build jobs",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reuse-compiled-workers",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "A paired probe measured worker preparation at 8.43 and 9.44 seconds when built fresh versus 3.21 and 3.17 seconds when restored from the archive."
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Build once and hand the artifact to every shard",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/build-once-for-shards",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "The full suite went from about 25 to about 14 minutes, together with the move to another CI system."
+      },
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Publish test packages once and hand off the registry",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reuse-shared-test-inputs",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Build once, test on every shard",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/build-once-for-shards",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Download shared test inputs once",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reuse-shared-test-inputs",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT15": [
+      {
+        "slug": "spotify",
+        "company": "Spotify",
+        "title": "Fold a duplicate image workflow into the shared build",
+        "playbook": "https://starsling.dev/ci-playbooks/spotify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/drop-duplicate-image-workflow",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT16": [
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Batch companion registry preparation in groups of up to four per process",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/batch-registry-preparation",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "Five paired local runs on the 55-plugin cohort cut median registry creation from 64.51s to 40.62s, with identical artifacts."
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Reuse unchanged source mappings during documentation link audits",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reuse-link-mappings",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "The full docs link-audit command ran 10.77% faster at the median across five serial pairs on one VM."
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Run one combined static-analysis report",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reuse-analysis",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "In a single warm-cache screening pair on 32 CPUs, the concurrent separate commands took 91.28s and the combined command took 65.91s."
+      },
+      {
+        "slug": "spotify",
+        "company": "Spotify",
+        "title": "Let test and lint stages reuse the build stage",
+        "playbook": "https://starsling.dev/ci-playbooks/spotify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/avoid-duplicate-builds",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "In a local no-cache Docker build on an Apple M1 Max, total compute across the affected stages fell 61%, from 1807s to 712s."
+      },
+      {
+        "slug": "doordash",
+        "company": "DoorDash",
+        "title": "Package once, and build full installers after merge",
+        "playbook": "https://starsling.dev/ci-playbooks/doordash",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/package-once",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Avoid repeating CI checks in a version bot’s commit hook",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/avoid-duplicate-validation",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Build release artifacts after the final version change",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/avoid-duplicate-builds",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Let the package lifecycle build once",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/avoid-duplicate-builds",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Build the binary your tests shell out to once per test process",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/build-test-binary-once",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "spotify",
+        "company": "Spotify",
+        "title": "Stop rebuilding just to export artifacts",
+        "playbook": "https://starsling.dev/ci-playbooks/spotify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/avoid-duplicate-builds",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Run snapshot checks once in a dedicated lane",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/avoid-duplicate-validation",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Stop invoking tests twice through overlapping tasks",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/avoid-duplicate-validation",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT17": [
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Wait until the database answers a query",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/poll-readiness",
+        "evidenceTier": "Source PR/commit evidence",
+        "shippedWithStarSling": true
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Wait for readiness with a bounded poll",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/poll-readiness",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "uber",
+        "company": "Uber",
+        "title": "Wait for the connection the test actually uses",
+        "playbook": "https://starsling.dev/ci-playbooks/uber",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/poll-readiness",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT18": [
+      {
+        "slug": "uber",
+        "company": "Uber",
+        "title": "Keep unit tests independent of database servers",
+        "playbook": "https://starsling.dev/ci-playbooks/uber",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/mock-external-dependencies",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT19": [
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Shorten the production waits a slow test reaches through the code it exercises",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/shorten-production-waits-in-tests",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "The full detached-seed matrix went from 558.58 s to 297.99 s under -race, one local macOS run each side."
+      },
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Shorten deliberate sleeps in tests and examples",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/shorten-proven-test-waits",
+        "evidenceTier": "Estimate"
+      },
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Poll the condition the test actually needs",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/poll-readiness",
+        "evidenceTier": "Source PR/commit evidence",
+        "shippedWithStarSling": true
+      },
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Shorten only waits whose consistency is already proved",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/shorten-proven-test-waits",
+        "evidenceTier": "Estimate",
+        "shippedWithStarSling": true
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Turn off the race detector's exit sleep in short-lived test helper processes",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/skip-race-exit-sleep",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Wait for readiness with a bounded poll",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/poll-readiness",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "uber",
+        "company": "Uber",
+        "title": "Complete the fixture before its timeout fires",
+        "playbook": "https://starsling.dev/ci-playbooks/uber",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/finish-fixtures-before-timeout",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT20": [
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Pin the service image used by integration tests",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/image-pins",
+        "evidenceTier": "Source PR/commit evidence",
+        "shippedWithStarSling": true
+      }
+    ],
+    "OPT21": [
+      {
+        "slug": "ramp",
+        "company": "Ramp",
+        "title": "Run lint, typecheck, build and tests in parallel",
+        "playbook": "https://starsling.dev/ci-playbooks/ramp",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/parallel-independent-checks",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "2026: After all of the changes, each of Glass's lint, type check, build and test jobs takes under a minute: about 45 seconds for a test shard or the frontend build, and 16 seconds for the backend checks.",
+        "source": "https://glass.ramp.com/news/how-we-made-our-ci-3x-faster"
+      },
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Run build-free checks without waiting for the build",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/parallel-independent-checks",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "shopify",
+        "company": "Shopify",
+        "title": "Let tests start without waiting for lint",
+        "playbook": "https://starsling.dev/ci-playbooks/shopify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/parallel-independent-checks",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT24": [
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Split the slowest job across runners",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/shard-test-suites",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "Workflow: 7m10s in the first successful run after merging current main, against the earlier 23-run median of 10m21s"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Shard a slow coverage run across parallel jobs and merge the profiles before the gate",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/shard-coverage-run",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "On different source revisions and uncontrolled runner samples, coverage job start to gate ready went from 20m06s to 10m13s."
+      },
+      {
+        "slug": "shopify",
+        "company": "Shopify",
+        "title": "Give a long suite more than one runner",
+        "playbook": "https://starsling.dev/ci-playbooks/shopify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/shard-test-suites",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "The PR reports ~4 min faster wall clock: 7m 44s against 11m 43s, a 34% reduction, comparing 10 workers on two shards with 5 workers on one runner."
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Split independent work off the longest job",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/split-long-lanes",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "The combined job took about 27 minutes; after the split, installation took about 11 to 12 minutes and integration about 13 minutes, running in parallel, in Stripe’s combined CI runs."
+      },
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Split test files across CI shards that stay balanced to within one file",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/shard-test-suites",
+        "evidenceTier": "Company-reported result or observation"
+      },
+      {
+        "slug": "doordash",
+        "company": "DoorDash",
+        "title": "Shard the test phase across agents",
+        "playbook": "https://starsling.dev/ci-playbooks/doordash",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/shard-test-suites",
+        "evidenceTier": "Company-reported result or observation"
+      },
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Balance test files before buying more shards",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/balance-test-shards",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Split a long end-to-end suite across runners",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/shard-test-suites",
+        "evidenceTier": "Source PR/commit evidence",
+        "shippedWithStarSling": true
+      },
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Split long test jobs into balanced shards",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/balance-test-shards",
+        "evidenceTier": "Single-run demonstration"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Split one long Go test package into parallel shards behind one required check",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/shard-go-test-package",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "spotify",
+        "company": "Spotify",
+        "title": "Shard a serial end-to-end suite across runners",
+        "playbook": "https://starsling.dev/ci-playbooks/spotify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/shard-test-suites",
+        "evidenceTier": "Estimate"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Shard a long suite across runners",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/shard-test-suites",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Test supported runtimes concurrently",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/matrix-by-supported-runtime",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT25": [
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Split the slowest compact test job along measured configuration boundaries",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/split-slowest-shard",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "In one exact-head run per side, the slowest compact job took 403 seconds before and 300 seconds after, 25.6% less time."
+      },
+      {
+        "slug": "ramp",
+        "company": "Ramp",
+        "title": "Fill test shards by recorded test time",
+        "playbook": "https://starsling.dev/ci-playbooks/ramp",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/balance-test-shards",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "2026: On a full run, such as a lockfile bump: the full frontend suite of Glass runs as “10 duration-balanced shards at ~150s each”.",
+        "source": "https://x.com/pontusab/status/2121987736542613738"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Balance shards and keep a catch-all for new tests",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/balance-test-shards",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "In Stripe’s combined CI runs, the slowest PaymentSheet UI job went from about 26 to about 12 minutes, with worker and machine changes in the same PR."
+      },
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Split test files across CI shards that stay balanced to within one file",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/shard-test-suites",
+        "evidenceTier": "Company-reported result or observation"
+      },
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Balance test files before buying more shards",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/balance-test-shards",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Reduce the setup floor before increasing shard count",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/setup-cost-limits-sharding",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Split long test jobs into balanced shards",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/balance-test-shards",
+        "evidenceTier": "Single-run demonstration"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Pack shards from committed duration measurements and rebalance when the tail drifts",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/measured-shard-packing",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT28": [
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Give each checkout only the files and history it uses",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/fetch-needed-history",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "The median duration of the change-detection job fell from 26 to 8 seconds, p90 from 31 to 12 seconds, and the slowest run from 138 to 37 seconds.",
+        "source": "https://linear.app/now/ci-bottleneck-reworked#fetch-only-what-each-job-needs"
+      },
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Keep full history and download old blobs on demand",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/blobless-history",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "The PR reports transfer falling from 1,572 MB to 189 MB, about 88% fewer bytes.",
+        "shippedWithStarSling": true
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Fetch the comparison, not every branch",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/fetch-needed-history",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "Some jobs had spent up to 30+ minutes fetching history; in Stripe’s combined CI runs with the related changes, lint went from about 7 to about 6 minutes."
+      },
+      {
+        "slug": "uber",
+        "company": "Uber",
+        "title": "Serve checkouts from pre-warmed repository clones",
+        "playbook": "https://starsling.dev/ci-playbooks/uber",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/git-checkout-service",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "Uber reports that clients get a full Git checkout in under 500 milliseconds, and services no longer suffer cold starts of 10-15 minutes due to initial clones on each host.",
+        "source": "https://www.uber.com/us/en/blog/gitfarm-as-a-service/"
+      },
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Fetch only the release history the job consumes",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/fetch-needed-history",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Check out only the history the job reads",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/fetch-needed-history",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Fetch only the history or paths required by the helper",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/narrow-checkout",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT30": [
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Skip irrelevant jobs before allocating runners",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/gate-irrelevant-events",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT31": [
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Check dependency results before checkout and toolchain setup in gate jobs",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/check-producers-before-setup",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Run failure reporting only when a selected prerequisite fails or is cancelled",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/conditional-failure-reporting",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Skip checkout in watcher paths that already receive an admitted verifier",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/skip-unused-checkout",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Gate expensive checks on their real inputs",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/skip-unaffected-jobs",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT32": [
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Skip workflows a change cannot affect",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/skip-unaffected-jobs",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Skip whole jobs only when their inputs are unchanged",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/skip-unaffected-jobs",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Exclude test-only directories from a deploy workflow's path trigger",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/exclude-tests-from-deploy-trigger",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Gate scheduled security scans on relevant input changes",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/avoid-redundant-codeql",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "shopify",
+        "company": "Shopify",
+        "title": "Skip platform jobs for documentation-only changes",
+        "playbook": "https://starsling.dev/ci-playbooks/shopify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/skip-unaffected-jobs",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Gate expensive checks on their real inputs",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/skip-unaffected-jobs",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT33": [
+      {
+        "slug": "shopify",
+        "company": "Shopify",
+        "title": "Run expensive checks when a draft becomes ready",
+        "playbook": "https://starsling.dev/ci-playbooks/shopify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/defer-draft-work",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "uber",
+        "company": "Uber",
+        "title": "Wait until a draft is ready for expensive checks",
+        "playbook": "https://starsling.dev/ci-playbooks/uber",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/defer-draft-work",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT34": [
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Select changed modules and their dependents",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/select-affected-tests",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "In Stripe’s combined CI runs, framework tests went from about 22 to about 12 to 14 minutes, and snapshots and localization from about 15 to about 13 to 14 minutes, with the related build and job changes."
+      },
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Run only affected tests",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/select-affected-tests",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Route tests through the dependency graph",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/select-affected-tests",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT36": [
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Gate scheduled security scans on relevant input changes",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/avoid-redundant-codeql",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT38": [
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Run CI once per change",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/run-ci-once",
+        "evidenceTier": "StarSling pattern for GitHub Actions"
+      },
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Do not start a runner for irrelevant comments",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/gate-irrelevant-events",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Keep metadata edits from restarting source validation",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/gate-irrelevant-events",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Queue one automatic review after a quiet window and require explicit re-review",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/review-once",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Reject irrelevant comment events before runner allocation and privileged setup",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/gate-comment-noops",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT39": [
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Skip workflows a change cannot affect",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/skip-unaffected-jobs",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Select language-specific contract proofs from the paths changed",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/select-contract-proofs",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Select security-analysis languages from the files changed by the pull request",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/select-codeql-languages",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT40": [
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Skip independent jobs only for proven narrow edits",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/skip-unaffected-jobs",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "Across seven earlier PRs that only edited existing pytest modules, the jobs this route skips used 17h29m53s of runner time (139 jobs)"
+      },
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Skip workflows a change cannot affect",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/skip-unaffected-jobs",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "doordash",
+        "company": "DoorDash",
+        "title": "Start the native matrix when its inputs change",
+        "playbook": "https://starsling.dev/ci-playbooks/doordash",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/skip-unaffected-jobs",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Skip whole jobs only when their inputs are unchanged",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/skip-unaffected-jobs",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "shopify",
+        "company": "Shopify",
+        "title": "Run the platform checks a binding change affects",
+        "playbook": "https://starsling.dev/ci-playbooks/shopify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/skip-unaffected-jobs",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT45": [
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Cancel obsolete runs using the correct event identity",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/cancel-superseded-runs",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT46": [
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Cancel superseded runs, never on the default branch",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/cancel-superseded-runs",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Cancel obsolete runs using the correct event identity",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/cancel-superseded-runs",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Cancel or debounce superseded validation before scarce runners start work",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/cancel-stale-runs",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Gate aggregate jobs on !cancelled() so cancelled runs skip them",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/skip-aggregates-after-cancel",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "shopify",
+        "company": "Shopify",
+        "title": "Run each pull-request commit once",
+        "playbook": "https://starsling.dev/ci-playbooks/shopify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/run-ci-once",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Cancel superseded pull request runs",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/cancel-superseded-runs",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "uber",
+        "company": "Uber",
+        "title": "Cancel superseded pull request runs",
+        "playbook": "https://starsling.dev/ci-playbooks/uber",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/cancel-superseded-runs",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT47": [
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Run CI once per change",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/run-ci-once",
+        "evidenceTier": "StarSling pattern for GitHub Actions"
+      },
+      {
+        "slug": "shopify",
+        "company": "Shopify",
+        "title": "Run each pull-request commit once",
+        "playbook": "https://starsling.dev/ci-playbooks/shopify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/run-ci-once",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "spotify",
+        "company": "Spotify",
+        "title": "Run push builds only on the default branch",
+        "playbook": "https://starsling.dev/ci-playbooks/spotify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/run-ci-once",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT48": [
+      {
+        "slug": "shopify",
+        "company": "Shopify",
+        "title": "Prove a new test is stable before it joins the blocking suite",
+        "playbook": "https://starsling.dev/ci-playbooks/shopify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/flakiness-gate-before-blocking",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "2026: Test stability went from 50% on the old API to 98% on the rebuilt framework, measured as individual test successes divided by total runs.",
+        "source": "https://shopify.engineering/mobile-e2e-testing"
+      },
+      {
+        "slug": "uber",
+        "company": "Uber",
+        "title": "Check for leaks after this test cleans up",
+        "playbook": "https://starsling.dev/ci-playbooks/uber",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/check-cleanup-at-test-end",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "uber",
+        "company": "Uber",
+        "title": "Make unordered results deterministic before comparing",
+        "playbook": "https://starsling.dev/ci-playbooks/uber",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/normalize-unordered-results",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "uber",
+        "company": "Uber",
+        "title": "Wait for the state transition before asserting",
+        "playbook": "https://starsling.dev/ci-playbooks/uber",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/synchronize-assertions",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT50": [
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Archive the current build’s cache entries",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/compact-cache-contents",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT53": [
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Remove branch identity from content cache keys",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/content-based-cache-keys",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT54": [
+      {
+        "slug": "shopify",
+        "company": "Shopify",
+        "title": "Give each CI lane a defined package set",
+        "playbook": "https://starsling.dev/ci-playbooks/shopify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/scope-workspace-builds",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "The PR reports CI running in about 5 minutes against about 11 before."
+      },
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Install or build only the workspace packages this step needs",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/scope-workspace-builds",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Reduce the setup floor before increasing shard count",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/setup-cost-limits-sharding",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Build only the dependencies the test consumes",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/scope-workspace-builds",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT56": [
+      {
+        "slug": "doordash",
+        "company": "DoorDash",
+        "title": "Record trace screenshots only when someone reads them",
+        "playbook": "https://starsling.dev/ci-playbooks/doordash",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/trace-screenshots",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT57": [
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Bound flaky job runtime",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/bound-job-runtime",
+        "evidenceTier": "StarSling pattern for GitHub Actions"
+      },
+      {
+        "slug": "doordash",
+        "company": "DoorDash",
+        "title": "Give every agent in a CI gate a soft and a hard timeout",
+        "playbook": "https://starsling.dev/ci-playbooks/doordash",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/bounded-agent-execution",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Bound integration jobs that can hang",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/bound-job-runtime",
+        "evidenceTier": "Source PR/commit evidence",
+        "shippedWithStarSling": true
+      },
+      {
+        "slug": "shopify",
+        "company": "Shopify",
+        "title": "Bound a test job that can hang",
+        "playbook": "https://starsling.dev/ci-playbooks/shopify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/bound-job-runtime",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "spotify",
+        "company": "Spotify",
+        "title": "Cap an agent's turns and session retries",
+        "playbook": "https://starsling.dev/ci-playbooks/spotify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/bounded-agent-execution",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "spotify",
+        "company": "Spotify",
+        "title": "Cap hung test jobs with timeouts",
+        "playbook": "https://starsling.dev/ci-playbooks/spotify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/bound-job-runtime",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT58": [
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Make build cache keys describe the build",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/declare-cache-inputs",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT59": [
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Keep runtime API keys out of unrelated build hashes",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/content-based-cache-keys",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT61": [
+      {
+        "slug": "uber",
+        "company": "Uber",
+        "title": "Cache the paths the build actually writes",
+        "playbook": "https://starsling.dev/ci-playbooks/uber",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/cache-real-output-paths",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "The author links a first run of about 10m and a second run of 1m24s; the same PR also changes application and test code."
+      },
+      {
+        "slug": "uber",
+        "company": "Uber",
+        "title": "Persist the build cache between runners",
+        "playbook": "https://starsling.dev/ci-playbooks/uber",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reuse-package-downloads",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "The PR reports a local pass in 81s and a successful CI integration job in 6m45s."
+      },
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Bake versioned build downloads into the runner image",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/prebuild-runner-images",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Cache compiled lint tools between runs",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/cache-tool-downloads",
+        "evidenceTier": "Estimate"
+      },
+      {
+        "slug": "doordash",
+        "company": "DoorDash",
+        "title": "Cache Go modules and build output",
+        "playbook": "https://starsling.dev/ci-playbooks/doordash",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reuse-package-downloads",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Cache pinned tool and matrix downloads",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/cache-tool-downloads",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Cache Yarn downloads while keeping a locked install",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reuse-package-downloads",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Cache the cross-compile producer’s objects",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/persist-compiler-cache",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Restore compatible Python environments",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/cache-python-environments",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Turn on setup-go's module and build cache, keyed on every go.sum",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/enable-go-build-cache",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "ramp",
+        "company": "Ramp",
+        "title": "Persist the compiler cache and warm it from the default branch",
+        "playbook": "https://starsling.dev/ci-playbooks/ramp",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/persist-compiler-cache",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "shopify",
+        "company": "Shopify",
+        "title": "Cache the native dependencies behind a JavaScript build",
+        "playbook": "https://starsling.dev/ci-playbooks/shopify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reuse-package-downloads",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "shopify",
+        "company": "Shopify",
+        "title": "Reuse a snapshot of the build store",
+        "playbook": "https://starsling.dev/ci-playbooks/shopify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/cache-nix-store",
+        "evidenceTier": "Single-run demonstration"
+      },
+      {
+        "slug": "spotify",
+        "company": "Spotify",
+        "title": "Cache Bazel downloads and build outputs",
+        "playbook": "https://starsling.dev/ci-playbooks/spotify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reuse-package-downloads",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Use the ecosystem’s cache integration",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reuse-package-downloads",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "uber",
+        "company": "Uber",
+        "title": "Restore dependencies after their manifest exists",
+        "playbook": "https://starsling.dev/ci-playbooks/uber",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/checkout-before-cache",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT64": [
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Auto-apply test fixes and cap agent CI rounds",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/bounded-agent-execution",
+        "evidenceTier": "Company-reported result or observation"
+      }
+    ],
+    "OPT70": [
+      {
+        "slug": "ramp",
+        "company": "Ramp",
+        "title": "Run only the tests a pull request's diff can reach",
+        "playbook": "https://starsling.dev/ci-playbooks/ramp",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/select-affected-tests",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "2026: One of the five changes that took the frontend CI of Glass, the Ramp product Pontus Abrahamsson builds, under 2 minutes.",
+        "source": "https://x.com/pontusab/status/2121982070193058191"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Run only the tests a change can reach",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/select-affected-tests",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "On average Stripe runs roughly 5% of its full Ruby test suite per build, with a median of 0.5%, using under 10% of the compute of running everything.",
+        "source": "https://stripe.dev/blog/selective-test-execution-at-stripe-fast-ci-for-a-50m-line-ruby-monorepo"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Select changed modules and their dependents",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/select-affected-tests",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "In Stripe’s combined CI runs, framework tests went from about 22 to about 12 to 14 minutes, and snapshots and localization from about 15 to about 13 to 14 minutes, with the related build and job changes."
+      },
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Run only affected tests",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/select-affected-tests",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Select tests from changed owners and affected consumers, with conservative fallbacks",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/select-affected-tests",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "shopify",
+        "company": "Shopify",
+        "title": "After the first full agent scan, review only what changed",
+        "playbook": "https://starsling.dev/ci-playbooks/shopify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/scan-only-the-diff",
+        "evidenceTier": "Company-reported result or observation"
+      }
+    ],
+    "OPT71": [
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Let optional cache writes finish after the merge gate",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/cache-uploads-off-gate",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "This change took 42 seconds off the merge path. Together with the checkout changes before it in Linear’s post, the section took roughly a minute off the required check for API pull requests on cache misses, while also reducing runner starts.",
+        "source": "https://linear.app/now/ci-bottleneck-reworked#minimize-what%27s-on-the-critical-path"
+      }
+    ],
+    "OPT72": [
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Keep prompt snapshot generation off the slow runtime loader",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/avoid-loader-startup",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "In the PR's local comparison, the byte-identical snapshot check fell from 354 seconds to 54 seconds of wall time."
+      },
+      {
+        "slug": "ramp",
+        "company": "Ramp",
+        "title": "Run the app and test suite once in the image build to warm its caches",
+        "playbook": "https://starsling.dev/ci-playbooks/ramp",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/warm-image-caches",
+        "evidenceTier": "Company-reported result or observation"
+      },
+      {
+        "slug": "shopify",
+        "company": "Shopify",
+        "title": "Keep warm, prebuilt machines ready for agent sessions",
+        "playbook": "https://starsling.dev/ci-playbooks/shopify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/warm-agent-environments",
+        "evidenceTier": "Company-reported result or observation"
+      }
+    ],
+    "OPT73": [
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Bake stable system dependencies into the CI image",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/prebuild-runner-images",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "Together, the CI base image, the filtered install and dropping the node_modules cache reduced per-shard setup time by roughly 44%, from 110-140 seconds to 67-73 seconds.",
+        "source": "https://linear.app/now/ci-bottleneck-reworked#don%27t-cache-when-it%27s-faster-to-rebuild"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Retain reusable compiler state and shorten repeated guard preparation",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reuse-compiler-state",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "Selected type graphs (11 core graphs plus extension tests, scripts and root tests) fell from 687.69 to 146.58 seconds in median command-wall time over three runs."
+      },
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Reduce the setup floor before increasing shard count",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/setup-cost-limits-sharding",
+        "evidenceTier": "Documented technique"
+      }
+    ],
+    "OPT75": [
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Release query results before they become a timeout",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/release-query-results",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "The PR reports five same-commit trials per arm: job median 530s to 298s, about 44% less elapsed time.",
+        "shippedWithStarSling": true
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Store responses by route so each request reads only its response",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/index-fixtures-once",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "In one matched local pair, the full 101-package test case took 124.615 seconds before and 105.559 seconds after, with identical assertions and request counts."
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Use a small byte fixture where a test only hashes or archives a file's bytes",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/small-byte-fixtures",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "In single cross-run observations, the package's race lane went from 256.401 s to 61.720 s."
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Reuse exact baseline analysis results",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/cache-baseline-results",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "With a cached baseline, the API check went from about 14 to about 4 minutes; without one, about 9 minutes, with the related build-scope changes."
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Build before starting the emulator",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/avoid-emulator-build-contention",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Install a pinned tool release",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/pin-small-tool-install",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Run cheap formatting before semantic formatting",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/separate-cheap-formatting",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Use a loopback address for local mock servers",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/avoid-incidental-test-dns",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT77": [
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Pay setup twice instead of seven times",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/share-small-job-setup",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Bundle low-risk small shards so fixed setup is paid fewer times",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/pack-small-shards",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Share setup across compatible small checks",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/share-small-job-setup",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT78": [
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Run reliable test files in one parallel invocation per shard",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reduce-test-process-overhead",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "Per-lane test shard time for the whole change (batching, the full core count on test agents and one up-front addon build per shard), one main build against one branch build: debian x64-asan 8.5 to 4.9 minutes on average (42% lower), windows 2019 x64 8.6 to 6.0 minutes (30%), darwin 26 aarch64 15.5 to 12.6 minutes (19%)."
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Reuse non-isolated workers where the harness already resets state between files",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reuse-test-workers",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "The retained comparison reports the UI shard falling from 120.76 seconds to 71.56 seconds."
+      },
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Share module initialization only for explicitly safe tests",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/share-module-state",
+        "evidenceTier": "Documented technique"
+      }
+    ],
+    "OPT79": [
+      {
+        "slug": "doordash",
+        "company": "DoorDash",
+        "title": "Turn off a build cache that CI never restores",
+        "playbook": "https://starsling.dev/ci-playbooks/doordash",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/disable-unused-caches",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Reduce the setup floor before increasing shard count",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/setup-cost-limits-sharding",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Remove a cache when restoring it costs more than rebuilding",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/remove-expensive-caches",
+        "evidenceTier": "Documented technique"
+      }
+    ],
+    "OPT80": [
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Bound stalled transfers and retry them",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/resilient-checkout",
+        "evidenceTier": "Documented technique"
+      }
+    ],
+    "OPT81": [
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Move the slowest test workflow onto StarSling runners",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/faster-runners",
+        "evidenceTier": "StarSling-measured workflow cohort result",
+        "result": "StarSling measured Combined store Tests at 5.87x faster wall-clock p95 after the runner swap and the agents’ test fixes: 29m 56s to 5m 06s. Successful push and same-repository PR runs across all branches: Feb 21 to 24 before migration versus Apr 1 to 4, 2026 after. The after window was the highest-ranked of seven candidate windows.",
+        "source": "https://starsling.dev/customers/mastra",
+        "shippedWithStarSling": true
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Preserve frozen, compatibility, and unclassified routing during right-sizing",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/right-size-runners",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "Across five samples per runner class, median compiler time improved 5.5% and median wrapper time improved 4.1% on the 2-vCPU class."
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Measure workers against the runner",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/tune-test-workers",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "In the same combined runs, the Crypto UI test step went from about 10 to about 6 minutes."
+      },
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Benchmark the same job on faster hardware",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/faster-runners",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Put the slowest job on a faster runner",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/faster-runners",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "spotify",
+        "company": "Spotify",
+        "title": "Build arm64 on native arm64 runners",
+        "playbook": "https://starsling.dev/ci-playbooks/spotify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/native-architecture-builds",
+        "evidenceTier": "Single-run demonstration"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Build each container architecture natively",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/native-architecture-builds",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT82": [
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Keep the lint rule, remove its type-graph dependency",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/lint-without-types",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Run native lint without losing unsupported rules",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/native-lint-tools",
+        "evidenceTier": "Documented technique"
+      }
+    ],
+    "OPT83": [
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Compress release artifacts in parallel",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/parallel-packaging",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "Compression step: serial 121 s, 123 s, 121 s against parallel 73 s, 73 s, 74 s, three trials each on a Windows x64 release runner"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Move an independent slow step out of the long-pole job into its own parallel job",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/split-step-into-parallel-job",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "With the job split and setup-go caching from the same PR, the Windows gate went green 12m09s after the Windows jobs started, against an 18m25s median over 20 sampled runs of the serial job."
+      },
+      {
+        "slug": "ramp",
+        "company": "Ramp",
+        "title": "Run lint, typecheck, build and tests in parallel",
+        "playbook": "https://starsling.dev/ci-playbooks/ramp",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/parallel-independent-checks",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "2026: After all of the changes, each of Glass's lint, type check, build and test jobs takes under a minute: about 45 seconds for a test shard or the frontend build, and 16 seconds for the backend checks.",
+        "source": "https://glass.ramp.com/news/how-we-made-our-ci-3x-faster"
+      },
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Run independent test packages concurrently",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/parallel-test-packages",
+        "evidenceTier": "Estimate"
+      },
+      {
+        "slug": "doordash",
+        "company": "DoorDash",
+        "title": "Let shared packages without a build step stay cacheable",
+        "playbook": "https://starsling.dev/ci-playbooks/doordash",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/uncluster-no-op-projects",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "doordash",
+        "company": "DoorDash",
+        "title": "Run lint beside the build, as its own step",
+        "playbook": "https://starsling.dev/ci-playbooks/doordash",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/parallel-independent-checks",
+        "evidenceTier": "Company-reported result or observation"
+      },
+      {
+        "slug": "doordash",
+        "company": "DoorDash",
+        "title": "Weight memory-heavy steps so build and test run in parallel on separate agents",
+        "playbook": "https://starsling.dev/ci-playbooks/doordash",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/weighted-build-and-test",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Pay setup twice instead of seven times",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/share-small-job-setup",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Clean up independent test resources concurrently",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/parallel-cleanup",
+        "evidenceTier": "Source PR/commit evidence",
+        "shippedWithStarSling": true
+      },
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Run independent lint and formatting checks together",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/parallel-independent-checks",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Run independent release source checks concurrently",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/overlap-source-checks",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Overlap independent setup with explicit joins",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/overlap-independent-setup",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "uber",
+        "company": "Uber",
+        "title": "Run independent checks at the same time",
+        "playbook": "https://starsling.dev/ci-playbooks/uber",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/parallel-independent-checks",
+        "evidenceTier": "Documented technique"
+      }
+    ],
+    "OPT84": [
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Use a measured native drop-in for repository type checking",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/native-typechecker",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "On the author's host, the full type-check script took 64s with the native checker and 447s with the previous one."
+      },
+      {
+        "slug": "ramp",
+        "company": "Ramp",
+        "title": "Format with bun fmt",
+        "playbook": "https://starsling.dev/ci-playbooks/ramp",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/formatter-bun-fmt",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "2026: On the whole Glass repository, on one machine: oxfmt took 1.75 s and bun fmt takes 0.17 s. The switch reformatted 13 of 1,716 files.",
+        "source": "https://glass.ramp.com/news/how-we-made-our-ci-3x-faster"
+      },
+      {
+        "slug": "ramp",
+        "company": "Ramp",
+        "title": "Lint with a native linter and turn on every rule it can run",
+        "playbook": "https://starsling.dev/ci-playbooks/ramp",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/native-lint-tools",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "2026: One of the five changes that took the frontend CI of Glass, the Ramp product Pontus Abrahamsson builds, under 2 minutes.",
+        "source": "https://x.com/pontusab/status/2121982070193058191"
+      },
+      {
+        "slug": "ramp",
+        "company": "Ramp",
+        "title": "Run the test suite with bun test",
+        "playbook": "https://starsling.dev/ci-playbooks/ramp",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/test-runner-bun-test",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "2026: One frontend test job in Glass's CI, checkout to green on the full suite: about 1:50 on each of nine machines under Vitest, a median of 42 seconds on each of four machines with bun test and the jsdom patch.",
+        "source": "https://glass.ramp.com/news/how-we-made-our-ci-3x-faster"
+      },
+      {
+        "slug": "ramp",
+        "company": "Ramp",
+        "title": "Type-check with a native checker",
+        "playbook": "https://starsling.dev/ci-playbooks/ramp",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/native-type-checking",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "2026: On the whole Glass repository, on one machine: tsc, already the native TypeScript 7 compiler, took 4.8 s and bun check takes 1.1 s.",
+        "source": "https://glass.ramp.com/news/how-we-made-our-ci-3x-faster"
+      },
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Accelerate required type checking with a native compiler",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/native-type-checking",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "linear",
+        "company": "Linear",
+        "title": "Run native lint without losing unsupported rules",
+        "playbook": "https://starsling.dev/ci-playbooks/linear",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/native-lint-tools",
+        "evidenceTier": "Documented technique"
+      },
+      {
+        "slug": "spotify",
+        "company": "Spotify",
+        "title": "Lint with one fast native tool",
+        "playbook": "https://starsling.dev/ci-playbooks/spotify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/native-lint-tools",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT85": [
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Run reliable test files in one parallel invocation per shard",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reduce-test-process-overhead",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "Per-lane test shard time for the whole change (batching, the full core count on test agents and one up-front addon build per shard), one main build against one branch build: debian x64-asan 8.5 to 4.9 minutes on average (42% lower), windows 2019 x64 8.6 to 6.0 minutes (30%), darwin 26 aarch64 15.5 to 12.6 minutes (19%)."
+      },
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Run tests in fewer processes",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reduce-test-process-overhead",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "Python 3.14 test job: 7m00s to 2m41s (2m24s before the policy matrix landed)"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Retain idle database workers across command cases",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/retain-idle-workers",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "One local before-and-after pair on a busy macOS arm64 host measured Codex command case execution falling from 174.152 seconds to 97.131 seconds."
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Build related test targets in one graph",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reduce-test-process-overhead",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT86": [
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Install prebuilt packages",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/prebuilt-toolchains",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "HTTPX 2 job 10m42s to 2m12s; Python 3.14 job 8m37s to 1m53s"
+      },
+      {
+        "slug": "uber",
+        "company": "Uber",
+        "title": "Download the compiler your build depends on",
+        "playbook": "https://starsling.dev/ci-playbooks/uber",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/prebuilt-toolchains",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "On the author's machine, a cold make test after bazel clean took about 84s before and about 11s after, with the same 35 tests passing."
+      }
+    ],
+    "OPT87": [
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Mock the slow dependency",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/mock-external-dependencies",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "63-test resolver suite: 592.6s to 29.8s after adding the missing mock",
+        "source": "https://developers.openai.com/blog/maintaining-software-with-the-gpt-6-family#other-ideas-to-try"
+      },
+      {
+        "slug": "uber",
+        "company": "Uber",
+        "title": "Keep unit tests independent of database servers",
+        "playbook": "https://starsling.dev/ci-playbooks/uber",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/mock-external-dependencies",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT88": [
+      {
+        "slug": "doordash",
+        "company": "DoorDash",
+        "title": "Move unit tests to a parallel-by-default framework, gated on ten clean runs",
+        "playbook": "https://starsling.dev/ci-playbooks/doordash",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/parallel-test-framework",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "The unit test step in CI became roughly 60% faster.",
+        "source": "https://careersatdoordash.com/blog/doordash-using-cursor-to-accelerate-migration-to-swift-testing/"
+      },
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Measure how many tests to run at once",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/tune-test-workers",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "Slowest shard: 835.5s to 609.3s at 8 local test jobs, in the experiment the PR cites"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Run slow independent Go tests and subtests in parallel",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/parallel-independent-go-tests",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "In one focused local race run of the two HTTP test groups, time went from 88.498 s to 42.304 s."
+      },
+      {
+        "slug": "shopify",
+        "company": "Shopify",
+        "title": "Isolate tests before adding workers",
+        "playbook": "https://starsling.dev/ci-playbooks/shopify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/isolated-parallel-tests",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "The PR reports about 10 minutes with 5 workers, down from about 27 minutes with 1 worker."
+      },
+      {
+        "slug": "spotify",
+        "company": "Spotify",
+        "title": "Run the slowest test environment in parallel workers",
+        "playbook": "https://starsling.dev/ci-playbooks/spotify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/parallel-test-packages",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "The author reports the core workflows running in 2 to 4 minutes, 1 to 2 minutes faster."
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Measure workers against the runner",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/tune-test-workers",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "In the same combined runs, the Crypto UI test step went from about 10 to about 6 minutes."
+      },
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Run independent test packages concurrently",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/parallel-test-packages",
+        "evidenceTier": "Estimate"
+      },
+      {
+        "slug": "anthropic",
+        "company": "Anthropic",
+        "title": "Set test worker width from the actual host",
+        "playbook": "https://starsling.dev/ci-playbooks/anthropic",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/tune-test-workers",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "doordash",
+        "company": "DoorDash",
+        "title": "Run isolated end-to-end journeys in parallel",
+        "playbook": "https://starsling.dev/ci-playbooks/doordash",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/isolated-parallel-tests",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "mastra",
+        "company": "Mastra",
+        "title": "Fit test concurrency to the runner’s memory",
+        "playbook": "https://starsling.dev/ci-playbooks/mastra",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/tune-test-workers",
+        "evidenceTier": "Source PR/commit evidence",
+        "shippedWithStarSling": true
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Give concurrent tests their own state",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/isolated-parallel-tests",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "uber",
+        "company": "Uber",
+        "title": "Give concurrent suites their own services",
+        "playbook": "https://starsling.dev/ci-playbooks/uber",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/isolated-parallel-tests",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "uber",
+        "company": "Uber",
+        "title": "Let the test runner schedule independent packages",
+        "playbook": "https://starsling.dev/ci-playbooks/uber",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/parallel-test-packages",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT89": [
+      {
+        "slug": "doordash",
+        "company": "DoorDash",
+        "title": "Run platform-independent checks on one matrix leg",
+        "playbook": "https://starsling.dev/ci-playbooks/doordash",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/avoid-duplicate-validation",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Build once, test on every shard",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/build-once-for-shards",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT90": [
+      {
+        "slug": "doordash",
+        "company": "DoorDash",
+        "title": "Package once, and build full installers after merge",
+        "playbook": "https://starsling.dev/ci-playbooks/doordash",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/package-once",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Run the heavy matrix after merge",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/defer-heavy-validation",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Move slow integration and platform proofs to later validation tiers",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/defer-integration-proofs",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Run broad validation on a post-merge schedule",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/schedule-main-validation",
+        "evidenceTier": "Source PR/commit evidence"
+      },
+      {
+        "slug": "shopify",
+        "company": "Shopify",
+        "title": "Move heavyweight checks after merge, by decision",
+        "playbook": "https://starsling.dev/ci-playbooks/shopify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/defer-heavy-validation",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT91": [
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Measure the cost of the release build profile",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/profile-release-linking",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "Clean release build: 2073.893s to 1243.172s; binary 196.7 MiB to 211.8 MiB"
+      },
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Remove the compiler work a profile identifies",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/profile-build-hotspots",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "Clean codex-core rebuild: rustc total 187.15s to 68.98s"
+      },
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Disable unused compiler indexing and target the admitted host architecture",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/trim-native-compilation",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "Across five baseline and five candidate builds on one hosted Apple Silicon runner, the median native build time improved 45.8% and the slowest observed build improved 52.2%."
+      },
+      {
+        "slug": "shopify",
+        "company": "Shopify",
+        "title": "Let an agent iterate against one CI metric",
+        "playbook": "https://starsling.dev/ci-playbooks/shopify",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/agent-metric-loop",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "2026: On the Polaris build, from a 19.1 second baseline, the loop made the build 65% faster.",
+        "source": "https://shopify.engineering/autoresearch"
+      },
+      {
+        "slug": "openai",
+        "company": "OpenAI",
+        "title": "Link release builds with a faster linker",
+        "playbook": "https://starsling.dev/ci-playbooks/openai",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/faster-release-linker",
+        "evidenceTier": "Estimate"
+      },
+      {
+        "slug": "stripe",
+        "company": "Stripe",
+        "title": "Remove expensive dependencies from the hot build graph",
+        "playbook": "https://starsling.dev/ci-playbooks/stripe",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/profile-build-hotspots",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT106": [
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Keep prompt snapshot generation off the slow runtime loader",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/avoid-loader-startup",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "In the PR's local comparison, the byte-identical snapshot check fell from 354 seconds to 54 seconds of wall time."
+      }
+    ],
+    "OPT107": [
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Run broad validation on a post-merge schedule",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/schedule-main-validation",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT108": [
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Reject irrelevant comment events before runner allocation and privileged setup",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/gate-comment-noops",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT109": [
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Run failure reporting only when a selected prerequisite fails or is cancelled",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/conditional-failure-reporting",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT110": [
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Restore verified compiled workers only to eligible default-build jobs",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/reuse-compiled-workers",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "A paired probe measured worker preparation at 8.43 and 9.44 seconds when built fresh versus 3.21 and 3.17 seconds when restored from the archive."
+      }
+    ],
+    "OPT111": [
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Queue one automatic review after a quiet window and require explicit re-review",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/review-once",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
+    "OPT112": [
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Touch the restored Go build cache so the job's first command cannot trim it",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/keep-restored-build-cache-fresh",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "In each race shard, the first test that builds the CLI went from a mean of 135 s to 30 s on CI, two runs each side on the same head and shard assignment."
+      }
+    ],
+    "OPT113": [
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Use a small byte fixture where a test only hashes or archives a file's bytes",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/small-byte-fixtures",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "In single cross-run observations, the package's race lane went from 256.401 s to 61.720 s."
+      }
+    ],
+    "OPT114": [
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Skip repeated npm advisory lookups inside CI image builds",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/skip-duplicate-image-audit",
+        "evidenceTier": "Source PR/commit evidence",
+        "result": "In the PR's Docker builds from the same Worker source, the original Dockerfile took 242.8 seconds to install and 423.4 seconds to build and prune; with --no-audit, install took 10.4 seconds and build and prune 3.1 seconds."
+      }
+    ]
+  }
+}
