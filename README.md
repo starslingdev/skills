@@ -18,6 +18,26 @@ Choose the skills and agent you want when prompted. Add `-g` to install them
 for every project instead of only the current one, or use a skill-specific
 command from the sections below.
 
+### Install with the GitHub CLI
+
+With a `gh` release that includes `gh skill` (in preview), install every skill
+without Node:
+
+```bash
+gh skill install starslingdev/skills --all --scope user --agent claude-code
+```
+
+Replace `claude-code` with your agent; `gh skill install --help` lists the
+supported values. To read a skill before installing it:
+
+```bash
+gh skill preview starslingdev/skills ci-speedup
+```
+
+To upgrade, delete the installed skill folder first (for example
+`~/.claude/skills/ci-speedup`), then install again. Overwriting in place keeps
+files that were removed upstream.
+
 ## Choose a skill
 
 | Skill | Use it when you want to… | Coverage | Reads | Skill file |
@@ -51,6 +71,31 @@ The repository-audit skills do not send audit results or repository contents
 to StarSling. `sling` sends the organization, repository, and run identifiers
 you ask about and stores its credential at `~/.config/sling/credentials`. See
 the full [data-handling policy](SECURITY.md).
+
+## If you are an agent
+
+Install the skills for the agent you are with your row below, then read the
+installed `SKILL.md` of the skill the person asked for and follow it. These
+commands install for every project (`-g`) with no prompts: `--yes` lets `npx`
+fetch the `skills` CLI, and `-y` answers its own questions.
+
+| You are | Run | Skills land in |
+|---|---|---|
+| Claude Code | `npx --yes skills add starslingdev/skills -g -y -a claude-code` | `~/.claude/skills/` |
+| Codex | `npx --yes skills add starslingdev/skills -g -y -a codex` | `~/.agents/skills/` |
+| Cursor | `npx --yes skills add starslingdev/skills -g -y -a cursor` | `~/.cursor/skills/` |
+| Gemini CLI | `npx --yes skills add starslingdev/skills -g -y -a gemini-cli` | `~/.gemini/skills/` |
+| GitHub Copilot | `npx --yes skills add starslingdev/skills -g -y -a github-copilot` | `~/.copilot/skills/` |
+| OpenCode | `npx --yes skills add starslingdev/skills -g -y -a opencode` | `~/.config/opencode/skills/` |
+| Amp | `npx --yes skills add starslingdev/skills -g -y -a amp` | `~/.config/agents/skills/` |
+| Cline | `npx --yes skills add starslingdev/skills -g -y -a cline` | `~/.agents/skills/` |
+| Windsurf | `npx --yes skills add starslingdev/skills -g -y -a windsurf` | `~/.codeium/windsurf/skills/` |
+| Goose | `npx --yes skills add starslingdev/skills -g -y -a goose` | `~/.config/goose/skills/` |
+| No Node available | `gh skill install starslingdev/skills --all --scope user --agent <your-agent>` | Your agent's skills folder |
+
+To install one skill, add `--skill <name>` to the `npx` command (for
+example `--skill ci-speedup`). Install only for yourself, and ask the person
+before changing tracked files.
 
 ---
 
