@@ -245,7 +245,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
      check when known. When looking at a captured log, use the phase 4a example.
      For broader updates, say "Analyzing your CI…" or "Checking the report against
      your run data…".
-6. **Present & hand off — the first line is the measured wait.** The final message's first line is the measured merge wait itself, as a heading that quotes the report's figure: `## Your CI: 8m36s until all checks finish`. Your last progress line goes in an earlier message, before your last tool call; the close starts at that heading. The
+6. **Present & hand off — the first line is the measured wait.** The final message's first line is the measured merge wait itself, as a heading that quotes the report's figure: `## Your CI: 8m36s until all checks finish`. No lead-in sentence comes before it: not "Audit complete", not "Here's what your CI data shows", not a recap of what you checked. The one exception is an era disclosure (below): when one applies it is the first line, and the heading follows it. Your last progress line goes in an earlier message, before your last tool call; the close starts at that heading. The
    closing message is short and is *about their CI*, never about the skill.
    **Write it in plain English for a non-engineer.** NEVER surface an internal
    catalog OPT-id (`OPT70`, `OPT75`, …) in the chat — those live in the report
@@ -286,7 +286,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    Runner-minute reductions section renders a source-backed R-row (or, with zero
    admitted rows, its Bottom line carries the "modeled bill opportunities remain in
    Also noticed" pointer; a folded-out bill is named in the close prose either way — the source-backed `~N min/mo` saving, or that modeled pointer — so it stays reachable by free text). The **last option is
-   ALWAYS**, verbatim: **`None, just save the report (.md)`** — unless phase-5 verify is
+   ALWAYS**, verbatim: **`None, just save the report (.md)`**, with nothing after it on its line. A request to produce, write or generate the report is not that pick: keep the report internal, do not copy it into the working tree before the menu, and offer this option as usual — unless phase-5 verify is
    still red after its retry: a report that failed its own checker is never offered;
    drop the save option and say why in one line (live run, 2026-07-30). The ≤4 cap (incl. the always-last save) drives both folds. There is **no standalone "nothing for now" option** — declining
    without saving is free-text/Esc. On a dead-end repo (Tier 1 found no addressable
