@@ -11,7 +11,7 @@ developer's wait. It gets its own prominent section below.
 ## Contents
 
 1. Purpose & scope
-2. Pipeline overview (scan → collect_runs → render → gap-fill → verify) — incl. §2.1 adaptive run sampling, §2.1a config-era boundary, §2.1b timing source (sling first), §2.2 fetch orchestration
+2. Pipeline overview (scan → collect_runs → render → gap-fill → verify) — incl. §2.0a checkout freshness, §2.1 adaptive run sampling, §2.1a config-era boundary, §2.1b timing source (sling first), §2.2 fetch orchestration
 3. Data model — findings.json
 4. The two metric axes
 5. The wall-clock lever model — a cascade of physical bounds — incl. §5.4 OPT81, a runner-class gap and the last-resort runner advisory
@@ -123,6 +123,38 @@ and answers *"why is the merge slow?"* as a gate → step-timeline → root-caus
 drill-down. (An earlier catalog-spine renderer, `report.py`, was retired when
 the measured critical path became the report's spine; `blocking_path.py` is now
 the only renderer.)
+
+### 2.0a Checkout freshness — the scan reads the default branch's tip (issue #561)
+
+The run history measures CI runs of the remote default branch, and a fix lands on
+that branch, so the static scan must read the same tree. Before the scan, `run.py`
+(and `scan.py --audit-default-tip`, the static-only path) calls
+`checkout_freshness.audited_tree`:
+
+- **Which remote.** `origin` when its URL names `--repo`, else the remote that does;
+  with no such remote the verdict is `unverified`. A fork's `origin` is not what CI
+  runs, so it is never compared against blindly.
+- **The verdict** (`freshness_verdict`, a pure function): `current` (HEAD is the
+  fetched tip, nothing uncommitted: scan in place), `tip` (behind, ahead or dirty:
+  scan a clean detached `git worktree` of the tip), `unverified` (no checkout, no
+  matching remote, failed fetch: scan in place, print a `Checkout: WARNING`, render a
+  ⚠️ **Checkout** header row). If the tip copy cannot be created the run stops
+  before the scan; it never falls back to the stale tree.
+- **The user's checkout is read-only** apart from the fetched tracking ref and the
+  temporary worktree entry. The copy lives in `<tmp>/ci-speedup-tip-*/tip`, outside
+  the checkout, is created with the user's hooks disabled, and is removed on exit.
+  `git worktree prune` is never run, and the fetch runs with auto-maintenance off
+  (`gc --auto` would repack the repository and can drop the user's own entries for
+  offline worktrees); a copy a hard kill left behind is removed by the next run,
+  unless the pid that made it is still alive (a concurrent audit).
+- A `--root` below the checkout's top level maps to the same subdirectory of the
+  copy. The scan, the request estimate, `collect_runs.py --root` and the stamped
+  `commit_sha` all read the copy; `checkout_freshness` in findings.json records the
+  verdict (no local paths). `--verify-branch` and offline fixture replay skip it.
+
+What stays guidance rather than code (`references/checkout-freshness.md`): disclosing
+a merge inside the measurement window that changed files a gating check runs, and
+comparing local edits with the tip before a fix.
 
 ### 2.0 The gh choke point (`GhClient`) — no silent drops
 
