@@ -44,6 +44,7 @@ surface and stop on, never render over.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -64,6 +65,7 @@ from before_after import (  # noqa: E402
 )
 from pr_sample_contract import pr_sample_goal_text  # noqa: E402
 from installed_skill import has_extra_files, latest_release  # noqa: E402
+from checkout_freshness import audited_tree, print_checkout_line, stamp  # noqa: E402
 
 
 def _git_short_sha(repo_dir: Path, short: bool = True) -> str | None:
@@ -358,6 +360,15 @@ def _step(cmd: list[str], *, capture_stdout: bool) -> subprocess.CompletedProces
 
 
 def main(argv: list[str] | None = None) -> int:
+    cleanup: list = []
+    try:
+        return _main(argv, cleanup)
+    finally:
+        for undo in cleanup:  # the clean tip copy never outlives the run
+            undo()
+
+
+def _main(argv: list[str] | None, cleanup: list) -> int:
     parser = argparse.ArgumentParser(
         description="Run ci-speedup's scan → gh data phases "
         "in one process and write one findings JSON.",
@@ -467,6 +478,24 @@ def main(argv: list[str] | None = None) -> int:
                   file=sys.stderr)
             return 1
 
+    # Audit what CI runs (issue #561): fetch the remote default branch and, when the
+    # checkout is behind, ahead or dirty, scan a clean detached copy of its tip. The
+    # user's checkout is never reset, stashed or switched. Offline replay and
+    # post-fix verification skip it: neither may touch the network or a fresh tree.
+    scan_root = args.root
+    freshness = None
+    if args.repo and not args.verify_branch and not os.environ.get("CI_SPEEDUP_GH_FIXTURES"):
+        stack = contextlib.ExitStack()
+        cleanup.append(stack.close)
+        scan_root, fresh = stack.enter_context(audited_tree(args.root, args.repo))
+        if isinstance(fresh, str):
+            print(f"ERROR: {fresh}. Stopping before the scan rather than auditing a "
+                  "tree CI does not run: tell the user, and re-run from a checkout of "
+                  "the default branch's tip.", file=sys.stderr)
+            return 1
+        freshness = fresh
+        print_checkout_line(freshness)
+
     # Price the bulk data pass only after every local input is valid, so a
     # malformed account export never costs the user preflight API reads.
     request_estimate: _RequestEstimate | None = None
@@ -477,7 +506,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             request_estimate = _estimate_data_pass(
                 args.repo, with_logs=args.with_logs, target=args.target,
-                probe=request_probe, root=Path(args.root),
+                probe=request_probe, root=Path(scan_root),
                 accept_estimate=args.accept_request_estimate,
                 min_sample_days=args.min_sample_days)
         except (OSError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
@@ -564,7 +593,7 @@ def main(argv: list[str] | None = None) -> int:
     skill_commit_sha = (args.skill_commit_sha or skill_checkout_sha
                         or _skill_lock_provenance(skill_root))
     skill_release = latest_release(skill_root) if skill_commit_sha.startswith("installed:") else None
-    commit_sha = args.commit_sha or _git_short_sha(Path(args.root), short=False)
+    commit_sha = args.commit_sha or _git_short_sha(Path(scan_root), short=False)
     # NB the audited commit stays a CLEAN sha here. Uncommitted workflow edits are a real
     # provenance skew (collect_runs parses the working tree; the timings come from runs of
     # the committed branch) — but they are disclosed by the `workflows_tree_dirty` flag
@@ -576,7 +605,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # 1. Scan. stdout = findings JSON; stderr flows through. A non-zero exit is
     #    a coverage failure — propagate it, never write a partial findings file.
-    scan_cmd = [sys.executable, str(_DIR / "scan.py"), "--root", args.root]
+    scan_cmd = [sys.executable, str(_DIR / "scan.py"), "--root", scan_root]
     if args.repo:
         scan_cmd += ["--repo", args.repo]
     if args.catalog:
@@ -629,7 +658,7 @@ def main(argv: list[str] | None = None) -> int:
             # YAML from it rather than re-fetching it over the gh contents API —
             # cheaper, and it parses the same commit the report stamps as audited
             # (the API serves the default branch's HEAD, which can differ).
-            "--root", args.root,
+            "--root", scan_root,
         ]
         if args.repo:
             collect_cmd += ["--repo", args.repo]
@@ -706,6 +735,8 @@ def main(argv: list[str] | None = None) -> int:
             data["account_weekly"] = account_weekly
         if skill_release is not None:
             data["skill_release"] = skill_release
+        if freshness is not None:
+            data["checkout_freshness"] = stamp(freshness)
         timings = data.get("timings") if isinstance(data.get("timings"), dict) else {}
         # `run_start_epoch` is set by scan.py (the always-runs anchor); don't
         # override it here. The driver only adds its own scripted-phase span.
