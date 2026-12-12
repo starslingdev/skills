@@ -585,6 +585,41 @@ def select_tests(listing, shard, count):
             if not check.skipped and not check.ok] == []
 
 
+def test_mutable_shard_timing_record_runs_through_collection_and_full_verifier(
+        monkeypatch, tmp_path):
+    positive = tmp_path / "mutable-shard-timings"
+    shutil.copytree(FIXTURE_ROOT / "serial-chain", positive)
+    workflow = positive / "workflows" / "ci.yml"
+    workflow.write_text(workflow.read_text(encoding="utf-8").replace(
+        """  test:
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - run: make test
+""",
+        """  test:
+    needs: lint
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        shard: [1, 2]
+    steps:
+      - run: curl -fsSL https://example.test/main/test-timings.json -o test-timings.json
+      - run: make test SHARD=${{ matrix.shard }}
+""", 1), encoding="utf-8")
+    run_root = tmp_path / "run-mutable-shard-timings"
+    run_root.mkdir()
+    doc, report, checks = run_fixture(positive, monkeypatch, run_root, max_runs=20)
+    findings = [row for row in doc["findings"]
+                if row.get("mutable_shard_timings_static")]
+    assert findings, "expected the timing pin warning"
+    assert findings[0].get("runner_min_saving") is None, findings[0]
+    assert findings[0].get("wall_clock_p50_s") is None, findings[0]
+    failures = [check for check in checks if not check.skipped and not check.ok]
+    assert failures == [], [(check.name, check.detail) for check in failures]
+    assert "pin one timing record" in report
+
+
 def test_test_local_binary_builds_run_through_collection_and_full_verifier(
         monkeypatch, tmp_path):
     positive = tmp_path / "test-local-binary-builds"
