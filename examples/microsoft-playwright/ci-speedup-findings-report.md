@@ -128,6 +128,7 @@ A measured **structural** lever on the critical path (it IS this pole, so it's n
 - **Rollout:** the routed lever's rollout; re-measure the pole's p50 after the dominant step is attacked - the next-largest step becomes the target
 - **Failure mode:** the dominant-step remedy ranges from LOW (cache an install) to HIGH (scope a test/build, inheriting OPT70) - the candidate carries the risk of whichever specific lever its dominant category routes to
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt75--long-pole-optimize-or-relocate-the-dominant-step
+- **Teams that made this fix:** **Mastra**, [Release query results before they become a timeout](https://starsling.dev/ci-playbooks/techniques/release-query-results): The PR reports five same-commit trials per arm: job median 530s to 298s, about 44% less elapsed time. Also: [OpenClaw](https://starsling.dev/ci-playbooks/openclaw), [Stripe](https://starsling.dev/ci-playbooks/stripe).
 
 #### 🤖 Prompt for your coding agent
 
@@ -215,6 +216,7 @@ A measured **structural** lever on the critical path (it IS this pole, so it's n
 - **Rollout:** the routed lever's rollout; re-measure the pole's p50 after the dominant step is attacked - the next-largest step becomes the target
 - **Failure mode:** the dominant-step remedy ranges from LOW (cache an install) to HIGH (scope a test/build, inheriting OPT70) - the candidate carries the risk of whichever specific lever its dominant category routes to
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt75--long-pole-optimize-or-relocate-the-dominant-step
+- **Teams that made this fix:** **Mastra**, [Release query results before they become a timeout](https://starsling.dev/ci-playbooks/techniques/release-query-results): The PR reports five same-commit trials per arm: job median 530s to 298s, about 44% less elapsed time. Also: [OpenClaw](https://starsling.dev/ci-playbooks/openclaw), [Stripe](https://starsling.dev/ci-playbooks/stripe).
 
 #### 🤖 Prompt for your coding agent
 
@@ -300,6 +302,7 @@ A measured **structural** lever on the critical path (it IS this pole, so it's n
 - **Rollout:** the routed lever's rollout; re-measure the pole's p50 after the dominant step is attacked - the next-largest step becomes the target
 - **Failure mode:** the dominant-step remedy ranges from LOW (cache an install) to HIGH (scope a test/build, inheriting OPT70) - the candidate carries the risk of whichever specific lever its dominant category routes to
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt75--long-pole-optimize-or-relocate-the-dominant-step
+- **Teams that made this fix:** **Mastra**, [Release query results before they become a timeout](https://starsling.dev/ci-playbooks/techniques/release-query-results): The PR reports five same-commit trials per arm: job median 530s to 298s, about 44% less elapsed time. Also: [OpenClaw](https://starsling.dev/ci-playbooks/openclaw), [Stripe](https://starsling.dev/ci-playbooks/stripe).
 
 #### 🤖 Prompt for your coding agent
 
@@ -386,6 +389,7 @@ A measured **structural** lever on the critical path (it IS this pole, so it's n
 - **Rollout:** the routed lever's rollout; re-measure the pole's p50 after the dominant step is attacked - the next-largest step becomes the target
 - **Failure mode:** the dominant-step remedy ranges from LOW (cache an install) to HIGH (scope a test/build, inheriting OPT70) - the candidate carries the risk of whichever specific lever its dominant category routes to
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt75--long-pole-optimize-or-relocate-the-dominant-step
+- **Teams that made this fix:** **Mastra**, [Release query results before they become a timeout](https://starsling.dev/ci-playbooks/techniques/release-query-results): The PR reports five same-commit trials per arm: job median 530s to 298s, about 44% less elapsed time. Also: [OpenClaw](https://starsling.dev/ci-playbooks/openclaw), [Stripe](https://starsling.dev/ci-playbooks/stripe).
 
 #### 🤖 Prompt for your coding agent
 
@@ -470,6 +474,7 @@ A measured **structural** lever on the critical path (it IS this pole, so it's n
 - **Rollout:** the routed lever's rollout; re-measure the pole's p50 after the dominant step is attacked - the next-largest step becomes the target
 - **Failure mode:** the dominant-step remedy ranges from LOW (cache an install) to HIGH (scope a test/build, inheriting OPT70) - the candidate carries the risk of whichever specific lever its dominant category routes to
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt75--long-pole-optimize-or-relocate-the-dominant-step
+- **Teams that made this fix:** **Mastra**, [Release query results before they become a timeout](https://starsling.dev/ci-playbooks/techniques/release-query-results): The PR reports five same-commit trials per arm: job median 530s to 298s, about 44% less elapsed time. Also: [OpenClaw](https://starsling.dev/ci-playbooks/openclaw), [Stripe](https://starsling.dev/ci-playbooks/stripe).
 
 #### 🤖 Prompt for your coding agent
 
@@ -641,6 +646,7 @@ _Superseded = a run a NEWER run started before it finished - measured by timesta
 - **Why this can't slow your merge:** machine-derived proof: `post_completion_waste` - compute burned after the run signal is already decided (superseded runs: same head_branch, a newer run started before this one finished (timestamp overlap); cancellation cause is inference).
 - **Source block:** `runner_minute_spine` matched 29 rows for `.github/workflows/tests_secondary.yml`; current measured cost spine for those rows is 263103.875 raw min/mo, 267586.928 rounded-up min/mo. The saving is credited in raw minutes; the rounded-up figure rounds each job up to a whole minute.
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt46--superseded-runs-not-cancelled-missing-concurrency-or-cancel-in-progress-false
+- **Teams that made this fix:** [Anthropic](https://starsling.dev/ci-playbooks/anthropic), [Mastra](https://starsling.dev/ci-playbooks/mastra), [OpenClaw](https://starsling.dev/ci-playbooks/openclaw), [Shopify](https://starsling.dev/ci-playbooks/shopify), [Stripe](https://starsling.dev/ci-playbooks/stripe), 1 more.
 
 #### 🤖 Prompt for your coding agent
 
@@ -703,6 +709,7 @@ _Superseded = a run a NEWER run started before it finished - measured by timesta
 - **Why this can't slow your merge:** machine-derived proof: `post_completion_waste` - compute burned after the run signal is already decided (superseded runs: same head_branch, a newer run started before this one finished (timestamp overlap); cancellation cause is inference).
 - **Source block:** `runner_minute_spine` matched 5 rows for `.github/workflows/tests_components.yml`; current measured cost spine for those rows is 21636.828 raw min/mo, 23534.500 rounded-up min/mo. The saving is credited in raw minutes; the rounded-up figure rounds each job up to a whole minute.
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt46--superseded-runs-not-cancelled-missing-concurrency-or-cancel-in-progress-false
+- **Teams that made this fix:** [Anthropic](https://starsling.dev/ci-playbooks/anthropic), [Mastra](https://starsling.dev/ci-playbooks/mastra), [OpenClaw](https://starsling.dev/ci-playbooks/openclaw), [Shopify](https://starsling.dev/ci-playbooks/shopify), [Stripe](https://starsling.dev/ci-playbooks/stripe), 1 more.
 
 #### 🤖 Prompt for your coding agent
 
@@ -765,6 +772,7 @@ _Superseded = a run a NEWER run started before it finished - measured by timesta
 - **Why this can't slow your merge:** machine-derived proof: `post_completion_waste` - compute burned after the run signal is already decided (superseded runs: same head_branch, a newer run started before this one finished (timestamp overlap); cancellation cause is inference).
 - **Source block:** `runner_minute_spine` matched 2 rows for `.github/workflows/infra.yml`; current measured cost spine for those rows is 4086.979 raw min/mo, 5250.000 rounded-up min/mo. The saving is credited in raw minutes; the rounded-up figure rounds each job up to a whole minute.
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt46--superseded-runs-not-cancelled-missing-concurrency-or-cancel-in-progress-false
+- **Teams that made this fix:** [Anthropic](https://starsling.dev/ci-playbooks/anthropic), [Mastra](https://starsling.dev/ci-playbooks/mastra), [OpenClaw](https://starsling.dev/ci-playbooks/openclaw), [Shopify](https://starsling.dev/ci-playbooks/shopify), [Stripe](https://starsling.dev/ci-playbooks/stripe), 1 more.
 
 #### 🤖 Prompt for your coding agent
 
@@ -827,6 +835,7 @@ _Superseded = a run a NEWER run started before it finished - measured by timesta
 - **Why this can't slow your merge:** machine-derived proof: `post_completion_waste` - compute burned after the run signal is already decided (superseded runs: same head_branch, a newer run started before this one finished (timestamp overlap); cancellation cause is inference).
 - **Source block:** `runner_minute_spine` matched 1 row for `.github/workflows/tests_bidi.yml`; current measured cost spine for those rows is 2354.941 raw min/mo, 2391.356 rounded-up min/mo. The saving is credited in raw minutes; the rounded-up figure rounds each job up to a whole minute.
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt46--superseded-runs-not-cancelled-missing-concurrency-or-cancel-in-progress-false
+- **Teams that made this fix:** [Anthropic](https://starsling.dev/ci-playbooks/anthropic), [Mastra](https://starsling.dev/ci-playbooks/mastra), [OpenClaw](https://starsling.dev/ci-playbooks/openclaw), [Shopify](https://starsling.dev/ci-playbooks/shopify), [Stripe](https://starsling.dev/ci-playbooks/stripe), 1 more.
 
 #### 🤖 Prompt for your coding agent
 
@@ -890,6 +899,7 @@ _Schedule burn is counted only on event=schedule runs whose head_sha repeats con
 - **Source block:** `runner_minute_spine` matched 2 rows for `.github/workflows/publish_release.yml`; current measured cost spine for those rows is 104.943 raw min/mo, 140.600 rounded-up min/mo. The saving is credited in raw minutes; the rounded-up figure rounds each job up to a whole minute.
 - **Guardrail:** Confirm the cron cadence is not an operational SLA; prefer widening the interval only for cleanup/triage/build jobs where delayed execution is acceptable.
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt36--cron-schedule-too-frequent
+- **Teams that made this fix:** [OpenClaw](https://starsling.dev/ci-playbooks/openclaw).
 
 #### 🤖 Prompt for your coding agent
 
@@ -951,6 +961,8 @@ failure mode and how you have guarded it before shipping.
 **Evidence:** the `Run ./.github/actions/run-test` step is 100% of the slowest cluster job `ubuntu-22.04 (webkit - Node.js 20)` (2480s) and recurs across 5 concurrent jobs of `.github/workflows/tests_primary.yml` (~1693-2474s per job) - a cluster-floor lever
 **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt73--shared-sub-step-across-critical-path-jobs-cluster-floor-lever
 
+**Teams that made this fix:** **Linear**, [Bake stable system dependencies into the CI image](https://starsling.dev/ci-playbooks/techniques/prebuild-runner-images) ([source](https://linear.app/now/ci-bottleneck-reworked#don%27t-cache-when-it%27s-faster-to-rebuild)): Together, the CI base image, the filtered install and dropping the node_modules cache reduced per-shard setup time by roughly 44%, from 110-140 seconds to 67-73 seconds. Also: [OpenClaw](https://starsling.dev/ci-playbooks/openclaw).
+
 #### 🤖 Prompt for your coding agent
 
 ```text
@@ -1003,6 +1015,8 @@ failure mode and how you have guarded it before shipping.
 **Evidence:** the `Run ./.github/actions/run-test` step is 100% of the slowest cluster job `windows-latest - firefox` (2413s) and recurs across 5 concurrent jobs of `.github/workflows/tests_mcp.yml` (~1463-2404s per job) - a cluster-floor lever
 **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt73--shared-sub-step-across-critical-path-jobs-cluster-floor-lever
 
+**Teams that made this fix:** **Linear**, [Bake stable system dependencies into the CI image](https://starsling.dev/ci-playbooks/techniques/prebuild-runner-images) ([source](https://linear.app/now/ci-bottleneck-reworked#don%27t-cache-when-it%27s-faster-to-rebuild)): Together, the CI base image, the filtered install and dropping the node_modules cache reduced per-shard setup time by roughly 44%, from 110-140 seconds to 67-73 seconds. Also: [OpenClaw](https://starsling.dev/ci-playbooks/openclaw).
+
 #### 🤖 Prompt for your coding agent
 
 ```text
@@ -1054,6 +1068,8 @@ failure mode and how you have guarded it before shipping.
 **Activity:** 336 runs in 30 days · most recent 2026-07-23.
 **Evidence:** the `Run ./.github/actions/run-test` step is 100% of the slowest cluster job `Windows (firefox)` (4375s) and recurs across 4 concurrent jobs of `.github/workflows/tests_secondary.yml` (~2654-4366s per job) - a cluster-floor lever
 **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt73--shared-sub-step-across-critical-path-jobs-cluster-floor-lever
+
+**Teams that made this fix:** **Linear**, [Bake stable system dependencies into the CI image](https://starsling.dev/ci-playbooks/techniques/prebuild-runner-images) ([source](https://linear.app/now/ci-bottleneck-reworked#don%27t-cache-when-it%27s-faster-to-rebuild)): Together, the CI base image, the filtered install and dropping the node_modules cache reduced per-shard setup time by roughly 44%, from 110-140 seconds to 67-73 seconds. Also: [OpenClaw](https://starsling.dev/ci-playbooks/openclaw).
 
 #### 🤖 Prompt for your coding agent
 
@@ -1160,6 +1176,8 @@ failure mode and how you have guarded it before shipping.
 **Evidence:** job `doc-and-lint` runs `playwright install` with no preceding `actions/cache` step keyed on the Playwright version; job `test_bidi` runs `playwright install` with no preceding `actions/cache` step keyed on the Playwright version; job `test_components` runs `playwright install` with no preceding `actions/cache` step keyed on the Playwright version; job `test_extension` runs `playwright install` with no preceding `actions/cache` step keyed on the Playwright version; job `test_vscode_extension` runs `playwright install` with no preceding `actions/cache` step keyed on the Playwright version
 **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt2--uncached-large-downloads
 
+**Teams that made this fix:** [Anthropic](https://starsling.dev/ci-playbooks/anthropic), [Linear](https://starsling.dev/ci-playbooks/linear), [Shopify](https://starsling.dev/ci-playbooks/shopify), [Stripe](https://starsling.dev/ci-playbooks/stripe).
+
 #### 🤖 Prompt for your coding agent
 
 ```text
@@ -1213,6 +1231,8 @@ failure mode and how you have guarded it before shipping.
 **Evidence:** 2 jobs each run checkout + dependency install with no `actions/upload-artifact` / `download-artifact` handoff: doc-and-lint, lint-snippets; 2 jobs each run checkout + dependency install with no `actions/upload-artifact` / `download-artifact` handoff: test_vscode_extension, test_package_installations
 **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt14--repeated-checkoutsetup-without-artifact-handoff-and-slow-tool-replacement
 
+**Teams that made this fix:** **OpenClaw**, [Restore verified compiled workers only to eligible default-build jobs](https://starsling.dev/ci-playbooks/techniques/reuse-compiled-workers): A paired probe measured worker preparation at 8.43 and 9.44 seconds when built fresh versus 3.21 and 3.17 seconds when restored from the archive. Also: [Mastra](https://starsling.dev/ci-playbooks/mastra), [OpenAI](https://starsling.dev/ci-playbooks/openai), [Stripe](https://starsling.dev/ci-playbooks/stripe).
+
 #### 🤖 Prompt for your coding agent
 
 ```text
@@ -1264,6 +1284,8 @@ failure mode and how you have guarded it before shipping.
 **Activity:** 43 runs in 30 days · most recent 2026-07-21.
 **Evidence:** the `Run WebView tests` step is 77% of the slowest cluster job `WebView on iOS Simulator (4/4)` (1310s) and recurs across 2 concurrent jobs of `.github/workflows/tests_webview_simulator.yml` (~776-1006s per job) - a cluster-floor lever
 **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt73--shared-sub-step-across-critical-path-jobs-cluster-floor-lever
+
+**Teams that made this fix:** **Linear**, [Bake stable system dependencies into the CI image](https://starsling.dev/ci-playbooks/techniques/prebuild-runner-images) ([source](https://linear.app/now/ci-bottleneck-reworked#don%27t-cache-when-it%27s-faster-to-rebuild)): Together, the CI base image, the filtered install and dropping the node_modules cache reduced per-shard setup time by roughly 44%, from 110-140 seconds to 67-73 seconds. Also: [OpenClaw](https://starsling.dev/ci-playbooks/openclaw).
 
 #### 🤖 Prompt for your coding agent
 
@@ -1317,6 +1339,8 @@ failure mode and how you have guarded it before shipping.
 **Evidence:** the `Run @smoke tests inside docker` step is 27% of the slowest cluster job `test_linux_docker / Docker noble arm64` (288s) and recurs across 6 concurrent jobs of `.github/workflows/tests_docker_changes.yml` (~75-112s per job) - a cluster-floor lever
 **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt73--shared-sub-step-across-critical-path-jobs-cluster-floor-lever
 
+**Teams that made this fix:** **Linear**, [Bake stable system dependencies into the CI image](https://starsling.dev/ci-playbooks/techniques/prebuild-runner-images) ([source](https://linear.app/now/ci-bottleneck-reworked#don%27t-cache-when-it%27s-faster-to-rebuild)): Together, the CI base image, the filtered install and dropping the node_modules cache reduced per-shard setup time by roughly 44%, from 110-140 seconds to 67-73 seconds. Also: [OpenClaw](https://starsling.dev/ci-playbooks/openclaw).
+
 #### 🤖 Prompt for your coding agent
 
 ```text
@@ -1368,6 +1392,8 @@ failure mode and how you have guarded it before shipping.
 **Activity:** 5 runs in 30 days · most recent 2026-07-24.
 **Evidence:** the `Run @smoke tests inside docker` step is 37% of the slowest cluster job `test_linux_docker / Docker jammy amd64` (308s) and recurs across 6 concurrent jobs of `.github/workflows/tests_docker_release.yml` (~76-114s per job) - a cluster-floor lever
 **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt73--shared-sub-step-across-critical-path-jobs-cluster-floor-lever
+
+**Teams that made this fix:** **Linear**, [Bake stable system dependencies into the CI image](https://starsling.dev/ci-playbooks/techniques/prebuild-runner-images) ([source](https://linear.app/now/ci-bottleneck-reworked#don%27t-cache-when-it%27s-faster-to-rebuild)): Together, the CI base image, the filtered install and dropping the node_modules cache reduced per-shard setup time by roughly 44%, from 110-140 seconds to 67-73 seconds. Also: [OpenClaw](https://starsling.dev/ci-playbooks/openclaw).
 
 #### 🤖 Prompt for your coding agent
 
@@ -1421,6 +1447,8 @@ failure mode and how you have guarded it before shipping.
 **Evidence:** job `copilot-setup-steps` installs Playwright browsers but no step runs `playwright test` or any package script that could (same step also matched OPT2 'uncached download'; reconciled to removal - caching an unused install is moot, so the saving is credited once here); job `fix` installs Playwright browsers but no step runs `playwright test` or any package script that could (same step also matched OPT2 'uncached download'; reconciled to removal - caching an unused install is moot, so the saving is credited once here)
 **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt1--unnecessary-tool-install
 
+**Teams that made this fix:** **Linear**, [Bake stable system dependencies into the CI image](https://starsling.dev/ci-playbooks/techniques/prebuild-runner-images) ([source](https://linear.app/now/ci-bottleneck-reworked#don%27t-cache-when-it%27s-faster-to-rebuild)): Together, the CI base image, the filtered install and dropping the node_modules cache reduced per-shard setup time by roughly 44%, from 110-140 seconds to 67-73 seconds. Also: [Mastra](https://starsling.dev/ci-playbooks/mastra), [OpenClaw](https://starsling.dev/ci-playbooks/openclaw), [Stripe](https://starsling.dev/ci-playbooks/stripe).
+
 #### 🤖 Prompt for your coding agent
 
 ```text
@@ -1472,6 +1500,8 @@ failure mode and how you have guarded it before shipping.
 **Activity:** 3650 runs in 30 days · most recent 2026-07-25.
 **Evidence:** workflow triggers on pull_request/push but declares no `paths:`/`paths-ignore:` filter (the `on:` block below has no `paths:` key). NOTE: if this workflow is a REQUIRED status check, add a per-job `dorny/paths-filter` gate that returns a neutral pass - a workflow-level `paths:` filter would strand the required check on excluded PRs.; workflow triggers on push but declares no `paths:`/`paths-ignore:` filter (the `on:` block below has no `paths:` key).
 **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt32--missing-pathspaths-ignore-on-expensive-workflows
+
+**Teams that made this fix:** [Anthropic](https://starsling.dev/ci-playbooks/anthropic), [Mastra](https://starsling.dev/ci-playbooks/mastra), [OpenClaw](https://starsling.dev/ci-playbooks/openclaw), [Shopify](https://starsling.dev/ci-playbooks/shopify), [Stripe](https://starsling.dev/ci-playbooks/stripe).
 
 #### 🤖 Prompt for your coding agent
 
@@ -1537,6 +1567,8 @@ failure mode and how you have guarded it before shipping.
 **Activity:** 2638 runs in 30 days · most recent 2026-07-24.
 **Evidence:** expensive job `test_bidi` (matrix) runs on every PR that changes the workflow's filtered `paths:` including drafts - no `if: github.event.pull_request.draft == false` gate; expensive job `test_components` (matrix) runs on every PR including drafts - no `if: github.event.pull_request.draft == false` gate; expensive job `test_extension` (matrix) runs on every PR that changes the workflow's filtered `paths:` including drafts - no `if: github.event.pull_request.draft == false` gate; expensive job `test_mcp` (matrix) runs on every PR including drafts - no `if: github.event.pull_request.draft == false` gate; expensive job `test_linux` (matrix) runs on every PR including drafts - no `if: github.event.pull_request.draft == false` gate; expensive job `test_test_runner` (matrix) runs on every PR including drafts - no `if: github.event.pull_request.draft == false` gate; expensive job `test_web_components` (matrix) runs on every PR including drafts - no `if: github.event.pull_request.draft == false` gate; expensive job `test_package_installations` (matrix) runs on every PR including drafts - no `if: github.event.pull_request.draft == false` gate
 **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt33--no-draft-pr-gating-on-expensive-jobs
+
+**Teams that made this fix:** [Shopify](https://starsling.dev/ci-playbooks/shopify), [Uber](https://starsling.dev/ci-playbooks/uber).
 
 #### 🤖 Prompt for your coding agent
 

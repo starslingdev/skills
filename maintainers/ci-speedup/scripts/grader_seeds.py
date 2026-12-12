@@ -169,6 +169,7 @@ TRIAGE_ALLOWLIST = {
     "the fetch plan matches its call sites (no unconsumed prefetches)": AUTO_SEED,                # check_prefetch_plan_consumed
     "Skip-family prompts carry the required-check Pending caveat": AUTO_SEED,                     # check_skip_family_prompts_carry_pending_caveat (PR-S3)
     "no fileless/managed status check crowns the headline (disclosed as PR-lifetime latency)": AUTO_SEED,  # check_headline_basis_excludes_fileless (issue #12)
+    "teams named under a finding come from the shipped map, results word for word": AUTO_SEED,  # check_team_lines
     # EXCLUDE — the harness names the report file, not the skill (a pure run artifact).
     "scanned date matches the date in the filename": EXCLUDE,                                       # check_date_matches_filename
     # TRIAGE — can fire on the AUDITED repo's own content, or on a dirty / unmerged-branch checkout.
@@ -310,6 +311,7 @@ CHECK_CLASS = {
     "the fetch plan matches its call sites (no unconsumed prefetches)": "other",  # a drifted prefetch plan wasted API budget; a collection-orchestration bug, no data-faithfulness enum fits
     "Skip-family prompts carry the required-check Pending caveat": "unscrubbed-or-disclosure-risk",  # a skip lever shipped without the Pending warning can block merges — a missing mandatory disclosure
     "no fileless/managed status check crowns the headline (disclosed as PR-lifetime latency)": "mis-ranked-lever",  # issue #12: a fileless PR-lifetime span crowning the merge-wait headline over the real job-groundable gate = a ranking error
+    "teams named under a finding come from the shipped map, results word for word": "fabricated-or-unsupported-finding",  # a team or result the shipped map does not carry
     # EXCLUDE — the harness names the report file, not the skill: a pure environment artifact.
     "scanned date matches the date in the filename": "tooling-or-environment",
     # TRIAGE — real-when-adjudicated defect shapes.

@@ -19656,8 +19656,103 @@ def check_bmf_runner_minute_filter(report: str, findings_path) -> Check:
                   else f"{expected} runner-minute-adding lever(s) held back"))
 
 
+# --- teams that made the same fix (references/pattern-companies.json) -------------
+_TEAMS_PREFIX = "**Teams that made this fix:**"
+_TEAMS_CATALOG = re.compile(
+    r"^(- )?\*\*Catalog \(background \+ fix recipe\):\*\* \S+#(opt\d+)--\S*$")
+_TEAMS_DASHES = re.compile("[\u2014\u2013\u2012\u2015\u2212]")
+
+
+def _team_line_at(lines: list[str], i: int) -> bool:
+    return lines[i].startswith(_TEAMS_PREFIX) or lines[i].startswith("- " + _TEAMS_PREFIX)
+
+
+def _without_team_lines(report: str) -> str:
+    """The report with every teams line (and the blank line the bold form adds)
+    removed. The other checks judge what ci-speedup measured on THIS repo; a
+    team's published result is another company's number and is checked on its
+    own by check_team_lines."""
+    lines = report.split("\n")
+    out: list[str] = []
+    for i, line in enumerate(lines):
+        if _team_line_at(lines, i):
+            if not line.startswith("- ") and out and out[-1] == "":
+                out.pop()
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def _expected_team_line(rows: list[dict]) -> str | None:
+    """The one teams line the shipped map supports for a pattern, rebuilt here
+    from the JSON on its own (this file never imports the renderer): the first
+    row with a result in full, then every other team by name, at most five and a
+    count of the rest."""
+    md = lambda t: re.sub(r"([\\\[\]*])", r"\\\1", t)
+    rows = [r for r in rows if isinstance(r, dict) and r.get("company") and r.get("playbook")]
+    if not rows:
+        return None
+    lead = next((r for r in rows if r.get("result")), None)
+    text = _TEAMS_PREFIX
+    if lead:
+        source = f" ([source]({lead['source']}))" if lead.get("source") else ""
+        result = md(lead["result"]).rstrip()
+        text += (f" **{md(lead['company'])}**, [{md(lead.get('title', ''))}]"
+                 f"({lead.get('technique', lead['playbook'])}){source}: {result}")
+        if not result.endswith((".", "!", "?")):
+            text += "."
+    others: dict[str, str] = {}
+    for r in rows:
+        if not lead or r["company"] != lead["company"]:
+            others.setdefault(r["company"], r["playbook"])
+    names = [f"[{md(n)}]({u})" for n, u in sorted(others.items(), key=lambda kv: kv[0].casefold())]
+    if len(names) > 5:
+        names = names[:5] + [f"{len(others) - 5} more"]
+    if names:
+        text += (" Also: " if lead else " ") + ", ".join(names) + "."
+    return text
+
+
+def check_team_lines(report: str) -> Check:
+    """Each "Teams that made this fix" line sits directly under a catalog link and
+    is, character for character, the line the shipped map supports for that
+    pattern: no team, number, link or word the map does not carry. The line is
+    removed before the other checks run, so this check is all that judges it."""
+    name = "teams named under a finding come from the shipped map, results word for word"
+    lines = report.split("\n")
+    found = [i for i in range(len(lines)) if _team_line_at(lines, i)]
+    if not found:
+        return Check(name, True, "no teams line in this report")
+    path = Path(__file__).resolve().parents[1] / "references" / "pattern-companies.json"
+    try:
+        patterns = json.loads(path.read_text(encoding="utf-8"))["patterns"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return Check(name, False, f"{len(found)} teams line(s) but no readable {path.name}")
+    # The renderer flattens typographic dashes after adding the line.
+    norm = lambda t: _TEAMS_DASHES.sub("-", t)
+    bad: list[str] = []
+    for i in found:
+        line = lines[i]
+        bullet = line.startswith("- ")
+        j = i - 1 if bullet else i - 2
+        m = _TEAMS_CATALOG.match(lines[j]) if j >= 0 else None
+        if not m or (not bullet and lines[i - 1] != ""):
+            bad.append(f"line {i + 1}: not directly under a catalog link")
+            continue
+        pid = m.group(2).upper()
+        expected = _expected_team_line(patterns.get(pid) or [])
+        if expected is None:
+            bad.append(f"line {i + 1} ({pid}): the shipped map names no team for {pid}")
+        elif norm(line[2:] if bullet else line) != norm(expected):
+            bad.append(f"line {i + 1} ({pid}): differs from the line the shipped map supports")
+    return Check(name, not bad,
+                 f"{len(found)} teams line(s) match the shipped map" if not bad else "; ".join(bad))
+
+
 def run_checks(report, report_path, findings_path, skill_repo, clone=None):
-    return [
+    teams = check_team_lines(report)
+    report = _without_team_lines(report)
+    return [teams,
         check_primary_section_present(report, findings_path),
         check_static_only_banner_matches_ci_shape(report, findings_path),
         check_headline_names_wall_clock(report),

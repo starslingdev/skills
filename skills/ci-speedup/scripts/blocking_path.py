@@ -44,6 +44,7 @@ if str(_DIR) not in sys.path:
 import pr_lifecycle
 from detectors import PATTERNS as _REGISTERED_PATTERNS, registered_mapping
 from installed_skill import release_suffix
+from pattern_companies import add_team_lines as _add_team_lines  # same-skill module; teams behind each pattern
 from secret_redaction import redact_secrets as _redact_secrets
 from sling_source import timing_source_cell as _timing_source_cell
 
@@ -15827,7 +15828,7 @@ def _render_static_only(doc: dict[str, Any], captured_at: str = "",
     _budget_line = _pr_sample_job_list_budget_line(doc)
     out += _data_sources_footer(doc, repo, lead=[_budget_line] if _budget_line else None)
     out += _starsling_footer()
-    return _strip_emdashes("\n".join(out))
+    return _strip_emdashes(_add_team_lines("\n".join(out)))
 
 
 # The `ClaimSet` built by the MOST RECENT `render()` call. `render()`'s signature
@@ -19067,7 +19068,7 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                "step, expand it, and search (Ctrl-F) for the verbatim strings the "
                "Audit line lists — GitHub anchors to the step, not an exact log line._")
     out += _starsling_footer()
-    return _strip_emdashes("\n".join(out))
+    return _strip_emdashes(_add_team_lines("\n".join(out)))
 
 
 # --------------------------------------------------------------------------- #

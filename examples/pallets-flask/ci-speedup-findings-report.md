@@ -116,6 +116,7 @@ A measured **structural** lever on the critical path (it IS this pole, so it's n
 - **Rollout:** the routed lever's rollout; re-measure the pole's p50 after the dominant step is attacked - the next-largest step becomes the target
 - **Failure mode:** the dominant-step remedy ranges from LOW (cache an install) to HIGH (scope a test/build, inheriting OPT70) - the candidate carries the risk of whichever specific lever its dominant category routes to
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt75--long-pole-optimize-or-relocate-the-dominant-step
+- **Teams that made this fix:** **Mastra**, [Release query results before they become a timeout](https://starsling.dev/ci-playbooks/techniques/release-query-results): The PR reports five same-commit trials per arm: job median 530s to 298s, about 44% less elapsed time. Also: [OpenClaw](https://starsling.dev/ci-playbooks/openclaw), [Stripe](https://starsling.dev/ci-playbooks/stripe).
 
 #### 🤖 Prompt for your coding agent
 
@@ -202,6 +203,7 @@ A measured **structural** lever on the critical path (it IS this pole, so it's n
 - **Rollout:** the routed lever's rollout; re-measure the pole's p50 after the dominant step is attacked - the next-largest step becomes the target
 - **Failure mode:** the dominant-step remedy ranges from LOW (cache an install) to HIGH (scope a test/build, inheriting OPT70) - the candidate carries the risk of whichever specific lever its dominant category routes to
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt75--long-pole-optimize-or-relocate-the-dominant-step
+- **Teams that made this fix:** **Mastra**, [Release query results before they become a timeout](https://starsling.dev/ci-playbooks/techniques/release-query-results): The PR reports five same-commit trials per arm: job median 530s to 298s, about 44% less elapsed time. Also: [OpenClaw](https://starsling.dev/ci-playbooks/openclaw), [Stripe](https://starsling.dev/ci-playbooks/stripe).
 
 #### 🤖 Prompt for your coding agent
 
@@ -284,6 +286,7 @@ A measured **structural** lever on the critical path (it IS this pole, so it's n
 - **Rollout:** the routed lever's rollout; re-measure the pole's p50 after the dominant step is attacked - the next-largest step becomes the target
 - **Failure mode:** the dominant-step remedy ranges from LOW (cache an install) to HIGH (scope a test/build, inheriting OPT70) - the candidate carries the risk of whichever specific lever its dominant category routes to
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt75--long-pole-optimize-or-relocate-the-dominant-step
+- **Teams that made this fix:** **Mastra**, [Release query results before they become a timeout](https://starsling.dev/ci-playbooks/techniques/release-query-results): The PR reports five same-commit trials per arm: job median 530s to 298s, about 44% less elapsed time. Also: [OpenClaw](https://starsling.dev/ci-playbooks/openclaw), [Stripe](https://starsling.dev/ci-playbooks/stripe).
 
 #### 🤖 Prompt for your coding agent
 
@@ -367,6 +370,7 @@ A measured **structural** lever on the critical path (it IS this pole, so it's n
 - **Rollout:** the routed lever's rollout; re-measure the pole's p50 after the dominant step is attacked - the next-largest step becomes the target
 - **Failure mode:** the dominant-step remedy ranges from LOW (cache an install) to HIGH (scope a test/build, inheriting OPT70) - the candidate carries the risk of whichever specific lever its dominant category routes to
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt75--long-pole-optimize-or-relocate-the-dominant-step
+- **Teams that made this fix:** **Mastra**, [Release query results before they become a timeout](https://starsling.dev/ci-playbooks/techniques/release-query-results): The PR reports five same-commit trials per arm: job median 530s to 298s, about 44% less elapsed time. Also: [OpenClaw](https://starsling.dev/ci-playbooks/openclaw), [Stripe](https://starsling.dev/ci-playbooks/stripe).
 
 #### 🤖 Prompt for your coding agent
 
@@ -448,6 +452,7 @@ A measured **structural** lever on the critical path (it IS this pole, so it's n
 - **Rollout:** the routed lever's rollout; re-measure the pole's p50 after the dominant step is attacked - the next-largest step becomes the target
 - **Failure mode:** the dominant-step remedy ranges from LOW (cache an install) to HIGH (scope a test/build, inheriting OPT70) - the candidate carries the risk of whichever specific lever its dominant category routes to
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt75--long-pole-optimize-or-relocate-the-dominant-step
+- **Teams that made this fix:** **Mastra**, [Release query results before they become a timeout](https://starsling.dev/ci-playbooks/techniques/release-query-results): The PR reports five same-commit trials per arm: job median 530s to 298s, about 44% less elapsed time. Also: [OpenClaw](https://starsling.dev/ci-playbooks/openclaw), [Stripe](https://starsling.dev/ci-playbooks/stripe).
 
 #### 🤖 Prompt for your coding agent
 
@@ -554,6 +559,7 @@ _Schedule burn is counted only on event=schedule runs whose head_sha repeats con
 - **Source block:** `runner_minute_spine` matched 1 row for `.github/workflows/lock.yaml`; current measured cost spine for those rows is 3.200 raw min/mo, 30.000 rounded-up min/mo. The saving is credited in raw minutes; the rounded-up figure rounds each job up to a whole minute.
 - **Guardrail:** Confirm the cron cadence is not an operational SLA; prefer widening the interval only for cleanup/triage/build jobs where delayed execution is acceptable.
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt36--cron-schedule-too-frequent
+- **Teams that made this fix:** [OpenClaw](https://starsling.dev/ci-playbooks/openclaw).
 
 #### 🤖 Prompt for your coding agent
 
@@ -614,6 +620,8 @@ failure mode and how you have guarded it before shipping.
 **Activity:** 0 runs in 30 days · most recent 2026-02-19.
 **Evidence:** workflow triggers on push but declares no `paths:`/`paths-ignore:` filter (the `on:` block below has no `paths:` key).
 **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt32--missing-pathspaths-ignore-on-expensive-workflows
+
+**Teams that made this fix:** [Anthropic](https://starsling.dev/ci-playbooks/anthropic), [Mastra](https://starsling.dev/ci-playbooks/mastra), [OpenClaw](https://starsling.dev/ci-playbooks/openclaw), [Shopify](https://starsling.dev/ci-playbooks/shopify), [Stripe](https://starsling.dev/ci-playbooks/stripe).
 
 #### 🤖 Prompt for your coding agent
 
@@ -679,6 +687,8 @@ failure mode and how you have guarded it before shipping.
 **Activity:** 37 runs in 30 days · most recent 2026-07-22.
 **Evidence:** expensive job `tests` (matrix) runs on every PR that changes the workflow's filtered `paths:` including drafts - no `if: github.event.pull_request.draft == false` gate
 **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt33--no-draft-pr-gating-on-expensive-jobs
+
+**Teams that made this fix:** [Shopify](https://starsling.dev/ci-playbooks/shopify), [Uber](https://starsling.dev/ci-playbooks/uber).
 
 #### 🤖 Prompt for your coding agent
 
