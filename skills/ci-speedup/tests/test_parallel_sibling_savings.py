@@ -356,3 +356,200 @@ def test_matrix_shared_fix_counts_prs_where_a_different_leg_wins():
                        if "change that speeds *every* leg at once" in line)
     assert "up to 6m 00s on 10 of 10 PRs" in matrix_note
     assert "0 on 5 of 10 PRs" not in matrix_note
+
+
+# The better-auth/better-auth shape (live eval, 2026-12-05): `e2e.yml` holds a
+# plain job named `Integration test` AND a matrix job named
+# `${{ matrix.packages }} Integration Test`. OPT25 groups the matrix legs by
+# their shared suffix, so its `affected_jobs` is the family label
+# `Integration Test`, which differs from the plain job only by case.
+_E2E = ".github/workflows/e2e.yml"
+_PRISMA = "@better-auth-test/prisma-adapter Integration Test"
+_CHAIN_BOTTOM = (
+    "> **Bottom line.** Long pole 1, `prisma-adapter Integration Test`, has P50 "
+    "**3m 15s**. A typical PR waits **3m 49s** for the `prisma-adapter Integration "
+    "Test` → `e2e` chain to finish - the members run in sequence, so fixing the "
+    "whole chain is worth up to **~{win}** of merge wait before the next-longest "
+    "competing path gates instead (median of the per-PR headroom; per-member "
+    "headroom varies - see the drill-downs below).")
+_SINGLE_BOTTOM = (
+    "> **Bottom line.** A typical PR waits **3m 15s** for all checks to finish. "
+    "The biggest single measured win is **~{win}** off the slowest fixable check, "
+    "`prisma-adapter Integration Test`.")
+
+
+def _homonym_matrix_split(bottom: str, *, prisma_s: float = 195.0):
+    """Report text, `pr_critical_path` and findings for the homonym shape.
+
+    The plain `Integration test` check runs 3s behind the prisma leg, while
+    the prisma leg runs `prisma_s - 161` ahead of its slowest real sibling.
+    Both poles' rendered splits are in the report, so only the bound on the
+    Bottom-line win decides the verdict.
+    """
+    populations = [
+        [0.1, [[_PRISMA, prisma_s], ["Integration test", 192.0], ["typecheck", 161.0]]]
+        for _ in range(10)
+    ]
+    prisma_gap = bp._clock(prisma_s - 192.0)
+    report = "\n".join([
+        bottom,
+        "",
+        "## 🟠 Long pole 1: `e2e.yml` ▸ `prisma-adapter Integration Test` - 3m 15s",
+        f"Per-PR split: up to {prisma_gap} on 10 of 10 PRs.",
+        "## 🟠 Long pole 2: `e2e.yml` ▸ `Integration test` - 3m 12s",
+        "Per-PR split: 0 on 10 of 10 PRs where `prisma-adapter Integration Test` runs.",
+    ])
+    cp = {
+        "critical_path_check": _PRISMA,
+        "populations": populations,
+        "population_check_runs_complete": [True] * 10,
+        "checks": [
+            {"name": _PRISMA, "p50_s": prisma_s, "present_on": 10, "workflow_file": _E2E},
+            {"name": "Integration test", "p50_s": 192.0, "present_on": 10,
+             "workflow_file": _E2E},
+            {"name": "typecheck", "p50_s": 161.0, "present_on": 10,
+             "workflow_file": ".github/workflows/ci.yml"},
+        ],
+        # Per PR: the chain (prisma leg then the `e2e` gate job) against the
+        # next-longest competing path. Median headroom: 34s.
+        "chain_facts": [
+            {"chain": [_PRISMA, "e2e"], "chain_s": 229.0, "runner_up_s": 195.0,
+             "member_spans_s": {_PRISMA: 195.0, "e2e": 34.0}}
+            for _ in range(10)
+        ],
+    }
+    data = {
+        "pr_critical_path": cp,
+        "workflow_job_graph": {_E2E: {
+            "integration": {"name": "Integration test"},
+            "adapter-integration": {"name": "${{ matrix.packages }} Integration Test",
+                                    "matrix": True},
+        }},
+        "findings": [{
+            "id": "opt25", "pattern": "OPT25", "workflow_file": _E2E,
+            "affected_jobs": ["Integration Test"], "wall_clock_p50_s": 33.5,
+        }],
+    }
+    return report, cp, data
+
+
+def test_chain_bottom_line_is_bounded_by_chain_headroom_not_a_homonym_check():
+    """A chain Bottom line sizes the whole `needs:` chain against the next
+    competing path. Its bound is that chain headroom (median per-PR
+    `chain_s - runner_up_s`), never one check's per-PR sibling floor, and never
+    a finding that only happens to sit within 0.5s of it. Live miss
+    2026-12-05: the verifier bound ~34s to the plain `Integration test` check
+    (3s of headroom) through OPT25's case-folded family label, stayed red, and
+    the close correctly dropped the save option."""
+    vr = _verify_report()
+    report, cp, data = _homonym_matrix_split(_CHAIN_BOTTOM.format(win="34s"))
+    check = vr._verify_per_pr_floor_split("split", report, cp, data)
+    assert check is not None and check.ok, check and check.detail
+
+
+def test_chain_bottom_line_above_its_chain_headroom_still_fails():
+    vr = _verify_report()
+    report, cp, data = _homonym_matrix_split(_CHAIN_BOTTOM.format(win="50s"))
+    check = vr._verify_per_pr_floor_split("split", report, cp, data)
+    assert check is not None and not check.ok
+    assert "chain headroom" in check.detail
+
+
+def test_affected_job_resolution_does_not_case_fold_onto_a_different_check():
+    """`Integration Test` (OPT25's family label) is not the check
+    `Integration test`. Case-folding them bound a single-check Bottom line to
+    the wrong pole; the bound must come from the critical-path check."""
+    vr = _verify_report()
+    report, cp, data = _homonym_matrix_split(
+        _SINGLE_BOTTOM.format(win="34s"), prisma_s=226.0)
+    data["findings"][0]["wall_clock_p50_s"] = 34.0
+    check = vr._verify_per_pr_floor_split("split", report, cp, data)
+    assert check is not None and check.ok, check and check.detail
+    # Still a live bound: a win past the prisma leg's 34s headroom fails.
+    report, cp, data = _homonym_matrix_split(
+        _SINGLE_BOTTOM.format(win="40s"), prisma_s=226.0)
+    data["findings"][0]["wall_clock_p50_s"] = 40.0
+    check = vr._verify_per_pr_floor_split("split", report, cp, data)
+    assert check is not None and not check.ok
+
+
+def _chain_bottom_with_commit_work(chain_win: str, work_saving_s: float) -> str:
+    """The chain Bottom line as the renderer emits it when a queue/work commit
+    wall is stamped: the chain framing is kept and the full-wait decomposition,
+    with its own "biggest credited code finding removes **~X**" figure, is
+    appended after it."""
+    commit = bp._commit_wait_bottom_line(
+        {"p50_s": 400.0, "queue_p50_s": 60.0},
+        [{"pattern": "OPT25", "wall_clock_p50_s": work_saving_s}])
+    prefix = "> **Bottom line.** "
+    assert commit.startswith(prefix) and "biggest credited code finding" in commit
+    return _CHAIN_BOTTOM.format(win=chain_win) + " " + commit[len(prefix):]
+
+
+def test_chain_bottom_line_bound_reads_the_chain_figure_not_the_appended_work_win():
+    """A correct ~34s chain claim passes even when the appended commit-work
+    figure (50s) is larger than the chain headroom."""
+    vr = _verify_report()
+    report, cp, data = _homonym_matrix_split(_chain_bottom_with_commit_work("34s", 50.0))
+    check = vr._verify_per_pr_floor_split("split", report, cp, data)
+    assert check is not None and check.ok, check and check.detail
+
+
+def test_chain_bottom_line_overclaim_is_not_masked_by_the_appended_work_win():
+    """A ~50s chain claim over its 34s headroom fails even when the appended
+    commit-work figure (20s) is within the headroom."""
+    vr = _verify_report()
+    report, cp, data = _homonym_matrix_split(_chain_bottom_with_commit_work("50s", 20.0))
+    check = vr._verify_per_pr_floor_split("split", report, cp, data)
+    assert check is not None and not check.ok
+    assert "chain headroom" in check.detail and "50s" in check.detail
+
+
+def _chain_member_pole_without_split(win: str):
+    """Live eval 2026-12-05 (b19fe34): the stamped critical-path check is the
+    chain's first member, so its pole renders the chain-stage note and no
+    per-PR split, while a later pole renders its own split."""
+    report, cp, data = _homonym_matrix_split(_CHAIN_BOTTOM.format(win=win))
+    lines = [line for line in report.splitlines()
+             if not line.startswith("Per-PR split: up to")]
+    idx = lines.index(next(line for line in lines if "Long pole 1" in line))
+    lines.insert(idx + 1, "> **What a change here can buy (wall-clock):** this is stage 1 "
+                          "of the chain; fixing the whole chain is worth up to **~34s**.")
+    return "\n".join(lines), cp, data
+
+
+def test_chain_member_crown_without_its_own_split_is_bounded_by_chain_headroom():
+    vr = _verify_report()
+    report, cp, data = _chain_member_pole_without_split("34s")
+    check = vr._verify_per_pr_floor_split("split", report, cp, data)
+    assert check is not None and check.ok, check and check.detail
+
+
+def test_chain_member_crown_without_its_own_split_still_fails_an_overclaim():
+    vr = _verify_report()
+    report, cp, data = _chain_member_pole_without_split("50s")
+    check = vr._verify_per_pr_floor_split("split", report, cp, data)
+    assert check is not None and not check.ok
+    assert "chain headroom" in check.detail
+
+
+def test_chain_member_crown_with_a_wrong_rendered_split_still_fails():
+    """When the stamped chain member does render a split, it must still match."""
+    vr = _verify_report()
+    report, cp, data = _homonym_matrix_split(_CHAIN_BOTTOM.format(win="34s"))
+    report = report.replace("Per-PR split: up to 3s on 10 of 10 PRs.",
+                            "Per-PR split: up to 9s on 10 of 10 PRs.")
+    check = vr._verify_per_pr_floor_split("split", report, cp, data)
+    assert check is not None and not check.ok
+    assert "disagrees with populations" in check.detail
+
+
+def test_non_member_stamp_without_its_split_still_fails_under_a_chain_bottom_line():
+    """Only a chain member is exempt from rendering its own split."""
+    vr = _verify_report()
+    report, cp, data = _chain_member_pole_without_split("34s")
+    for fact in cp["chain_facts"]:
+        fact["chain"] = ["other-stage", "e2e"]
+    check = vr._verify_per_pr_floor_split("split", report, cp, data)
+    assert check is not None and not check.ok
+    assert "disagrees with populations" in check.detail

@@ -1,0 +1,1 @@
+- **2026-12-02** — Use plain check names when describing progress on a captured job log, keep gap-fill covering every unmatched long pole, and keep progress lines free of internal terms (#553).

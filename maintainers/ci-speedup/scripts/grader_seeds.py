@@ -77,6 +77,7 @@ TRIAGE_ALLOWLIST = {
     "data basis disclosed; coverage gaps named, not silent": AUTO_SEED,                             # check_coverage_disclosed
     "PR gate sample stop reason matches its bounded collection facts": AUTO_SEED,                  # check_pr_sample_stop_reason
     "workflows missing from the sample are NAMED in the report": AUTO_SEED,                         # check_run_list_gaps_named
+    "timing source row matches findings.timing_sources": AUTO_SEED,                                 # check_timing_source_row (#562)
     "required-check advice is backed by both protection reads": AUTO_SEED,                         # check_required_check_advice_proof
     "report uses ASCII hyphens only (no em/en/figure/bar/minus dash)": AUTO_SEED,                   # check_no_typographic_dashes
     "PR lifecycle block is consistent with its own shares": AUTO_SEED,                              # check_pr_lifecycle_block
@@ -86,11 +87,13 @@ TRIAGE_ALLOWLIST = {
     "every data-driven finding carries a measured signal (no unsupported claims)": AUTO_SEED,       # check_data_driven_have_signal
     "OPT13 build-in-script findings retain measured safety provenance": AUTO_SEED,
     "OPT106 runtime-loader findings retain measured pole provenance": AUTO_SEED,
+    "test schema-build evidence matches the captured job": AUTO_SEED,       # check_test_schema_build
     "report drills every gating pole, each with a hand-off prompt": AUTO_SEED,                      # check_speed_poles_complete
     "aggregation-gate poles tell the upstream story, never an optimize-this prompt": AUTO_SEED,    # check_aggregation_gate_poles_never_prescribe
     "each rendered pole's drill belongs to its own job (no cross-job log leak)": AUTO_SEED,         # check_pole_drill_belongs_to_its_job
     "every pole that cites the Audit link renders its own Audit line": AUTO_SEED,                   # check_pole_audit_link_reference_resolves
     "every 🤖 gap-fill evidence line is verbatim from the captured job log (issue #106)": AUTO_SEED,  # check_gap_fill_evidence_grounded
+    "long-pole start-delay stages re-derive from findings.json (#542)": AUTO_SEED,  # check_start_delay_stages_match_findings
     "a pole with no known root-cause pattern carries a gap-fill analysis": AUTO_SEED,             # check_no_root_cause_pole_is_gap_filled
     "no spine-dropped check is also framed on the merge-gating critical path": AUTO_SEED,           # check_dropped_check_not_framed_on_path
     "no spine-demoted pole carries the typical-gate framing (prompt / Contents)": AUTO_SEED,        # check_demoted_pole_not_framed_typical_gate
@@ -166,6 +169,7 @@ TRIAGE_ALLOWLIST = {
     "the fetch plan matches its call sites (no unconsumed prefetches)": AUTO_SEED,                # check_prefetch_plan_consumed
     "Skip-family prompts carry the required-check Pending caveat": AUTO_SEED,                     # check_skip_family_prompts_carry_pending_caveat (PR-S3)
     "no fileless/managed status check crowns the headline (disclosed as PR-lifetime latency)": AUTO_SEED,  # check_headline_basis_excludes_fileless (issue #12)
+    "teams named under a finding come from the shipped map, results word for word": AUTO_SEED,  # check_team_lines
     # EXCLUDE — the harness names the report file, not the skill (a pure run artifact).
     "scanned date matches the date in the filename": EXCLUDE,                                       # check_date_matches_filename
     # TRIAGE — can fire on the AUDITED repo's own content, or on a dirty / unmerged-branch checkout.
@@ -216,6 +220,7 @@ CHECK_CLASS = {
     "data basis disclosed; coverage gaps named, not silent": "coverage-gap-dead-end",     # exact match (the spec's own no-silent-drop framing)
     "PR gate sample stop reason matches its bounded collection facts": "coverage-gap-dead-end",  # the stated sampling boundary disagrees with its collection facts
     "workflows missing from the sample are NAMED in the report": "coverage-gap-dead-end",  # a workflow that vanished from the sample rendering as measured
+    "timing source row matches findings.timing_sources": "fabricated-or-unsupported-finding",  # #562: the report names a timing source the findings do not record
     "required-check advice is backed by both protection reads": "fabricated-or-unsupported-finding",  # off-PR advice without both source reads is an unsupported authorization claim
     "report uses ASCII hyphens only (no em/en/figure/bar/minus dash)": "other",           # pure formatting, no semantic root-cause fits
     "PR lifecycle block is consistent with its own shares": "fabricated-or-unsupported-finding",  # a headline or share the block's own numbers do not support
@@ -225,11 +230,13 @@ CHECK_CLASS = {
     "every data-driven finding carries a measured signal (no unsupported claims)": "estimated-not-measured",  # exact match
     "OPT13 build-in-script findings retain measured safety provenance": "fabricated-or-unsupported-finding",
     "OPT106 runtime-loader findings retain measured pole provenance": "fabricated-or-unsupported-finding",
+    "test schema-build evidence matches the captured job": "fabricated-or-unsupported-finding",
     "report drills every gating pole, each with a hand-off prompt": "missing-second-pole-or-finding",  # a required pole/finding is missing
     "aggregation-gate poles tell the upstream story, never an optimize-this prompt": "prescribed-a-fix",  # an "optimize this step" prompt over a `needs:`-only success sink that runs no work
     "each rendered pole's drill belongs to its own job (no cross-job log leak)": "fabricated-or-unsupported-finding",  # a drill misattributed to the wrong job's evidence
     "every pole that cites the Audit link renders its own Audit line": "fabricated-or-unsupported-finding",  # a prompt points at an Audit link the pole does not render
     "every 🤖 gap-fill evidence line is verbatim from the captured job log (issue #106)": "fabricated-or-unsupported-finding",  # a quoted evidence line not in the captured log = a fabricated/altered quote
+    "long-pole start-delay stages re-derive from findings.json (#542)": "fabricated-or-unsupported-finding",  # a start offset or upstream ceiling absent from findings is unsupported
     "a pole with no known root-cause pattern carries a gap-fill analysis": "coverage-gap-dead-end",  # exact match: a pole shipped with no root cause while its log was in hand
     "no spine-dropped check is also framed on the merge-gating critical path": "mis-ranked-lever",  # spine/critical-path framing error
     "no spine-demoted pole carries the typical-gate framing (prompt / Contents)": "mis-ranked-lever",  # a demoted pole framed as the typical gate = a ranking-framing error
@@ -304,6 +311,7 @@ CHECK_CLASS = {
     "the fetch plan matches its call sites (no unconsumed prefetches)": "other",  # a drifted prefetch plan wasted API budget; a collection-orchestration bug, no data-faithfulness enum fits
     "Skip-family prompts carry the required-check Pending caveat": "unscrubbed-or-disclosure-risk",  # a skip lever shipped without the Pending warning can block merges — a missing mandatory disclosure
     "no fileless/managed status check crowns the headline (disclosed as PR-lifetime latency)": "mis-ranked-lever",  # issue #12: a fileless PR-lifetime span crowning the merge-wait headline over the real job-groundable gate = a ranking error
+    "teams named under a finding come from the shipped map, results word for word": "fabricated-or-unsupported-finding",  # a team or result the shipped map does not carry
     # EXCLUDE — the harness names the report file, not the skill: a pure environment artifact.
     "scanned date matches the date in the filename": "tooling-or-environment",
     # TRIAGE — real-when-adjudicated defect shapes.
