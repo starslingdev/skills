@@ -377,14 +377,37 @@ class _StubbedGh(cr.GhClient):
         return self.bodies.get(endpoint)
 
 
+class _BFinishesFirstGh(_StubbedGh):
+    """Holds the live fetch of "a" until "b" has been fetched, so the wave completes in
+    the REVERSE of plan order — deterministically, instead of only on a loaded machine.
+    (Bounded wait: with a pool width of 1 the fetches run serially and this just times
+    out, never hangs.)"""
+
+    def __init__(self, bodies: dict[str, object] | None = None) -> None:
+        super().__init__(bodies)
+        self._b_fetched = threading.Event()
+
+    def _json_live(self, endpoint: str, allow_missing: bool = False):
+        if endpoint == "a":
+            self._b_fetched.wait(timeout=5)
+        result = super()._json_live(endpoint, allow_missing)
+        if endpoint == "b":
+            self._b_fetched.set()
+        return result
+
+
 def test_prefetched_response_is_served_without_a_second_call():
-    c = _StubbedGh({"a": {"v": 1}, "b": {"v": 2}})
+    # A wave is fetched concurrently, so the order the live calls COMPLETE in is not part
+    # of the contract (`prefetch_json` is order-insensitive). What is: each response is
+    # parked under its own endpoint, and consuming it costs no second call. Force the
+    # completion order to flip so a buffer that keyed on completion order would fail here.
+    c = _BFinishesFirstGh({"a": {"v": 1}, "b": {"v": 2}})
     c.prefetch_json(["a", "b"])
     assert c.queries == 2
     assert c.json("a") == {"v": 1}
     assert c.json("b") == {"v": 2}
     assert c.queries == 2                  # served from the buffer, not re-fetched
-    assert c.live == ["a", "b"]
+    assert sorted(c.live) == ["a", "b"]    # each fetched exactly once, in any order
 
 
 def test_prefetch_consumption_is_pop_once_so_the_call_count_is_unchanged():

@@ -1,0 +1,1 @@
+- **2026-12-02** — Grade the user-facing close in the public CI audit eval (#554).
