@@ -27,6 +27,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import json
 import logging
@@ -8812,7 +8813,7 @@ _DETECTORS = registered_mapping((
 # The pre-registry catalog, including declarative and manual rows. Remove an
 # old id when it is migrated. New ids are owned by their own module.
 _LEGACY_PATTERN_IDS = frozenset(
-    f"OPT{number}" for number in range(1, 115) if number not in (10, 23, 67, 92, 95, 99))
+    f"OPT{number}" for number in range(1, 115) if number not in (10, 13, 23, 67, 92, 95, 99))
 
 
 def validate_pattern_ownership(catalog_ids: set[str],
@@ -9728,7 +9729,13 @@ def _read_test_runner_isolation(root: Path) -> dict[str, Any]:
     still on. Never raises: whatever the read hits, the rest of the scan must
     run, so an unexpected failure yields a block the consumer withholds on."""
     try:
-        return _read_test_runner_isolation_unguarded(root)
+        from pytest_startup import read_config as _read_pytest_startup_config
+
+        isolation = _read_test_runner_isolation_unguarded(root)
+        pytest_config = _read_pytest_startup_config(root)
+        if pytest_config:
+            isolation["pytest"] = pytest_config
+        return isolation
     except Exception as e:  # noqa: BLE001 — fail closed, never take the scan down
         # NEVER silently: a crashed reader and a genuinely huge monorepo both
         # withhold the lever, and without this line they are indistinguishable —
@@ -10730,10 +10737,9 @@ def _tal_pnpm_catalogs_read(root: Path) -> "tuple[dict[str, dict[str, str]], boo
     return out, bad
 
 
-# The packages whose declared versions OPT84 reads: the tools it can swap, the
-# targets that mean "already swapped", and the recipe-only rows' tools.
+# Read declared tool versions once for both OPT84 and local Vitest guidance.
 _TAL_TOOL_PACKAGES = ("typescript", "prettier", "oxfmt", "oxlint", "eslint",
-                      "@babel/core", "@swc/core", "webpack", "next")
+                      "@babel/core", "@swc/core", "webpack", "next", "vitest")
 _TAL_PRETTIER_PLUGIN_RE = re.compile(
     r"^(?:prettier-plugin-[\w.-]+|@[\w.-]+/prettier-plugin(?:-[\w.-]+)?)$")
 _TAL_CONFIG_FILE_RE = re.compile(
@@ -10910,6 +10916,75 @@ def _tal_prettier_config_plugins(folder: Path, rel_dir: str, present: list[str],
             continue                        # an empty config sets nothing
         _take(obj, _rel(name))
     return found, sorted(set(unread))
+
+
+_VITEST_LOCAL_MIN_VERSION = "5.1.0"
+_AGENT_INSTRUCTION_NAMES = (
+    "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md", ".cursorrules",
+)
+_AGENT_INSTRUCTION_BYTES = 128 * 1024  # report-defaults: internal
+
+
+def _vitest_local_version_supported(spec: Any) -> bool:
+    """Require a lower bound that already includes the Vitest flag."""
+    if not isinstance(spec, str):
+        return False
+    match = re.fullmatch(
+        r"(?:[~^=]|>=)?[ \t]*v?(0|[1-9][0-9]{0,8})(?:\.(0|[1-9][0-9]{0,8}))?"
+        r"(?:\.(0|[1-9][0-9]{0,8}))?(?:\+[\w.-]+)?",
+        spec.strip(),
+    )
+    minimum = tuple(map(int, _VITEST_LOCAL_MIN_VERSION.split(".")))
+    return bool(match and tuple(int(part or 0) for part in match.groups()) >= minimum)
+
+
+def _local_vitest_instruction(root: Path, directory: Path) -> str | None:
+    """Return a readable instruction file if none in this scope already names the flag."""
+    paths = []
+    for scope in (directory, *directory.parents):
+        if not scope.is_relative_to(root):
+            break
+        for name in _AGENT_INSTRUCTION_NAMES:
+            path = scope / name
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return None
+            if not _inside_scan_root(path) or not path.is_file():
+                return None
+            try:
+                with path.open("rb") as source:
+                    raw = source.read(_AGENT_INSTRUCTION_BYTES + 1)
+                if len(raw) > _AGENT_INSTRUCTION_BYTES:
+                    return None
+                text = raw.decode("utf-8-sig")
+            except (OSError, UnicodeError):
+                return None
+            if "--since-last-run" in text:
+                return None
+            paths.append(path)
+    return paths[0].relative_to(root).as_posix() if paths else None
+
+
+def _agent_local_vitest_loop(root: Path, version_facts: dict) -> list[dict[str, str]]:
+    versions = version_facts.get("tool_versions") or {}
+    directories = sorted(directory for directory, tools in versions.items() if "vitest" in tools)
+    if not directories:
+        return []
+
+    from collect_runs import _opt84_version
+
+    choices = []
+    for directory in directories:
+        spec = _opt84_version(version_facts, directory, "vitest")
+        if not _vitest_local_version_supported(spec):
+            continue
+        instructions = _local_vitest_instruction(root, root / directory)
+        if instructions:
+            choices.append({"directory": directory or ".", "version": spec, "instructions": instructions})
+    return choices
 
 
 def _read_type_aware_lint(root: Path) -> dict[str, Any]:
@@ -11821,14 +11896,14 @@ _OPT25_POSITIONAL_SIZE_NOTE = (
     "saving is unsized until CI per-test timings measure the imbalance")
 
 _OPT25_JS_SHARD_FIX = (
-    "Record per-file durations from CI with Vitest's JSON reporter or Jest's --json "
-    "and upload the results from every shard. In the custom sequencer's shard() sort "
-    "longest first, break ties by path, and assign each file to the lightest shard "
-    "using recorded time or an estimate for a new file. Refresh the committed "
-    "timings on a schedule from full default-branch runs, averaging old and new "
-    "timings; PRs only read them. For every shard count, verify that the union is "
-    "the full test file list with no duplicates. Split any single file that exceeds "
-    "the per-shard target at the atomic-unit level.")
+    "Record per-file durations from every CI shard with Vitest's JSON reporter, "
+    "Jest's --json or Bun's --update-timings. Pack files longest first by measured "
+    "weight with a stable path tie-break, using a custom Vitest/Jest sequencer, or "
+    "pass Bun --timings so it cuts shards by recorded time. Update each weight "
+    "after every complete default-branch run with w = (w + new) / 2. Resolve "
+    "one timing record by commit or immutable artifact ID in a planner and "
+    "share it across every shard. Verify that every test appears in exactly one shard. Split any "
+    "file that exceeds the per-shard target at the atomic-unit level.")
 _OPT25_JS_SHARD_UNSIZED = "the effect of repartitioning on shard timeouts and reruns was not measured"
 _OPT25_MATRIX_REF_RE = re.compile(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}")
 # `npm test` / `npm t` / `pnpm test` / `yarn test` run the package's `test`
@@ -11913,7 +11988,11 @@ def _opt25_js_sequencer_source(root: Path, config: Path, text: str,
 def _opt25_js_shard_order(root: Path, cwd: str, tokens: list[str]) -> str | None:
     tool, *args = tokens
     runner = tool.rsplit("/", 1)[-1].split("@", 1)[0]
-    if runner not in ("jest", "vitest") or (
+    if runner == "bun":
+        if args[:1] != ["test"]:
+            return None
+        args = args[1:]
+    elif runner not in ("jest", "vitest") or (
             runner == "vitest" and args[:1] in (["list"], ["bench"], ["related"])):
         return None
     flags = {}
@@ -11927,6 +12006,17 @@ def _opt25_js_shard_order(root: Path, cwd: str, tokens: list[str]) -> str | None
                                "--workspace", "--testSequencer", "--sequence.sequencer",
                                "--help", "--version", "--listTests", "-h", "-v"}):
         return None
+    if runner == "bun":
+        # `--timings` makes Bun cut shards by recorded time; a bunfig that
+        # mentions timings may do the same, so neither is the default order.
+        bunfig = root / cwd / "bunfig.toml"
+        try:
+            configured = "timings" in bunfig.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            configured = False
+        return ("the runner's default file assignment"
+                if not (flags.keys() & {"--config", "-c", "--cwd", "--timings"}
+                        or configured) else None)
     directory = root / cwd
     explicit = flags.get("--config", flags.get("-c"))
     stems = ("vitest.config", "vite.config") if runner == "vitest" else ("jest.config",)
@@ -12022,6 +12112,109 @@ def _detect_opt25_builtin_shards(doc: dict, raw: str, root: Path,
                 break
             else:
                 continue
+            break
+    return hits
+
+
+# A file name that holds recorded test times (`test-timings.json`,
+# pytest-split's `.test_durations`). Matched against the fetched file's own
+# name only, so a `--timings` flag elsewhere on the line or a model's
+# `weights.bin` is not a timing record.
+_OPT25_TIMING_RECORD_RE = re.compile(
+    r"(?:timings?|durations?|test[-_]?times)(?![a-z])", re.I,
+)
+_OPT25_TIMING_REF_RE = re.compile(
+    r"/(?:main|master|latest|HEAD)/|/refs/heads/", re.I,
+)
+# Expressions that name the repository or host, not the revision: a URL built
+# from them still reads a moving branch when its literal path says so.
+_OPT25_REPO_EXPR_RE = re.compile(
+    r"\$\{\{\s*github\.(?:repository|repository_owner|server_url"
+    r"|event\.repository\.(?:name|full_name|owner\.login))\s*\}\}"
+    r"|\$\{?GITHUB_(?:REPOSITORY_OWNER|REPOSITORY|SERVER_URL)\b\}?",
+)
+
+
+def _opt25_names_timing_record(path: str) -> bool:
+    name = re.split(r"[?#]", path, maxsplit=1)[0].rstrip("/").rsplit("/", 1)[-1]
+    return bool(_OPT25_TIMING_RECORD_RE.search(name))
+
+
+def _opt25_mutable_timing_download(step: dict) -> str | None:
+    """The literal text of a step that fetches a moving timing record, else None."""
+    if "matrix." in str(step.get("if") or ""):
+        return None  # only some legs fetch, so the legs cannot disagree
+    uses = str(step.get("uses") or "")
+    action = uses.split("@", 1)[0].casefold()
+    inputs = step.get("with")
+    if action == "dawidd6/action-download-artifact" and isinstance(inputs, dict):
+        name = inputs.get("name")
+        if (isinstance(name, str) and _OPT25_TIMING_RECORD_RE.search(name)
+                and not inputs.get("run_id") and not inputs.get("run_number")
+                and not inputs.get("commit")
+                and not inputs.get("pr") and inputs.get("event") != "pull_request"):
+            return uses
+    if action in {"actions/cache", "actions/cache/restore"} and isinstance(inputs, dict):
+        paths = str(inputs.get("path") or "").splitlines()
+        if (inputs.get("restore-keys")
+                and any(_opt25_names_timing_record(p.strip()) for p in paths)):
+            return uses  # a prefix restore takes whichever entry is newest
+    for line in _run(step).splitlines():
+        command = line.strip()
+        if (re.match(r"^gh\s+run\s+download\b", command)
+                and _OPT25_TIMING_RECORD_RE.search(command)
+                and re.search(r"\$\(\s*gh\s+run\s+list\b", command)):
+            return "gh run download"
+        if not re.match(r"^(?:curl|wget)\s+", command):
+            continue
+        tokens = command.split()
+        output = next((tokens[i + 1] for i, token in enumerate(tokens[:-1])
+                       if token in {"-o", "--output", "-O", "--output-document"}), "")
+        for url in re.findall(r"https?://[^\s'\"<>]+",
+                              _OPT25_REPO_EXPR_RE.sub("repo", command)):
+            if "${" in url or "$(" in url:
+                continue  # the revision may come from a pinned expression
+            if (_OPT25_TIMING_REF_RE.search(url)
+                    and (_opt25_names_timing_record(url)
+                         or _opt25_names_timing_record(output.strip("'\"")))):
+                return command  # the raw line, so the finding points at it
+    return None
+
+
+def _detect_opt25_mutable_shard_timings(doc: dict, raw: str) -> list[Hit]:
+    """A sharded job must not resolve a mutable timing record in each leg."""
+    hits: list[Hit] = []
+    for name, job in _jobs_from_doc(doc).items():
+        strategy = job.get("strategy")
+        matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+        if not isinstance(matrix, dict) or not (any(
+            str(axis).lower() in {"shard", "shards", "partition", "partitions", "group"}
+            and isinstance(values, list) and len(values) > 1
+            for axis, values in matrix.items()
+        ) or (_matrix_shard_leg_count(job) or 0) > 1):
+            continue
+        for step in _steps(job):
+            marker = _opt25_mutable_timing_download(step)
+            if marker is None:
+                continue
+            reason = "the scan did not measure a difference in shard work"
+            hits.append(Hit(
+                line=_line_of_in_job(raw, name, marker),
+                affected_jobs=[name], match_text=marker,
+                evidence=f"Each leg of job `{name}` independently downloads a mutable test timing record.",
+                facts={
+                    "mutable_shard_timings_static": True, "pattern_class": "static",
+                    "fix_strategy": (
+                        "In one planner job, pin one timing record by commit or immutable artifact "
+                        "ID and pass that same reference to every shard. Check that the union of "
+                        "their test lists is complete and each test appears once."
+                    ),
+                    "runner_min_unsized_reason": reason,
+                    "runner_min_saving": None, "wall_clock_p50_s": None,
+                    "size_note": f"runner-minute saving: unsized ({reason})",
+                    "tier": 2, "realization": "none",
+                },
+            ))
             break
     return hits
 
@@ -13542,6 +13735,7 @@ def scan(root: Path, catalog_path: Path, default_branch: str | None = None) -> d
     # repeated-analysis form follows `pnpm knip:json` into them), read once and
     # reused for the `type_aware_lint` block below.
     type_aware_lint = _read_type_aware_lint(root)
+    agent_local_loop = _agent_local_vitest_loop(root.resolve(), type_aware_lint)
 
     # OPT91's Xcode flavor reads the project's own xcconfig/pbxproj settings
     # once: a project that already disables the index store or pins its
@@ -13710,6 +13904,8 @@ def scan(root: Path, catalog_path: Path, default_branch: str | None = None) -> d
     opt25_source_hits.extend(("OPT25", rel, hit) for rel, doc, raw in parsed
                              for hit in _detect_opt25_builtin_shards(
                                  doc, raw, root, type_aware_lint))
+    opt25_source_hits.extend(("OPT25", rel, hit) for rel, doc, raw in parsed
+                             for hit in _detect_opt25_mutable_shard_timings(doc, raw))
     for pat, source_path, hit in opt25_source_hits:
         entry = catalog_by_id.get(pat)
         if entry is None:
@@ -13833,6 +14029,7 @@ def scan(root: Path, catalog_path: Path, default_branch: str | None = None) -> d
         # `npm run lint` resolves through. NOT a finding — the config fact the
         # data-pass OPT82 detector joins to a slow lint job.
         "type_aware_lint": type_aware_lint,
+        **({"agent_local_vitest_loop": agent_local_loop} if agent_local_loop else {}),
         "catalog_patterns_total": len(catalog),
         "catalog_patterns_with_detector": len(static_entries) - len(unmatched_patterns),
         "catalog_patterns_without_detector": sorted(unmatched_patterns),
@@ -13865,16 +14062,39 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--default-branch", default=None,
                    help="Default branch name; if omitted, read from the checkout's origin/HEAD, "
                         "else assume main/master.")
+    p.add_argument("--audit-default-tip", action="store_true",
+                   help="Fetch the audited repository's default branch first and, when the "
+                        "checkout is behind, ahead or dirty, scan a clean temporary copy of "
+                        "its tip; the checkout is not modified (issue #561). The static-only "
+                        "path passes this; run.py does the same check itself.")
     args = p.parse_args(argv)
 
     catalog = args.catalog or (Path(__file__).resolve().parents[1]
                                / "references" / "patterns")
     t0 = time.time()
-    try:
-        result = scan(args.root, catalog, args.default_branch)
-    except FileNotFoundError as e:
-        print(f"ERROR: {e}", file=sys.stderr)
-        return 1
+    with contextlib.ExitStack() as stack:
+        freshness = None
+        scan_root = args.root
+        if args.audit_default_tip:
+            from checkout_freshness import audited_tree, print_checkout_line
+            tree, fresh = stack.enter_context(audited_tree(args.root, args.repo))
+            if isinstance(fresh, str):
+                print(f"ERROR: {fresh}. Stopping before the scan rather than auditing a "
+                      "tree CI does not run: tell the user, and re-run from a checkout of "
+                      "the default branch's tip.", file=sys.stderr)
+                return 1
+            freshness, scan_root = fresh, Path(tree)
+            print_checkout_line(freshness, stream=sys.stderr)
+        try:
+            result = scan(scan_root, catalog, args.default_branch)
+        except FileNotFoundError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            return 1
+    if freshness is not None:
+        from checkout_freshness import stamp
+        result["checkout_freshness"] = stamp(freshness)
+        if freshness.get("status") == "tip" and not args.commit_sha:
+            result["commit_sha"] = freshness.get("tip_sha")
     result["timings"] = {
         "static_scan_s": round(time.time() - t0, 2),
         "run_start_epoch": t0,

@@ -211,7 +211,10 @@ def test_skill_body_line_count_stays_net_zero() -> None:
     text = (_SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
     lines = text.splitlines()
     frontmatter_end = lines.index("---", 1)
-    assert len(lines[frontmatter_end + 1 :]) == 499
+    # 441 since the progressive-disclosure pass moved self-contained detail into
+    # references/ (was 499). Still an exact pin: a change that adds body lines must
+    # remove as many.
+    assert len(lines[frontmatter_end + 1 :]) == 441
 
 
 def _hygiene_member() -> dict:

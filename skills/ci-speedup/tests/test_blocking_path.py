@@ -16,6 +16,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 _SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(_SCRIPTS))
 
@@ -1094,6 +1096,86 @@ def test_parse_log_detects_vitest_import_bound_without_coverage():
     assert leaf is not None and leaf["fix_key"] == "vitest-isolate-pool"
     rows = leaf["deeper"][-1]["rows"]
     assert rows[0][0].startswith("import")  # import is the blocker (first) row
+
+
+def _css_flooded_vitest_log(errors=120, duration="48.20s", tests="140.10s",
+                            run_banner=" RUN  v3.2.4 /repo/web", imports="31.70s"):
+    return "\n".join([
+        run_banner,
+        *(["stderr | src/Widget.test.tsx > renders", "Error: Could not parse CSS stylesheet",
+           "    at exports.createStylesheet (jsdom/lib/living/helpers/stylesheets.js:37:21)"]
+          * errors),
+        " Test Files  212 passed (212)",
+        f" Duration  {duration} (transform 6.10s, setup 2.40s, import {imports}, "
+        f"tests {tests}, environment 22.30s)",
+    ])
+
+
+def test_parse_log_detects_vitest_jsdom_css_parse_flood():
+    leaf = bp._parse_log(_css_flooded_vitest_log())
+    assert leaf is not None and leaf["fix_key"] == "vitest-jsdom-css-parse"
+    assert leaf["magnitude"] == {
+        "label": "wall of the CSS-parse-flooded vitest run (upper bound)",
+        "value": 48.2, "unit": "s"}
+    assert leaf["evidence"] == [
+        "Duration  48.20s (transform 6.10s, setup 2.40s, import 31.70s, "
+        "tests 140.10s, environment 22.30s)",
+        "Error: Could not parse CSS stylesheet",
+        "Test Files  212 passed (212)",
+    ]
+    rows = leaf["deeper"][-1]["rows"]
+    assert rows[0][0].startswith("tests")
+    assert "120 jsdom" in leaf["deeper"][-1]["blocker_note"]
+    assert leaf["fix_key"] in bp._FIX_META
+    assert bp._LEAF_STEP_CATEGORY[leaf["fix_key"]] == "test"
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"errors": 99},                       # a handful of stray stylesheet warnings
+    {"duration": "14.90s"},               # a fast suite
+    # import dominates tests, kept under OPT78's floor so the import-bound leaf
+    # stays silent too and nothing else answers for this log
+    {"tests": "20.10s", "imports": "25.00s"},
+    {"tests": "20.10s", "imports": "25.00s", "duration": "60.00s"},
+])
+def test_parse_log_vitest_jsdom_css_parse_stays_silent_below_its_floors(kwargs):
+    assert bp._parse_log(_css_flooded_vitest_log(**kwargs)) is None
+
+
+def test_parse_log_vitest_jsdom_css_parse_counts_full_lines_only():
+    log = _css_flooded_vitest_log(errors=0).replace(
+        " Test Files", "\n".join(
+            ["  ✓ src/theme.test.ts > warns Could not parse CSS stylesheet"] * 150)
+        + "\n Test Files")
+    assert bp._parse_log(log) is None
+
+
+def test_parse_log_vitest_jsdom_css_parse_counts_only_its_own_run():
+    # 150 errors belong to a short earlier run; the slow run after it has none.
+    first = _css_flooded_vitest_log(errors=150, duration="5.00s", tests="4.00s")
+    second = _css_flooded_vitest_log(errors=0, run_banner=" RUN  v3.2.4 /repo/api")
+    assert bp._parse_log(first + "\n" + second) is None
+
+
+def test_parse_log_vitest_jsdom_css_parse_ignores_a_crashed_earlier_run():
+    # The earlier run printed 150 errors and died before its Duration line, so the
+    # slow run's block starts at its own ` RUN ` banner, not at the log's start.
+    crashed = "\n".join([" RUN  v3.2.4 /repo/web",
+                         *(["Error: Could not parse CSS stylesheet"] * 150),
+                         "Error: process exited unexpectedly"])
+    second = _css_flooded_vitest_log(errors=0, run_banner=" RUN  v3.2.4 /repo/api")
+    assert bp._parse_log(crashed + "\n" + second) is None
+
+
+def test_parse_log_vitest_jsdom_css_parse_ignores_an_earlier_run_without_phases():
+    # An older vitest in another package prints a bare `Duration` line with no phase
+    # breakdown, so it is no run boundary; its errors still end at the next banner.
+    older = "\n".join([" RUN  v0.34.6 /repo/web",
+                       *(["Error: Could not parse CSS stylesheet"] * 150),
+                       " Test Files  12 passed (12)",
+                       "      Duration  5.00s"])
+    second = _css_flooded_vitest_log(errors=0, run_banner=" RUN  v3.2.4 /repo/api")
+    assert bp._parse_log(older + "\n" + second) is None
 
 
 def test_parse_log_detects_turbo_cold_cache():
@@ -10697,3 +10779,122 @@ def test_coverage_banner_counts_files_not_records():
 def test_control_step_pattern_is_identical_in_collector_and_renderer():
     assert cr._CONTROL_STEP_NAME_RE.pattern == bp._CONTROL_STEP_NAME_RE.pattern
     assert cr._CONTROL_STEP_NAME_RE.flags == bp._CONTROL_STEP_NAME_RE.flags
+
+
+# --- OPT78 pytest startup: real, uninstrumented pytest 9 output (#550) --------
+# Captured from a real `python -m pytest` run (module-level import work in the test
+# file, so it lands between the banner and `collected`), timestamped per line the way
+# a GitHub Actions job log is. pytest appends `(H:MM:SS)` to the session duration once
+# it reaches 60s, and the startup gate (> 30s and > tests) means every firing session
+# is over 60s, so this suffix is the normal shape, not an edge case.
+_REAL_PYTEST_SERIAL_LOG = """\
+2026-12-02T21:19:46.9242290Z ##[group]Run python3 -m pytest test_a.py
+2026-12-02T21:19:46.9242520Z python3 -m pytest test_a.py
+2026-12-02T21:19:46.9242580Z ##[endgroup]
+2026-12-02T21:19:47.1602820Z ============================= test session starts ==============================
+2026-12-02T21:19:47.1725630Z platform linux -- Python 3.13.18, pytest-9.2.0, pluggy-1.7.0
+2026-12-02T21:19:47.1732600Z rootdir: /work/app
+2026-12-02T21:19:47.1732900Z plugins: xdist-3.8.0, anyio-4.15.1, cov-7.1.0
+2026-12-02T21:20:23.1760850Z collected 2 items
+2026-12-02T21:20:23.1764200Z 
+2026-12-02T21:20:49.1832120Z test_a.py ..                                                             [100%]
+2026-12-02T21:20:49.1833390Z 
+2026-12-02T21:20:49.1833510Z ========================= 2 passed in 62.02s (0:01:02) =========================
+"""
+
+
+def test_opt78_pytest_reads_a_real_run_over_sixty_seconds():
+    leaf = bp._parse_log(_REAL_PYTEST_SERIAL_LOG)
+    assert leaf is not None and leaf["fix_key"] == "pytest-startup-collection", leaf
+    assert leaf["magnitude"]["value"] == 36.0
+
+
+def test_opt78_pytest_reads_a_collection_line_with_deselection():
+    log = _REAL_PYTEST_SERIAL_LOG.replace(
+        "collected 2 items", "collected 3 items / 1 deselected / 2 selected").replace(
+        "2 passed in 62.02s (0:01:02)", "2 passed, 1 deselected in 62.02s (0:01:02)")
+    leaf = bp._parse_log(log)
+    assert leaf is not None and leaf["fix_key"] == "pytest-startup-collection", leaf
+
+
+def test_opt78_pytest_collect_only_job_stays_quiet():
+    # `--collect-only` collects and stops: there is no test phase to compare against,
+    # and the job's purpose is collection, so neither the measured nor the withheld
+    # OPT78 leaf may fire.
+    log = (_REAL_PYTEST_SERIAL_LOG
+           .replace("pytest test_a.py", "pytest --collect-only test_a.py")
+           .replace("test_a.py ..", "<Module test_a.py>")
+           .replace("========================= 2 passed in 62.02s (0:01:02) "
+                    "=========================",
+                    "=================== 2 tests collected in 36.01s ==================="))
+    leaf = bp._parse_log(log)
+    assert leaf is None or not leaf["fix_key"].startswith("pytest-startup"), leaf
+
+
+def test_opt78_pytest_install_step_is_not_a_pytest_session():
+    log = ("2026-12-02T21:19:46.0000000Z ##[group]Run pip install pytest pytest-xdist\n"
+           "2026-12-02T21:19:46.0000001Z pip install pytest pytest-xdist\n"
+           "2026-12-02T21:19:46.0000002Z ##[endgroup]\n"
+           "2026-12-02T21:19:58.0000000Z Successfully installed pytest-9.2.0\n")
+    assert bp._parse_log(log) is None
+
+
+def test_opt78_withheld_pytest_leaf_does_not_preempt_a_measured_finding():
+    # A serial run with xdist installed is the pytest-no-xdist finding on main.
+    # Deselection plus a non-numeric summary leaves the startup split unreadable;
+    # the withheld OPT78 card must not take the pole away from that measured finding.
+    log = (_REAL_PYTEST_SERIAL_LOG
+           .replace("collected 2 items", "collected 40 items / 1 error")
+           .replace("2026-12-02T21:20:49.1833510Z ========================= "
+                    "2 passed in 62.02s (0:01:02) =========================",
+                    "2026-12-02T21:22:49.1833510Z 39 passed in 182.02s (0:03:02)"))
+    leaf = bp._parse_log(log)
+    assert leaf is not None and leaf["fix_key"] == "pytest-no-xdist", leaf
+
+
+def test_opt78_withheld_pytest_leaf_outranks_a_cache_restore_observation():
+    # A cache-restore line is observation-only and never closes a gap; the withheld
+    # OPT78 card must still reach the pole so it is not sent to gap-fill (#534).
+    log = ("2026-12-02T21:19:40.0000000Z Cache restored from key: deps-linux\n"
+           + _REAL_PYTEST_SERIAL_LOG.replace("collected 2 items", "collecting ..."))
+    leaf = bp._parse_log(log)
+    assert leaf is not None and leaf["fix_key"] == "pytest-startup-bound", leaf
+
+
+def test_opt78_collect_only_step_does_not_silence_a_later_quiet_run():
+    # A `--collect-only` session suppresses only its own card: a later `pytest -q`
+    # step, which prints no banner or collection line, still gets the withheld card.
+    log = "\n".join([
+        "2026-12-02T21:19:00.0000000Z ##[group]Run pytest --collect-only -q",
+        "2026-12-02T21:19:00.0000001Z ##[endgroup]",
+        "2026-12-02T21:19:01.0000000Z ============================= test session starts ==============================",
+        "2026-12-02T21:19:20.0000000Z collected 40 items",
+        "2026-12-02T21:19:20.5000000Z ======================== 40 tests collected in 19.50s ========================",
+        "2026-12-02T21:19:21.0000000Z ##[group]Run pytest -q",
+        "2026-12-02T21:19:21.0000001Z ##[endgroup]",
+        "2026-12-02T21:21:30.0000000Z 40 passed in 128.91s (0:02:08)",
+    ])
+    leaf = bp._parse_log(log)
+    assert leaf is not None and leaf["fix_key"] == "pytest-startup-bound", leaf
+
+
+def test_opt78_fully_deselected_run_stays_quiet():
+    log = "\n".join([
+        "2026-12-02T21:19:00.0000000Z ##[group]Run pytest -m slow",
+        "2026-12-02T21:19:00.0000001Z ##[endgroup]",
+        "2026-12-02T21:19:01.0000000Z ============================= test session starts ==============================",
+        "2026-12-02T21:19:40.0000000Z collected 40 items / 40 deselected / 0 selected",
+        "2026-12-02T21:19:40.5000000Z ============================ 40 deselected in 39.50s ============================",
+    ])
+    leaf = bp._parse_log(log)
+    assert leaf is None or not leaf["fix_key"].startswith("pytest-startup"), leaf
+
+
+def test_opt78_all_skipped_run_keeps_its_startup_measurement():
+    # Tests skipped while running still ran after collection ended, so the
+    # startup segment is measured as usual.
+    log = _REAL_PYTEST_SERIAL_LOG.replace(
+        "========================= 2 passed in 62.02s (0:01:02) =========================",
+        "======================== 2 skipped in 62.02s (0:01:02) =========================")
+    leaf = bp._parse_log(log)
+    assert leaf is not None and leaf["fix_key"] == "pytest-startup-collection", leaf

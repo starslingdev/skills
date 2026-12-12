@@ -1603,3 +1603,141 @@ def test_the_unreadable_group_reason_reuses_the_shared_phrase_lead():
     assert phrase.startswith(lead), phrase
     assert bp._OPT79_HELD_BACK_REASONS["job_has_an_unreadable_parallel_group"].startswith(lead)
     assert vr._VR_OPT83_WITHHOLD_PHRASES["job_has_an_unreadable_parallel_group"] == phrase
+
+
+@pytest.mark.parametrize("start", [
+    "docker compose up --wait db",
+    "docker run --rm -d --name db -p 5432:5432 postgres:16",
+    None,
+])
+def test_database_start_can_overlap_install(tmp_path, start):
+    (tmp_path / "compose.yaml").write_text("services:\n  db:\n    image: postgres:16\n")
+    out = _database_overlap(tmp_path, start)
+    assert [f["independent_steps"]["ceiling_s"] for f in out] == [25.0]
+    assert out[0]["wall_clock_p50_s"] is None
+    assert out[0]["runner_min_saving"] is None
+    card = "\n".join(bp._opt83_card(out[0], "catalog"))
+    assert "fail the job if the database is unhealthy" in card
+
+
+@pytest.mark.parametrize("compose", [
+    "services:\n  db:\n    image: postgres:16\n    build: .\n",
+    "services:\n  db:\n    image: postgres:16\n    volumes: [./node_modules:/data]\n",
+    "services:\n  db:\n    image: postgres:16\n    depends_on: [other]\n",
+    "services:\n  db:\n    image: web:latest\n",
+    None,
+])
+def test_database_overlap_requires_independent_compose(tmp_path, compose):
+    if compose:
+        (tmp_path / "compose.yaml").write_text(compose)
+    assert _database_overlap(tmp_path, "docker compose up --wait db") == []
+
+
+@pytest.mark.parametrize("start,extra,reverse", [
+    ("docker run -d -v ./node_modules:/data postgres:16", {}, False),
+    ("docker compose up --wait db", {"if": "success()"}, False),
+    ("docker compose up --wait db", {"env": {"NAME": "${{ steps.install.outputs.name }}"}}, False),
+    ("docker compose up --wait db", {}, True),
+])
+def test_database_overlap_withholds_unknown_or_already_parallel_work(tmp_path, start, extra, reverse):
+    (tmp_path / "compose.yaml").write_text("services:\n  db:\n    image: postgres:16\n")
+    assert _database_overlap(tmp_path, start, extra, reverse) == []
+
+
+def test_database_already_starting_during_install_is_quiet(tmp_path):
+    (tmp_path / "compose.yaml").write_text("services:\n  db:\n    image: postgres:16\n")
+    assert _database_overlap(tmp_path, "docker compose up --wait db", prior=[
+        {"run": "docker compose up -d db"},
+    ]) == []
+
+
+def test_database_overlap_includes_a_separately_measured_wait(tmp_path):
+    (tmp_path / "compose.yaml").write_text("services:\n  db:\n    image: postgres:16\n")
+    finding, = _database_overlap(tmp_path, "docker compose up -d db", wait=True)
+    assert finding["independent_steps"]["ceiling_s"] == 18
+
+
+def _database_overlap(root, start, extra=None, reverse=False, prior=(), wait=False):
+    start_step = {"run": start} if start else {"uses": "supercharge/redis-github-action@v1"}
+    middle = [{"name": "Install dependencies", "run": "npm ci"},
+              {"name": "Start database", **start_step, **(extra or {})}]
+    if reverse:
+        middle.reverse()
+    if wait:
+        middle.append({"name": "Wait for database", "run": "docker compose up --wait db"})
+    doc = {"jobs": {"quality": {"runs-on": "ubuntu-latest", "steps": [
+        {"uses": "actions/checkout@v4"}, *prior, *middle, {"run": "npm test"}]}}}
+    return cr._detect_opt83_parallel_steps(
+        [_database_pole(wait)], {_WF: doc}, {}, 0, root=root)
+
+
+def _database_pole(wait=False):
+    database = [("Start database", "setup", 8 if wait else 32)]
+    if wait:
+        database.append(("Wait for database", "setup", 10))
+    return _pole([("Install dependencies", "install", 25),
+                  *database, ("Run npm test", "test", 100)])
+
+
+def test_database_overlap_verifier_rederives_uncredited_ceiling(tmp_path):
+    out = _database_overlap(tmp_path, None)
+    pole = _database_pole()
+    doc = {"findings": out, "pr_critical_path": {"poles": [pole]}}
+    report = _head(pole) + "\n".join(bp._opt83_card(out[0], "catalog")) + "\n"
+    checked = _check(tmp_path, doc, report)
+    assert checked.ok, checked.detail
+    out[0]["independent_steps"]["ceiling_s"] = 32
+    checked = _check(tmp_path, doc, report)
+    assert not checked.ok and "re-derived 25.0" in checked.detail
+
+
+def test_database_overlap_below_the_floor_is_quiet(tmp_path):
+    # A few seconds of overlap is not worth a card on a long pole.
+    out = cr._detect_opt83_parallel_steps([_pole([
+        ("Install dependencies", "install", 4), ("Start database", "setup", 3),
+        ("Run npm test", "test", 100)])], {_WF: _database_doc(None)}, {}, 0,
+        root=tmp_path)
+    assert out == []
+
+
+def test_compose_card_asks_for_a_readiness_health_check_and_names_services(tmp_path):
+    (tmp_path / "compose.yaml").write_text("services:\n  db:\n    image: postgres:16\n")
+    finding, = _database_overlap(tmp_path, "docker compose up --wait db")
+    card = " ".join("\n".join(bp._opt83_card(finding, "catalog")).split())
+    assert "add a `healthcheck`" in card
+    assert "job-level `services:`" in card
+
+
+@pytest.mark.parametrize("tamper", [
+    lambda c: c.replace("- **Where:**", "- **Saving:** 45s faster\n- **Where:**"),
+    lambda c: c.replace("`Start database` 32s", "`Run npm test` 32s"),
+])
+def test_database_overlap_verifier_rejects_a_tampered_card(tmp_path, tamper):
+    out = _database_overlap(tmp_path, None)
+    pole = _database_pole()
+    doc = {"findings": out, "pr_critical_path": {"poles": [pole]}}
+    card = "\n".join(bp._opt83_card(out[0], "catalog"))
+    report = _head(pole) + tamper(card) + "\n"
+    assert report != _head(pole) + card + "\n"
+    assert not _check(tmp_path, doc, report).ok
+
+
+def test_database_overlap_verifier_rejects_steps_out_of_workflow_order(tmp_path):
+    (tmp_path / "compose.yaml").write_text("services:\n  db:\n    image: postgres:16\n")
+    out = _database_overlap(tmp_path, "docker compose up -d db", wait=True)
+    pole = _database_pole(wait=True)
+    st = out[0]["independent_steps"]
+    st["steps"] = [st["steps"][2], st["steps"][0], st["steps"][1]]
+    st["ceiling_s"] = 10.0
+    doc = {"findings": out, "pr_critical_path": {"poles": [pole]}}
+    report = _head(pole) + "\n".join(bp._opt83_card(out[0], "catalog")) + "\n"
+    checked = _check(tmp_path, doc, report)
+    assert not checked.ok and "workflow order" in checked.detail
+
+
+def _database_doc(start):
+    start_step = {"run": start} if start else {"uses": "supercharge/redis-github-action@v1"}
+    return {"jobs": {"quality": {"runs-on": "ubuntu-latest", "steps": [
+        {"uses": "actions/checkout@v4"},
+        {"name": "Install dependencies", "run": "npm ci"},
+        {"name": "Start database", **start_step}, {"run": "npm test"}]}}}

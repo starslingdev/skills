@@ -75,6 +75,8 @@ _EXPECTED_PARSE_LOG_LEAF_ORDER = (
     "vitest-v8-coverage",
     "vitest-isolate-pool",
     "vitest-import-bound",
+    "vitest-jsdom-css-parse",
+    "pytest-startup-collection",
     "playwright-parallel",
     "install-lifecycle-build",
     "turbo-remote-cache",
@@ -98,6 +100,9 @@ _EXPECTED_PARSE_LOG_LEAF_ORDER = (
     "test-isolated-serial",
     "test-loop-serial",
     "vendored-lib-build",
+    # The withheld OPT78 card never hides a measured leaf; it outranks only the
+    # observation-only cache-restore leaf.
+    "pytest-startup-bound",
     "dependency-cache",
 )
 

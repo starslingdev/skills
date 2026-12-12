@@ -10559,3 +10559,175 @@ def test_unicode_conditions_are_not_proof_of_exclusivity():
     ex = _load_scan_excl()._jobs_mutually_exclusive
     assert not ex({"if": "inputs.mode == 'Σ'"}, {"if": "inputs.mode == 'ς'"})
     assert not ex({"if": "inputs.mode == 'K'"}, {"if": "inputs.mode != 'K'"})
+
+
+@pytest.mark.parametrize("fetch", [
+    "curl -fsSL https://example.test/main/test-timings.json -o test-timings.json",
+    'gh run download "$(gh run list --branch main --limit 1 --json databaseId '
+    '--jq ".[0].databaseId")" --name test-timings',
+    {"uses": "dawidd6/action-download-artifact@v8",
+     "with": {"name": "test-timings", "workflow": "timings.yml", "branch": "main"}},
+])
+def test_each_shard_fetching_mutable_timings_warns(tmp_path, fetch):
+    findings = _opt25_shard_timing_findings(tmp_path, fetch)
+    assert len(findings) == 1, findings
+    assert "pin one timing record" in findings[0]["fix_strategy"]
+    assert findings[0]["runner_min_saving"] is None
+
+
+@pytest.mark.parametrize("fetch", [
+    "curl -fsSL https://example.test/" + "a" * 40 + "/test-timings.json",
+    "curl -fsSL https://example.test/${{ needs.plan.outputs.sha }}/test-timings.json",
+    "# curl -fsSL https://example.test/main/test-timings.json",
+    "curl -fsSL https://example.test/main/fixture.json",
+    "echo https://example.test/main/test-timings.json",
+    {"uses": "actions/download-artifact@v4", "with": {"name": "latest-test-timings"}},
+    {"uses": "dawidd6/action-download-artifact@v8",
+     "with": {"name": "test-timings", "run_id": "${{ needs.plan.outputs.run_id }}"}},
+])
+def test_pinned_or_unrelated_shard_inputs_stay_quiet(tmp_path, fetch):
+    assert _opt25_shard_timing_findings(tmp_path, fetch) == []
+
+
+def test_mutable_timings_in_a_planner_are_only_resolved_once(tmp_path):
+    assert _opt25_shard_timing_findings(
+        tmp_path, "curl -fsSL https://example.test/main/test-timings.json", planner=True
+    ) == []
+
+
+def test_bun_default_sharding_warns(tmp_path):
+    found = _opt25_shard_timing_findings(tmp_path, None, bun=True)
+    assert len(found) == 1, found
+    assert "default file assignment" in found[0]["evidence"]
+
+
+def _opt25_shard_timing_findings(root, fetch, *, planner=False, bun=False):
+    import yaml
+
+    test = ("bun test --shard=${{ matrix.shard }}/2" if bun else
+            "pytest --splits 2 --group ${{ matrix.shard }} --durations-path test-timings.json")
+    shard = {"runs-on": "ubuntu-latest", "strategy": {"matrix": {"shard": [1, 2]}},
+             "steps": [{"run": test}]}
+    jobs = {"test": shard}
+    if fetch:
+        step = {"run": fetch} if isinstance(fetch, str) else fetch
+        if planner:
+            jobs["plan"] = {"runs-on": "ubuntu-latest", "steps": [step]}
+            shard["needs"] = "plan"
+        else:
+            shard["steps"].insert(0, step)
+    _write_workflow(root, "ci.yml", yaml.safe_dump({"on": "pull_request", "jobs": jobs}))
+    return [f for f in _scan(root)["findings"] if f["pattern"] == "OPT25"]
+
+
+def _opt25_timing_workflow(root, steps, *, matrix=None):
+    import yaml
+
+    job = {"runs-on": "ubuntu-latest",
+           "strategy": {"matrix": matrix or {"shard": [1, 2]}},
+           "steps": steps + [{"run": "pytest --splits 2 --group ${{ matrix.shard }}"}]}
+    text = yaml.safe_dump({"on": "pull_request", "jobs": {"test": job}}, sort_keys=False)
+    _write_workflow(root, "ci.yml", text)
+    return text, [f for f in _scan(root)["findings"] if f["pattern"] == "OPT25"
+                  and f.get("mutable_shard_timings_static")]
+
+
+@pytest.mark.parametrize("steps,matrix", [
+    # An include-only matrix still runs one leg per row.
+    ([{"run": "curl -fsSL https://example.test/main/test-timings.json -o t.json"}],
+     {"include": [{"shard": 1}, {"shard": 2}]}),
+    # The repository is an expression; the revision is still the moving `main`.
+    ([{"run": "curl -fsSLO https://raw.githubusercontent.com/"
+              "${{ github.repository }}/main/test-timings.json"}], None),
+    # pytest-split's default record name.
+    ([{"run": "curl -fsSL -o .test_durations "
+              "https://raw.githubusercontent.com/o/r/main/.test_durations"}], None),
+    # A cache restored by prefix takes whichever entry is newest when the leg starts.
+    ([{"uses": "actions/cache/restore@v4",
+       "with": {"path": ".test_durations", "key": "durations-${{ github.sha }}",
+                "restore-keys": "durations-"}}], None),
+])
+def test_moving_timing_records_in_every_leg_warn(tmp_path, steps, matrix):
+    _text, found = _opt25_timing_workflow(tmp_path, steps, matrix=matrix)
+    assert len(found) == 1, found
+
+
+@pytest.mark.parametrize("steps", [
+    # Only one leg fetches, so legs cannot disagree about the record.
+    [{"run": "curl -fsSL https://example.test/main/test-timings.json -o t.json",
+      "if": "matrix.shard == 1"}],
+    # The timing word is a flag of the installed tool, not the fetched file.
+    [{"run": "curl -fsSL https://example.test/main/tool.tgz -o tool.tgz && ./tool --timings"}],
+    # Model weights from a moving revision are not a test timing record.
+    [{"run": "curl -fsSL https://huggingface.co/m/resolve/main/weights.bin -o weights.bin"}],
+    # An exact cache key without a prefix fallback restores one fixed entry.
+    [{"uses": "actions/cache/restore@v4",
+      "with": {"path": ".test_durations", "key": "durations-${{ hashFiles('x') }}"}}],
+])
+def test_fixed_or_unrelated_leg_fetches_stay_quiet(tmp_path, steps):
+    _text, found = _opt25_timing_workflow(tmp_path, steps)
+    assert found == [], found
+
+
+def test_timing_download_warning_points_at_the_download_step(tmp_path):
+    text, found = _opt25_timing_workflow(tmp_path, [
+        {"uses": "actions/checkout@v4"},
+        {"uses": "dawidd6/action-download-artifact@v8",
+         "with": {"name": "test-timings", "workflow": "timings.yml", "branch": "main"}},
+    ])
+    assert len(found) == 1, found
+    line = text.splitlines()[found[0]["line"] - 1]
+    assert "dawidd6/action-download-artifact" in line, (found[0]["line"], line)
+
+
+def test_timing_pin_warning_survives_when_its_job_is_a_drilled_pole(tmp_path):
+    import blocking_path as bp
+
+    _text, found = _opt25_timing_workflow(tmp_path, [
+        {"run": "curl -fsSL https://example.test/main/test-timings.json -o t.json"}])
+    assert len(found) == 1, found
+    lines, shown, _cut = bp._also_noticed_block(
+        found, "u", pole_jobs={("ci.yml", "test")})
+    text = "\n".join(lines)
+    assert shown == 1 and "pin one timing record" in text, text
+
+
+@pytest.mark.parametrize("mutate,ok", [
+    (lambda f: None, True),
+    (lambda f: f.__setitem__("runner_min_saving", 0.0), False),
+    (lambda f: f.__setitem__("wall_clock_p50_s", 12.0), False),
+    (lambda f: f.pop("runner_min_unsized_reason"), False),
+])
+def test_verifier_holds_the_timing_pin_unsized(tmp_path, mutate, ok):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "vr_timing_pin", Path(__file__).with_name("verify_report.py"))
+    vr = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = vr
+    spec.loader.exec_module(vr)
+    _text, found = _opt25_timing_workflow(tmp_path, [
+        {"run": "curl -fsSL https://example.test/main/test-timings.json -o t.json"}])
+    finding = dict(found[0])
+    mutate(finding)
+    path = tmp_path / "findings.json"
+    path.write_text(json.dumps({"findings": [finding]}), encoding="utf-8")
+    check = vr.check_wall_clock_runner_minute_effects("", path)
+    assert check.ok is ok, check.detail
+    if not ok:
+        assert "timing pin" in check.detail, check.detail
+
+
+@pytest.mark.parametrize("command", [
+    "bun test --shard=${{ matrix.shard }}/2 --timings=.bun-test-timings.json",
+    "bun test --shard ${{ matrix.shard }}/2 --timings .bun-test-timings.json",
+])
+def test_bun_shards_cut_by_recorded_timings_stay_quiet(tmp_path, command):
+    import yaml
+
+    job = {"runs-on": "ubuntu-latest", "strategy": {"matrix": {"shard": [1, 2]}},
+           "steps": [{"run": command}]}
+    _write_workflow(tmp_path, "ci.yml",
+                    yaml.safe_dump({"on": "pull_request", "jobs": {"test": job}}))
+    found = [f for f in _scan(tmp_path)["findings"] if f["pattern"] == "OPT25"]
+    assert found == [], found

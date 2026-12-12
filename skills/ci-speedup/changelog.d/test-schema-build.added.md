@@ -1,0 +1,1 @@
+- **2026-12-02** — Measure test database schema rebuilds, including named steps and per-worker builds, when the job builds its database from empty and tests against it, and report their uncredited savings ceiling (#549).
