@@ -11,7 +11,7 @@ developer's wait. It gets its own prominent section below.
 ## Contents
 
 1. Purpose & scope
-2. Pipeline overview (scan → collect_runs → render → gap-fill → verify) — incl. §2.1 adaptive run sampling, §2.1a config-era boundary, §2.2 fetch orchestration
+2. Pipeline overview (scan → collect_runs → render → gap-fill → verify) — incl. §2.0a checkout freshness, §2.1 adaptive run sampling, §2.1a config-era boundary, §2.1b timing source (sling first), §2.2 fetch orchestration
 3. Data model — findings.json
 4. The two metric axes
 5. The wall-clock lever model — a cascade of physical bounds — incl. §5.4 OPT81, a runner-class gap and the last-resort runner advisory
@@ -123,6 +123,38 @@ and answers *"why is the merge slow?"* as a gate → step-timeline → root-caus
 drill-down. (An earlier catalog-spine renderer, `report.py`, was retired when
 the measured critical path became the report's spine; `blocking_path.py` is now
 the only renderer.)
+
+### 2.0a Checkout freshness — the scan reads the default branch's tip (issue #561)
+
+The run history measures CI runs of the remote default branch, and a fix lands on
+that branch, so the static scan must read the same tree. Before the scan, `run.py`
+(and `scan.py --audit-default-tip`, the static-only path) calls
+`checkout_freshness.audited_tree`:
+
+- **Which remote.** `origin` when its URL names `--repo`, else the remote that does;
+  with no such remote the verdict is `unverified`. A fork's `origin` is not what CI
+  runs, so it is never compared against blindly.
+- **The verdict** (`freshness_verdict`, a pure function): `current` (HEAD is the
+  fetched tip, nothing uncommitted: scan in place), `tip` (behind, ahead or dirty:
+  scan a clean detached `git worktree` of the tip), `unverified` (no checkout, no
+  matching remote, failed fetch: scan in place, print a `Checkout: WARNING`, render a
+  ⚠️ **Checkout** header row). If the tip copy cannot be created the run stops
+  before the scan; it never falls back to the stale tree.
+- **The user's checkout is read-only** apart from the fetched tracking ref and the
+  temporary worktree entry. The copy lives in `<tmp>/ci-speedup-tip-*/tip`, outside
+  the checkout, is created with the user's hooks disabled, and is removed on exit.
+  `git worktree prune` is never run, and the fetch runs with auto-maintenance off
+  (`gc --auto` would repack the repository and can drop the user's own entries for
+  offline worktrees); a copy a hard kill left behind is removed by the next run,
+  unless the pid that made it is still alive (a concurrent audit).
+- A `--root` below the checkout's top level maps to the same subdirectory of the
+  copy. The scan, the request estimate, `collect_runs.py --root` and the stamped
+  `commit_sha` all read the copy; `checkout_freshness` in findings.json records the
+  verdict (no local paths). `--verify-branch` and offline fixture replay skip it.
+
+What stays guidance rather than code (`references/checkout-freshness.md`): disclosing
+a merge inside the measurement window that changed files a gating check runs, and
+comparing local edits with the tip before a fix.
 
 ### 2.0 The gh choke point (`GhClient`) — no silent drops
 
@@ -699,6 +731,48 @@ bind offline in three legs: `chain_summary.n ≤ sampled_pr_count`; no chain fac
 content-classified *dropped* head carries a kept-era chain member; and a pre-claiming makespan may
 not sit below a kept gate present on EVERY kept sampled PR (the unanimous-presence restriction keeps
 it false-positive-free; a non-unanimous kept gate is left to the first two legs + the engine door).
+
+### 2.1b Timing source: sling first, gh for what sling cannot supply (issues #562, #565)
+
+`scripts/sling_source.py` picks the timing source once per data pass. `sling` is
+used when it is installed, `sling whoami --agent` returns an identity, and a
+one-row `sling runs list --repo <owner/repo> --limit 1 --agent` succeeds and
+returns only that repository's runs (exit 4 means the StarSling app cannot read
+the owner's organization). An offline replay, a recording, a test double, or
+`CI_SPEEDUP_TIMING_SOURCE=gh` never reaches `sling`. The selection is a pure
+function over an injected runner, fixture-tested without a binary.
+
+Only families whose JSON shape the sling skill's verified command reference
+documents come from `sling`: workflow and job hotspots (`sling top --by
+workflow|job --repo`, rows filtered to the target repository because `top`
+ranks across the active organization), phase percentiles (`sling time
+--repo`), and the long-pole workflows' critical paths (`sling time --repo
+--workflow`). Each one falls back to gh on any failure, and the fallback is
+recorded. Per-run job timelines (the spine, the long poles, the step drill,
+the config-era boundary and post-push verification), required checks
+(rulesets and branch protection) and job logs stay on gh: sling's documented
+job rows carry durations without start and finish timestamps.
+
+`findings.json` carries `timing_sources` (`timing_source`, `reason`, per-family
+`families`, `fallbacks`, `partial_families`, `skipped_families`,
+`sling_rows_dropped_other_repo`)
+and, when sling supplied a family, `sling_timings`. Names from sling are masked
+like log evidence and only documented numeric fields are kept. No rendered
+number is computed from `sling_timings`: the spine, the long poles and every
+lever are built from gh's per-run timelines. The report renders one **Timing
+source** row in the Data sources table from fixed labels, naming gh as the source
+of every report number, the sling families as recorded in `findings.json` only,
+any sling read that failed, and any read never attempted (no long-pole
+workflow to ask about) as not asked, never as failed;
+`verify_report.check_timing_source_row`
+re-derives it. Post-push
+verification refuses to compare an audit whose per-run timelines came from a
+different source (`timing-source-mismatch`).
+
+The stamp never touches findings or measurements, so admission, the 5%
+runner-minute budget and the held-back list (`--bmf` opt-in) run on one path
+whatever the source; `tests/test_cost_guardrails_any_source.py` renders the same
+document stamped each way and requires identical reports apart from that row.
 
 ### 2.2 Fetch orchestration (one pool, bounded prefetch waves, a token-wide governor)
 
@@ -3337,6 +3411,12 @@ findings file cannot be read, and a held-back counter that disagrees, gate by
 gate, with the held-back list. The phrase table is mirrored in `verify_report`
 and pinned like its siblings.
 
+The database-startup variant also checks a literal install and the following
+database step on the drilled job. Its ceiling is the smaller of the measured
+install and startup times, including a separate measured Compose wait when present; a ceiling under 10s is not reported, and the dedicated card keeps it uncredited. The verifier also checks the card's step list and durations, and that the steps are in workflow order. Compose detection needs the
+verified local checkout and a readable default Compose file. A service with a
+build context, mount, dependency service or unresolved inputs is withheld.
+
 ### OPT84: a slow step on the long pole runs a tool that has a native drop-in
 
 OPT84 is the structural pattern for a drilled pole whose heavy step runs a
@@ -3377,6 +3457,27 @@ else on it reports. On an `install` step, an exit the read cannot follow is the
 dual-run whose reasons are the caveats to check, and the card adds the
 side-by-side install recipe (`_OPT84_INSTALL_RECIPE`, pinned against the
 verifier's copy).
+
+The oxlint row (oxlint → `bun lint`, #574) reads `oxlint` leaves on a `scan` /
+`build` step. An oxlint leaf still makes the ESLint row's target already in
+use, so a step running both reports the oxlint row alone; like the install
+row, its fit reasons then name the step's other commands, since the ceiling
+is the whole step's time (ESLint still runs after the swap). The resolver
+reads Bun's builtin only for `bun lint` / `bun fmt` themselves: `bun run
+lint` is always the script. Its target is
+`bun lint`: `_opt84_classify` reads `bun lint` before the leaf's `bun` is
+dropped, and the all-leaves resolver (`_rl_walk`, `_RL_BUN_BUILTIN_TOOLS`)
+keeps a `bun lint` / `bun fmt` inside the package's own same-named script, or
+run with `--no-script`, as a leaf instead of re-entering the script, as Bun's
+docs define it (OPT82's lint resolver is unchanged). The fit is always a
+dual-run (`_opt84_oxlint_fit`): strip the inline suppressions, run both and
+diff the problem sets, with the warning gate (`--deny-warnings` /
+`--max-warnings`) kept the same on both sides; the benchmark target is
+`bun lint --no-script` with the step's own flags. Risk stays MEDIUM. The card
+adds `_OPT84_OXLINT_RECIPE` beside an oxlint row, `_OPT84_PRERELEASE_RAIL`
+beside any Bun row (`_OPT84_BUN_ROWS`: oxlint, test), and
+`_OPT84_TEST_FAILURE_CLASSES` beside a test row; the verifier holds each line
+to its row in both directions, from its own copies.
 
 Verdicts, counted only: a pole not backed by a workflow file
 (`pole_not_file_backed`), no candidate (checked first; a pole whose check maps
@@ -3869,6 +3970,7 @@ agent prompt in `_PROMPTS`; it is **not** a prescribed fix):
 | `vitest-v8-coverage` | compile/instrument/load dominates measured summed worker time | compile+instrument share of test work |
 | `vitest-isolate-pool` | per-file isolation re-pays the import cost (OPT78, HIGH risk). Gated on `scan.py`'s `test_runner_isolation` config fact — whose `verdict` field must read `isolation_on` — so every `_parse_log` caller (render, `_gap_poles`, `_persist_pole_logs` / `_magnitude_sample`) must pass that block; a guard test pins that every call site does | import share of the vitest run |
 | `vitest-import-bound` | the same import-bound split when OPT78 is WITHHELD (opted out, config not fully read, an unresolvable `isolate` value, a crashed config reader, vm pool): names the split and the withheld reason, forbids flipping isolation. Its config sentence travels as the leaf's `config_fact`, rendered outside the untrusted-log block | import share of the vitest run |
+| `vitest-jsdom-css-parse` | a tests-dominated vitest run (not Istanbul) whose own block carries at least 100 full-line jsdom `Could not parse CSS stylesheet` errors and whose wall is at least 15 s: names the stylesheets to trace, says silencing stderr does not stop parsing, keeps real CSS parsing for computed-style tests | wall of that run, an upper bound (s) |
 | `turbo-remote-cache` | remote caching off / 0 cached → every package rebuilt | packages rebuilt (cache-miss %) |
 | `turbo-partial-cache` | caching ON but ≥40% rebuilt every run → unstable cache key (cache-key churn) | packages rebuilt despite caching (cache-miss %) |
 | `install-lifecycle-build` | a root `prepare`/`postinstall` lifecycle script runs a build DURING `<pm> install` — "work runs during install", not a cache miss | build wall run inside install (**seconds**) |
@@ -4198,14 +4300,22 @@ Static and per-file detectors return scanner hits and are assigned IDs by
 the scanner. Log and measured detectors consume the collected workflow,
 run, job, and pole data and return finding payloads. The collector assigns
 their IDs after the legacy findings and before shared sizing. Log detectors
-run only when the capture pass returned logs.
+run only when the capture pass returned logs. `CollectedRuns` also carries
+the scanner's job graph, a fetcher for one sampled job's log (absent when
+log collection is off), a hook that records a withheld check with its
+reason, whether the audited workflow tree differs from the sampled
+commit, and each workflow's config-era boundary with its content-era map, so
+a detector that reads today's YAML can count only runs that executed it. `collect_runs.py` registers itself under its module name, so a
+detector's dispatch-time `from collect_runs import ...` shares the running
+collector's state when it runs as a script.
 
 The ownership test checks every catalog ID against the legacy owners and
 the module records. Remove the legacy entries when migrating a pattern.
 A static or per-file record must be catalogued as `class: static`,
 because the per-file pass dispatches only those entries; a second test
 fails otherwise.
-OPT23 is the first migration.
+OPT23 is the first migration. OPT13's repeated and cold read-only build
+check (`opt13_repeated_builds`) is the first measured record.
 
 ## 13. Cross-references
 

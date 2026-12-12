@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import quote
 
+from sling_source import verification_timing_source
 from wall_clock import observed_commit_wall_s
 
 _COLD = re.compile(
@@ -273,6 +274,15 @@ def advance_verification(
                 saved = loaded
         except (OSError, json.JSONDecodeError):
             pass
+    # Before and after must come from the same timing source (issue #562).
+    # Verification samples per-run job timelines, which only gh supplies; a
+    # baseline whose timelines came from elsewhere is not comparable.
+    timing_source = verification_timing_source(baseline_doc)
+    if timing_source["before"] != timing_source["after"]:
+        emit("The audit's run timings came from a different source than "
+             "verification can read; verification will not compare them.")
+        return {"status": "timing-source-mismatch", "verdict": None,
+                "timing_source": timing_source}
     saved_binding = saved.get("binding") or {}
     static_binding = {
         "repository": repo,
@@ -339,7 +349,7 @@ def advance_verification(
                  f"{receipt['verification_log_api_calls']}/"
                  f"{receipt['verification_log_api_budget']}"
                  f"{' (resumed)' if reused_baseline else ''}.")
-        return {**payload, **receipt}
+        return {**payload, **receipt, "timing_source": timing_source}
 
     def write_context(payload: dict[str, Any]) -> None:
         context_file.parent.mkdir(parents=True, exist_ok=True)
