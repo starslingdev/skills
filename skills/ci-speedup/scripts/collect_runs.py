@@ -7768,6 +7768,8 @@ def _size_finding(f: dict[str, Any], crit: dict[str, Any],
                 "reason": "no measured repeated setup floor or monthly run volume",
                 "assumed_shards": 2,
             }
+    if f.get("mutable_shard_timings_static"):
+        return  # Pinning a timing record does not establish a measured saving.
     if f.get("positional_splitter_static"):
         # Source proves an unstable assignment rule, not a duration or current
         # imbalance. Any runner-minute saving (fewer shard timeouts and reruns)

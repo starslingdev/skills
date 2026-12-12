@@ -18779,6 +18779,12 @@ def check_wall_clock_runner_minute_effects(
             measured = _num(finding.get("go_shard_extra_runner_s"))
             if measured is not None:
                 go_per_run_floors.add(int(round(measured)))
+        if finding.get("mutable_shard_timings_static"):
+            if (finding.get("runner_min_saving") is not None
+                    or finding.get("wall_clock_p50_s") is not None
+                    or not finding.get("runner_min_unsized_reason")):
+                failures.append("OPT25 timing pin must carry no credited saving and name why")
+            continue
         if finding.get("positional_splitter_static"):
             continue  # reassigns tests within existing shard jobs; adds no job
         effect = _as_dict(finding.get("runner_minute_effect"))
