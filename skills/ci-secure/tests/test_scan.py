@@ -2692,13 +2692,41 @@ def test_symlinked_workflow_escaping_the_directory_is_skipped_not_followed(
     assert not any(
         f.get("workflow_file", "").endswith("evil.yml") for f in data["findings"]
     ), "the escaping symlink produced findings — it was read"
-    notes = data["coverage_notes"]
+    notes = data["scan_incomplete"]
     assert any(n["workflow_file"].endswith("evil.yml") for n in notes), (
-        "the skipped symlink must be named in coverage_notes"
+        "the skipped symlink must be named in scan_incomplete"
     )
     assert not any("outside-secret" in n["reason"] for n in notes), (
         "the coverage note must name the symlink, not disclose its target"
     )
+
+
+def test_skipped_workflow_symlink_makes_workflow_wide_facts_unmeasured(
+    tmp_path: Path,
+) -> None:
+    """A workflow symlink discovery refuses to follow was never read, so it is
+    a whole-file gap: it must reach `scan_incomplete`, which is what turns the
+    every-workflow config facts to `unmeasured`. Listed only as a coverage
+    note, the sibling alone would answer "every workflow declares
+    permissions" for a file nobody read."""
+    wf = ("on: push\npermissions:\n  contents: read\njobs:\n  b:\n"
+          "    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n")
+    _write_workflow(tmp_path, "legit.yml", wf)
+    elsewhere = tmp_path / "docs"
+    elsewhere.mkdir()
+    (elsewhere / "target.yml").write_text(wf, encoding="utf-8")
+    (tmp_path / ".github" / "workflows" / "evil.yml").symlink_to(
+        elsewhere / "target.yml")
+
+    data = _scan_dir(tmp_path)
+
+    gaps = data["scan_incomplete"]
+    assert [g["workflow_file"] for g in gaps] == [".github/workflows/evil.yml"]
+    assert "docs" not in gaps[0]["reason"], "the gap must not disclose the target"
+    unmeasured = [f for f in data["security_score"]["facts"]
+                  if f["outcome"] == "unmeasured"
+                  and "evil.yml" in f.get("evidence", "")]
+    assert unmeasured, "workflow-wide facts passed over a file nobody read"
 
 
 def test_symlinked_workflows_directory_with_no_legit_files_is_refused(
@@ -2778,7 +2806,7 @@ def test_symlink_loop_is_skipped_not_a_crash(tmp_path: Path) -> None:
     data = _scan_dir(tmp_path)
 
     assert data["scanned_workflows"] == 1, "the looping pair was not skipped"
-    notes = data["coverage_notes"]
+    notes = data["scan_incomplete"]
     assert any(n["workflow_file"].endswith("a.yml") for n in notes)
     assert any(n["workflow_file"].endswith("b.yml") for n in notes)
     assert all("loop" in n["reason"] for n in notes if n["workflow_file"]
@@ -2810,7 +2838,7 @@ def test_symlinked_workflows_directory_does_not_bypass_containment(
         "the symlinked workflows directory's contents were admitted despite "
         "resolving outside .github/workflows/"
     )
-    notes = [d for d in scan._DROPPED_MATCHES if d["kind"] == scan._KIND_NOT_SCANNED]
+    notes = [d for d in scan._DROPPED_MATCHES if d["kind"] == scan._KIND_FILE_NOT_READ]
     expected_file = str(tmp_path / ".github" / "workflows" / "evil.yml")
     # An exact match, not `.endswith("evil.yml")`: the resolved target
     # (`<external-dir>/evil.yml`) also ends with that name, so `endswith`
@@ -2858,6 +2886,7 @@ def test_symlinked_workflow_inside_the_directory_is_read_normally(
 
     assert data["scanned_workflows"] == 1
     assert not data["coverage_notes"]
+    assert not data["scan_incomplete"]
     assert any(
         f["pattern"] == "P14.10" and f["workflow_file"].endswith("real.yml")
         for f in data["findings"]
@@ -2881,7 +2910,7 @@ def test_dangling_symlinked_workflow_is_skipped_with_a_coverage_note(
     data = _scan_dir(tmp_path)
 
     assert data["scanned_workflows"] == 1
-    notes = data["coverage_notes"]
+    notes = data["scan_incomplete"]
     assert any(n["workflow_file"].endswith("broken.yml") for n in notes)
     assert any("does not exist" in n["reason"] for n in notes)
 

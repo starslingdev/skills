@@ -491,7 +491,7 @@ def discover_workflow_files(root: Path, globs: list[str]) -> list[Path]:
                     "resolves outside .github/workflows/ (.github/ or "
                     ".github/workflows/ itself is a symlink, or is part of "
                     "a symlink loop)",
-                    kind=_KIND_NOT_SCANNED)
+                    kind=_KIND_FILE_NOT_READ)
                 continue
             # strict=True so a loop raises on every Python version: since
             # 3.13 a non-strict resolve() returns a loop's path silently,
@@ -501,12 +501,12 @@ def discover_workflow_files(root: Path, globs: list[str]) -> list[Path]:
             except FileNotFoundError:
                 _record_dropped_match(
                     match_path, "symlink target does not exist",
-                    kind=_KIND_NOT_SCANNED)
+                    kind=_KIND_FILE_NOT_READ)
                 continue
             except (OSError, RuntimeError):
                 _record_dropped_match(
                     match_path, "symlink loop — could not be resolved",
-                    kind=_KIND_NOT_SCANNED)
+                    kind=_KIND_FILE_NOT_READ)
                 continue
             try:
                 p.relative_to(wf_dir)
@@ -514,7 +514,7 @@ def discover_workflow_files(root: Path, globs: list[str]) -> list[Path]:
                 _record_dropped_match(
                     match_path,
                     "symlink target outside .github/workflows/",
-                    kind=_KIND_NOT_SCANNED)
+                    kind=_KIND_FILE_NOT_READ)
                 continue
             if p.is_file():
                 seen.add(p)
@@ -557,7 +557,7 @@ def _undiscovered_workflows(root: Path, discovered: list[Path]) -> list[str]:
     found = {p.resolve() for p in discovered}
     skipped = {
         Path(d["file"]).name for d in _DROPPED_MATCHES
-        if d.get("kind") == _KIND_NOT_SCANNED
+        if d.get("kind") == _KIND_FILE_NOT_READ
         and Path(d["file"]).parent.resolve() == wf_dir.resolve()
     }
     try:
@@ -1032,6 +1032,11 @@ _ATTACKER_FILLED_PREFIXES = (
 _KIND_UNANCHORED = "unanchored-run-step"
 _KIND_NOT_SCANNED = "not-scanned"
 _KIND_SUPPRESSED = "suppressed"
+#   FILE_NOT_READ a whole workflow file discovery refused to read (a symlink
+#               that escapes `.github/workflows/`, dangles or loops). Unlike the
+#               kinds above it is a FILE-level gap, so `scan()` routes it into
+#               `scan_incomplete`, which makes every workflow-wide fact unmeasured.
+_KIND_FILE_NOT_READ = "file-not-read"
 #   PARALLEL_GROUP  a `parallel:` group the step walker could not read as
 #               written. A coverage note, but tagged `scope: parallel-group` so
 #               the report headlines it as a group, not as a step that "was
@@ -7951,6 +7956,12 @@ def _scan_once(
     for dropped in _DROPPED_MATCHES:
         rel = _repo_relative(dropped["file"], root)
         kind = dropped.get("kind", _KIND_UNANCHORED)
+        if kind == _KIND_FILE_NOT_READ:
+            logger.warning("coverage gap: %s — %s", rel, dropped["reason"])
+            gap = {"workflow_file": rel, "reason": dropped["reason"]}
+            if gap not in scan_incomplete:
+                scan_incomplete.append(gap)
+            continue
         if kind != _KIND_SUPPRESSED:
             logger.warning("coverage gap (%s): %s — %s", kind, rel,
                            dropped["reason"])
