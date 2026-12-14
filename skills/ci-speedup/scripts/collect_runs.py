@@ -8984,6 +8984,8 @@ def _rm_door_policy(pattern: str) -> tuple[str, str]:
                 f"pattern {pattern!r} credits a runner-minute saving but has no door "
                 "policy — classify it in _RM_DOOR_OVERRIDES or give it a _SIZING model")
     model = cfg.get("model")
+    if model == "measured" and cfg.get("cap_to_measured_compute"):
+        return (_RM_DOOR_CLAMP, "measured step-based estimate capped to the affected jobs' completed compute")
     if model == "measured":
         return (_RM_DOOR_NOT_DERIVABLE,
                 "measured run-elimination detector — basis is the eliminated runs / "
@@ -40643,6 +40645,19 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         next_id = max(next_id, max((int(f["id"][1:]) for f in new), default=next_id))
         findings.extend(new)
         findings_doc["findings"] = findings
+    memoized_jobs = job_memo.wrap(_fetch_run_jobs)
+
+    def _cached_run_jobs(run_id: int) -> list[dict[str, Any]] | None:
+        if job_memo.contains(_fetch_run_jobs, repo, run_id):
+            return memoized_jobs(client, repo, run_id)
+        return None
+
+    def _sample_detector_jobs(runs: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+        nonlocal jobs_fetch_failures
+        kept, failures = _gather_run_jobs(client, repo, runs, memo=job_memo)
+        jobs_fetch_failures += failures
+        return [jobs for _, jobs in kept]
+
     append_collected_findings(findings, CollectedRuns(
         root=root, workflows=_wf_docs, runs=sampled_runs_by_wf,
         jobs=jobs_per_run_by_wf, volumes=vol_by_wf,
@@ -40654,6 +40669,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         tree_dirty=bool(findings_doc.get("workflows_tree_dirty")),
         config_eras={wf: (config_era_boundary_by_wf.get(wf), content_era_by_wf.get(wf))
                      for wf in config_era_boundary_checked},
+        all_status_runs=all_status_runs_by_wf, cached_jobs=_cached_run_jobs,
+        sample_jobs=_sample_detector_jobs,
     ))
     _opt96_check_default_branch(findings_doc, default_branch)
     _ground_opt96(findings, drill_poles or poles, _wf_docs,

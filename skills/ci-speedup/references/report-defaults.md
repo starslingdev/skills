@@ -674,6 +674,12 @@ self-skip floor, `_NOOP_FLOOR_S`), and at least 3 such runs must be priced
 before its runner-minute saving is credited; OPT116: OPT84's 20 seconds and
 15% of the pole for a measured schema build, and a 20-second span before a
 fully timed setup step whose segment cannot be measured gets its withheld leaf;
+OPT117: the polling step must exceed 50% of the job (`DOMINANT_WAIT_SHARE`) in
+a majority of matching timed
+occurrences, at least 3 paired job and step timings (`MIN_MEASURED_RUNS`) are
+needed before its runner-minute saving is modeled, and at most 4 uncached failed
+attempts per workflow (`MAX_FAILURE_JOB_PROBES`) are fetched for timeout
+evidence;
 `vitest-jsdom-css-parse`: at least 100 full-line `Could not parse CSS
 stylesheet` errors in one tests-dominated vitest run whose wall is at least 15
 seconds.

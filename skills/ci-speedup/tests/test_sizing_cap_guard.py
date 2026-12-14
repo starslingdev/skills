@@ -537,6 +537,9 @@ _MEASURED_EXEMPT = {
     # OPT119: no wall-clock or runner-minute saving; a --durations setup sum is
     # shown only as an uncredited ceiling (test_app_rebuild_per_test pins both as None).
     "OPT119",
+    # OPT117: no wall-clock saving (wc_p50 is None and wall_clock_unsized_reason is
+    # set); its modeled runner-minute saving is bounded by cap_to_measured_compute.
+    "OPT117",
 }  # queue/advisory/bill-only
 
 
