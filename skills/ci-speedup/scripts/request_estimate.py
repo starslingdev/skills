@@ -247,7 +247,7 @@ FAMILIES: tuple[Family, ...] = (
     # PR files (two consumers) and merged PR timelines.
     Family("graphql", "graphql", "json", _const(1),
            _graphql_reads, _const(LIFECYCLE_GRAPHQL_PAGES + 1 + 4 * MAX_BATCHES_PER_SURFACE)),
-)
+)  # report-defaults: internal
 
 
 @dataclass(frozen=True)

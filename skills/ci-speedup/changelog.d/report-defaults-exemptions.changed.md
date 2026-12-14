@@ -1,0 +1,1 @@
+- **2026-12-02** — Document the log prefetch, cache budget, and queue lookback defaults and check them for drift (#552).
