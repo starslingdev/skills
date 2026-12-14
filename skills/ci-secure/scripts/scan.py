@@ -493,16 +493,19 @@ def discover_workflow_files(root: Path, globs: list[str]) -> list[Path]:
                     "a symlink loop)",
                     kind=_KIND_NOT_SCANNED)
                 continue
+            # strict=True so a loop raises on every Python version: since
+            # 3.13 a non-strict resolve() returns a loop's path silently,
+            # which would misreport it as a missing target.
             try:
-                p = match_path.resolve()
+                p = match_path.resolve(strict=True)
+            except FileNotFoundError:
+                _record_dropped_match(
+                    match_path, "symlink target does not exist",
+                    kind=_KIND_NOT_SCANNED)
+                continue
             except (OSError, RuntimeError):
                 _record_dropped_match(
                     match_path, "symlink loop — could not be resolved",
-                    kind=_KIND_NOT_SCANNED)
-                continue
-            if not p.exists():
-                _record_dropped_match(
-                    match_path, "symlink target does not exist",
                     kind=_KIND_NOT_SCANNED)
                 continue
             try:
@@ -1064,9 +1067,9 @@ def _repo_relative(path: str, root: Path) -> str:
     p = Path(path)
     candidate = p.parent.resolve() / p.name
     try:
-        return str(candidate.relative_to(root.resolve()))
+        return candidate.relative_to(root.resolve()).as_posix()
     except ValueError:
-        return os.path.relpath(str(path), str(root))
+        return os.path.relpath(str(path), str(root)).replace(os.sep, "/")
 
 
 def _is_shape_safe_expression(snippet: str) -> bool:
