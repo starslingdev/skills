@@ -2525,9 +2525,12 @@ def test_story_picture_flows_under_the_figure_instead_of_overlapping_it():
 def test_video_and_cards_are_named_for_the_owner_and_the_day():
     import wrapped_cli as cli
     lines = cli.asset_lines("/x/ci-wrapped-acme-3015dd-2026.html", "2026-12-17").splitlines()
-    assert lines == ["video: /x/ci-wrapped-acme-3015dd-2026-12-17-story.mp4",
-                     "cards: /x/ci-wrapped-acme-3015dd-2026-12-17-card-dark.png, "
-                     "/x/ci-wrapped-acme-3015dd-2026-12-17-card-bright.png"]
+    assert lines == ["video: /x/ci-wrapped-acme-3015dd-2026-on-2026-12-17-story.mp4",
+                     "cards: /x/ci-wrapped-acme-3015dd-2026-on-2026-12-17-card-dark.png, "
+                     "/x/ci-wrapped-acme-3015dd-2026-on-2026-12-17-card-bright.png"]
+    # two windows' pages made the same day never share a file
+    assert cli.asset_lines("/x/ci-wrapped-acme-2025.html", "2026-12-17") != \
+        cli.asset_lines("/x/ci-wrapped-acme-2026.html", "2026-12-17")
 
 
 def test_the_video_mode_keeps_the_selectors_skill_md_names():
@@ -2536,6 +2539,7 @@ def test_the_video_mode_keeps_the_selectors_skill_md_names():
     src = open(st.__file__, encoding="utf-8").read()
     assert "video=1" in js and "per=" in js
     assert "k!=='intro'&&k!=='ad'" in js
+    assert "still={matches:false}" in js  # reduced motion in the recording browser still plays
     assert "(prs|big-pr)" in js and "DUR+1000" in js  # the counted-up figures hold a second longer  # the intro and the StarSling slide are dropped
     for sel in ("html.video .stage{", "html.video .sctl", "html.video .share,html.video .sfoot,html.video .notes",
                 "html.video .sart:has(>.callout)"):

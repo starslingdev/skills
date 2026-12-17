@@ -713,7 +713,7 @@ home=wrap.parentNode,after=share.nextSibling,pause=document.getElementById('s-pa
 prev=document.getElementById('s-prev'),next=document.getElementById('s-next'),still=matchMedia('(prefers-reduced-motion: reduce)'),
 at=-1,held=false,DUR=6000,main=document.querySelector('main'),back=null;
 var vid=/[?&]video=1\\b/.test(location.search);
-if(vid){document.documentElement.classList.add('video');
+if(vid){document.documentElement.classList.add('video');still={matches:false};
 var pq=/[?&]per=(\\d+(?:\\.\\d+)?)\\b/.exec(location.search);DUR=pq?+pq[1]*1000:2500;
 scr=scr.filter(function(s,j){var k=s.getAttribute('data-key');if(k!=='intro'&&k!=='ad'){return true;}
 s.parentNode.removeChild(s);segs[j].parentNode.removeChild(segs[j]);return false;});

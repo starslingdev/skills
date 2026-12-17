@@ -223,10 +223,10 @@ def write_page(ledger: dict, out_dir: str, anonymous: bool, tz=None, theme: str 
 
 
 def asset_base(page_path: str, day: str) -> str:
-    """The video's and cards' shared name: the page's, with its window swapped for the day they are
-    made (YYYY-MM-DD), so a later run's video never overwrites an earlier one."""
+    """The video's and cards' shared name: the page's (owner and window), then the day they are made
+    (YYYY-MM-DD), so two windows' exports, or two days', never share a file."""
     stem = os.path.basename(page_path)[:-len(".html")]
-    return os.path.join(os.path.dirname(os.path.abspath(page_path)), stem.rsplit("-", 1)[0] + "-" + day)
+    return os.path.join(os.path.dirname(os.path.abspath(page_path)), stem + "-on-" + day)
 
 
 def asset_lines(page_path: str, day: Optional[str] = None) -> str:
