@@ -138,7 +138,7 @@ function go(keep){return function(){(document.fonts?document.fonts.ready:Promise
 document.getElementById('copy-img').addEventListener('click',go(false));
 document.getElementById('save-img').addEventListener('click',go(true));
 function shoot(keep){
-var f=el('div','xframe'),st=el('style');
+var f=el('div','xframe'),st=el('style');if(wrap.getAttribute('data-theme')==='bright'){f.classList.add('xbright');}
 st.textContent=document.querySelector('style').textContent+'*{animation:none!important;transition:none!important}';
 f.appendChild(st);
 var w=wrap.cloneNode(true);w.removeAttribute('id');f.appendChild(w);
@@ -1587,6 +1587,11 @@ background:linear-gradient(90deg,transparent,rgb(0 168 198 / .55) 15%,rgb(0 168 
 box-shadow:0 0 90px rgb(0 168 198 / .25)}
 .xsite,.xwho{position:absolute;bottom:30px;font:500 26px/1 'Geist Mono',monospace;letter-spacing:.04em;color:#f2fbfd}
 .xsite{left:44px}.xwho{right:44px}
+.xframe.xbright{background:radial-gradient(48% 52% at 50% 50%,rgb(0 168 198 / .16),transparent 75%),
+linear-gradient(165deg,#f4fafb,#dcebef 70%)}
+.xframe.xbright::before{background:radial-gradient(circle,rgb(0 72 88 / .14) 0 1.2px,transparent 1.6px);background-size:28px 28px}
+.xframe.xbright .card-wrap{box-shadow:0 0 90px rgb(0 72 88 / .16)}
+.xframe.xbright .xsite,.xframe.xbright .xwho{color:#00161c}
 """
 
 

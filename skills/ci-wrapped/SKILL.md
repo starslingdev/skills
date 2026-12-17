@@ -103,7 +103,8 @@ what the runs cost, and the same jobs on StarSling.
    which is missing and stop; never install anything without asking.
    - **The cards** (1440x1080, 4:3, what X and LinkedIn show uncropped): open the page with
      `?story=0&theme=dark`, click "Save image" (`#save-img`) and keep the download; then the
-     same with `?story=0&theme=bright`. They are the same image "Copy as image" makes.
+     same with `?story=0&theme=bright`. They are the same image "Copy as image" makes, its backdrop
+     dark or light with the card's theme.
    - **The video, 4:5 (1080x1350, X's uncropped size).** Open the page with `?video=1` in an
      864x1080 viewport at device scale factor 1.25 (keep it 1080 tall and wider than 600: the
      story sizes itself by height, and goes to its phone layout under 600 wide). That mode drops
@@ -113,7 +114,7 @@ what the runs cost, and the same jobs on StarSling.
      by exactly `ms`, however long you take between calls. Wait for `document.fonts.ready`, read
      the length from `window.ciWrappedVideo.seconds` (each screen 2.5 seconds, the PRs and the
      biggest-PR screens 3.5, the card 5; `&per=<seconds>` changes the 2.5), then for each of
-     `seconds × 30` video frames: screenshot the page, then call `step(1000 / 30)`. Use no fake
+     `Math.round(seconds × 30)` video frames: screenshot the page, then call `step(1000 / 30)`. Use no fake
      clock and no real-time waits. Encode the screenshots at 30fps,
      `scale=1080:1350:flags=lanczos`, H.264 `yuv420p`, `-crf 18`, `+faststart`. Then look at the
      frames at 3, 13 and `seconds − 1` seconds: nothing may touch an edge.
@@ -127,7 +128,8 @@ what the runs cost, and the same jobs on StarSling.
 
      It comes out around 1.5-2 MB at 480x600. Over 2 MB, run it again with `fps=8`.
    - Never edit the page's numbers or its file; the page's own `?video=1` mode is the only change.
-     Before saving, check the frames hold no private repo's `owner/name`; if one does, stop and say so.
+     Before each screenshot, read the stage's text (`document.getElementById('stage').innerText`)
+     and check it holds no private repo's `owner/name`; if one does, stop and say so.
    Tell the person the four paths: the video is 4:5 for X and LinkedIn, the GIF for newsletters,
    the cards for any post.
 

@@ -696,6 +696,8 @@ html.video .sctl,html.video .stage.t-card .sctl{visibility:hidden}
 html.video .share,html.video .sfoot,html.video .notes{display:none}
 html.video .sart:has(>.callout){max-height:none}
 html.video .snav{display:none}
+html.video .scr.in .sfront{animation-delay:.1s}
+html.video .scr.in .sart{animation-delay:.3s}
 /* 4:5 (the default video, for X): an 864x1080 frame, padded off every edge */
 html.video.v45 .sbar{left:60px;right:60px;top:52px}
 html.video.v45 .shead{left:60px;right:60px;top:74px}

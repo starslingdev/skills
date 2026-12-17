@@ -2570,3 +2570,13 @@ def test_round_two_dogfood_fixes():
     assert "a.download='ci-wrapped.png'" not in src and "wrap.getAttribute('data-year')" in src
     # the story's large metric label stays off the card screen (POWER LEVEL keeps the card's size)
     assert ".scr:not(.t-card) .metric{" in open(st.__file__, encoding="utf-8").read()
+
+
+def test_round_three_dogfood_fixes():
+    import wrapped_render as rend
+    import wrapped_story as st
+    src = open(rend.__file__, encoding="utf-8").read()
+    # the saved image's backdrop follows the card's theme
+    assert ".xframe.xbright{" in src and "f.classList.add('xbright')" in src
+    # in the video a screen's headline is in by its first half second, so no frame at a boundary is blank
+    assert "html.video .scr.in .sfront{animation-delay:.1s}" in open(st.__file__, encoding="utf-8").read()
