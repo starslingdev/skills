@@ -2537,11 +2537,11 @@ def test_a_workflow_whose_pilot_runs_were_cancelled_still_gets_reads():
     # weight fell to nothing and it got 3 of 1,000 reads while it held 29% of the runs.
     # Every workflow keeps at least half its share of the runs in reads.
     share = {"ci": 0.5, "review": 0.5}
-    weight = col._minute_weight(share, {"ci": [0.0, 0.0], "review": [3.0, 3.0]})
+    weight = col._read_weight(share, {"ci": [0.0, 0.0], "review": [3.0, 3.0]})
     got = dict(col._allocate(weight, {"ci": 500, "review": 500}, 100))
     assert got.get("ci", 0) >= 25
     # a rare long workflow is still read beyond its share of the runs
-    weight = col._minute_weight({"short": 0.9, "long": 0.1}, {"short": [1.0, 1.0], "long": [60.0, 60.0]})
+    weight = col._read_weight({"short": 0.9, "long": 0.1}, {"short": [1.0, 1.0], "long": [60.0, 60.0]})
     got = dict(col._allocate(weight, {"short": 500, "long": 500}, 100))
     assert got["long"] > 10 and got["short"] >= 45
 
@@ -2555,3 +2555,12 @@ def test_jobs_follow_the_minutes_when_sling_raises_them():
     est = we.estimate(led, 12)
     assert est["minutes_all"] > base["minutes_all"] * 1.01
     assert est["jobs_all"] / est["minutes_all"] == pytest.approx(base["jobs_all"] / base["minutes_all"])
+
+
+def test_exact_counts_still_go_where_the_minutes_are():
+    # the run-share floor is for the jobs reads only: the workflows counted exactly are
+    # still ranked by minutes, so a busy short workflow never takes a long one's slot
+    share = {"busy": 0.97, "a": 0.01, "b": 0.01, "c": 0.01}
+    mins = {"busy": [0.1, 0.1], "a": [40.0, 40.0], "b": [30.0, 30.0], "c": [20.0, 20.0]}
+    weight = col._minute_weight(share, mins)
+    assert sorted(weight, key=lambda w: -weight[w])[:3] == ["a", "b", "c"]
