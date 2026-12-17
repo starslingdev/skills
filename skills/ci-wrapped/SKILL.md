@@ -97,28 +97,28 @@ what the runs cost, and the same jobs on StarSling.
 
 6. **Make the video, the GIF and the two cards.** After the report, make four files beside the
    page, at the paths the script printed on its `video:`, `gif:` and `cards:` lines (the page's
-   name and the day they were made). Use whatever this machine has: a headless browser that can
-   screenshot (Playwright and its Chromium, Puppeteer) and ffmpeg are enough. If it has neither,
-   say which is missing and stop; never install anything without asking.
-   - **The cards.** Open the page with `?story=0&theme=dark`, then `?story=0&theme=bright`, and
-     screenshot the `#card-wrap` element at device scale factor 2.
+   name and the day they were made). You need a headless browser you can script, such as
+   Playwright for Node (`require('playwright')`) or for Python (`playwright.sync_api`) with its
+   Chromium, or Puppeteer, plus ffmpeg. If the machine has neither a browser nor ffmpeg, say
+   which is missing and stop; never install anything without asking.
+   - **The cards** (1440x1080, 4:3, what X and LinkedIn show uncropped): open the page with
+     `?story=0&theme=dark`, click "Save image" (`#save-img`) and keep the download; then the
+     same with `?story=0&theme=bright`. They are the same image "Copy as image" makes.
    - **The video, 4:5 (1080x1350, X's uncropped size).** Open the page with `?video=1` in an
      864x1080 viewport at device scale factor 1.25 (keep it 1080 tall and wider than 600: the
      story sizes itself by height, and goes to its phone layout under 600 wide). That mode drops
-     the intro and the StarSling slide, fills the frame with every edge padded, hides the controls
-     and the fine print, and gives each screen 2.5 seconds (`&per=<seconds>` changes it), the PRs
-     screen and the biggest-PR screen a second more, so their counted-up figure stays on screen.
-     Record with a fake clock that is installed and paused before the page loads (Playwright:
-     `context.clock.install`, then `page.clock.pauseAt`): each frame, advance it 1000/30 ms
-     (`clock.runFor`), then, in every frame of the page, pause every animation
-     (`document.getAnimations()`) and add the same 1000/30 ms to its `currentTime`, then
-     screenshot. A clock that runs in real time while screenshots are taken makes the numbers
-     land already counted. Record the screens' seconds plus 5 (24.5 seconds for 7 screens): the
-     card, last, holds 5 seconds. Encode at 30fps, `scale=1080:1350:flags=lanczos`, H.264
-     `yuv420p`, `-crf 18`, `+faststart`. Then look at a frame 2 seconds into the first screen, one
-     in the middle and one on the card: nothing may touch an edge.
+     the intro and the StarSling slide, pads every edge, and hides the controls and the fine
+     print (the card's legend included). It runs on its own clock: nothing moves until you call
+     `window.ciWrappedVideo.step(ms)`, which moves the story, its count-ups and every animation on
+     by exactly `ms`, however long you take between calls. Wait for `document.fonts.ready`, read
+     the length from `window.ciWrappedVideo.seconds` (each screen 2.5 seconds, the PRs and the
+     biggest-PR screens 3.5, the card 5; `&per=<seconds>` changes the 2.5), then for each of
+     `seconds × 30` video frames: screenshot the page, then call `step(1000 / 30)`. Use no fake
+     clock and no real-time waits. Encode the screenshots at 30fps,
+     `scale=1080:1350:flags=lanczos`, H.264 `yuv420p`, `-crf 18`, `+faststart`. Then look at the
+     frames at 3, 13 and `seconds − 1` seconds: nothing may touch an edge.
    - **9:16 instead** (Reels, Shorts, TikTok, Stories), only if the person asks: add `&fmt=9x16`,
-     record a 608x1080 viewport at device scale factor 2, scale to 1216x2160.
+     use a 608x1080 viewport at device scale factor 2, and scale to 1216x2160.
    - **The GIF** (for newsletters), from the video: `ffmpeg -i <video> -vf "fps=12,scale=600:-1:
      flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=
      dither=bayer:bayer_scale=4:diff_mode=rectangle" <gif>` (one line, no spaces in the filter).

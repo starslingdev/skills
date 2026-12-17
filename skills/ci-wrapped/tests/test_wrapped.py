@@ -2542,7 +2542,7 @@ def test_the_video_mode_keeps_the_selectors_skill_md_names():
     assert "k!=='intro'&&k!=='ad'" in js
     assert "still={matches:false}" in js
     assert "fmt=9x16" in js and "html.video.v45 .scr{" in src  # 4:5 unless asked for 9:16  # reduced motion in the recording browser still plays
-    assert "['prs','big-pr']" in js and "DUR+1000" in js  # the counted-up figures hold a second longer  # the intro and the StarSling slide are dropped
+    assert "k==='prs'||k==='big-pr'?DUR+1000" in js and "ciWrappedVideo" in js  # the counted-up figures hold a second longer  # the intro and the StarSling slide are dropped
     for sel in ("html.video .stage{", "html.video .sctl", "html.video .share,html.video .sfoot,html.video .notes",
                 "html.video .sart:has(>.callout)"):
         assert sel in src, sel

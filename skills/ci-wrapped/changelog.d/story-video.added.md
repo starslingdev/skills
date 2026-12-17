@@ -5,3 +5,6 @@
 - **2026-12-17** — The video is 4:5 (1080x1350, X's uncropped size) by default, padded off every
   edge, with the card held 5 seconds; `&fmt=9x16` keeps the 9:16 cut. A GIF for newsletters comes
   with it, and the card has a "Save image" button beside "Copy as image" (#594).
+- **2026-12-17** — The video runs on the page's own clock (`window.ciWrappedVideo.step`), so every
+  screen holds its full time and every count-up lands, however slow the screenshots; a count-up's
+  first frame shows its starting 0 (#594).

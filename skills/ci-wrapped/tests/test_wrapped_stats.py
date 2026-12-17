@@ -3,6 +3,7 @@ starts runs, the longest job, fastest and slowest workflow, PR open-to-merge and
 the biggest PR) and the metric names set under every headline number."""
 from __future__ import annotations
 
+import os
 import random
 import json
 import re
@@ -861,3 +862,44 @@ def test_the_own_runners_bars_fit_when_github_hosted_is_the_larger():
     assert ad["kind"] == "own"
     widths = [float(w) for w in re.findall(r"--w:([0-9.]+)", ad["body"])]
     assert len(widths) == 2 and max(widths) == 1.0 and all(0 < w <= 1 for w in widths)
+
+
+def _video_frames(page, tmp_path):
+    """The page's ?video=1 mode stepped frame by frame in headless Chromium (video_probe.js),
+    a real-time pause each frame as a recording's screenshot takes."""
+    import json as _json
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node or subprocess.run([node, "-e", "require('playwright')"], capture_output=True).returncode:
+        pytest.skip("needs node and playwright")
+    f = tmp_path / "page.html"
+    f.write_text(page, encoding="utf-8")
+    out = subprocess.run([node, os.path.join(os.path.dirname(__file__), "video_probe.js"), str(f)],
+                         capture_output=True, text=True, timeout=300)
+    return [_json.loads(x) for x in out.stdout.splitlines() if x.strip()]
+
+
+def test_every_video_screen_holds_its_time_and_lands_its_numbers(stats_page, tmp_path):
+    _led, page = stats_page
+    lines = _video_frames(page, tmp_path)
+    assert lines and "seconds" in lines[0], lines[:1]
+    frames = lines[1:]
+    runs = []  # (key, frames held, the count-ups on its last frame, its first frame)
+    for fr in frames:
+        if runs and runs[-1][0] == fr["key"]:
+            runs[-1][1] += 1
+            runs[-1][2] = fr["cu"]
+        else:
+            runs.append([fr["key"], 1, fr["cu"], fr["cu"]])
+    keys = [r[0] for r in runs]
+    assert keys == ["prs", "minutes", "per-pr", "wait", "runs", "day", "big-pr", "card"], keys
+    want = {"prs": 105, "big-pr": 105, "card": 150}
+    for key, held, last, first in runs:
+        assert abs(held - want.get(key, 75)) <= 1, (key, held)
+        for text, keep in last:
+            assert text == keep, (key, text, keep)  # landed on the page's own value
+        for text, keep in first:
+            if key != "card" and any(ch.isdigit() for ch in keep) and keep.strip("~+≤ ") not in ("0",):
+                assert text != keep, (key, "shows its final number on its first frame", text)
+    assert lines[0]["seconds"] == 24.5
