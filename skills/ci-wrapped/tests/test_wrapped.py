@@ -2526,6 +2526,7 @@ def test_video_and_cards_are_named_for_the_owner_and_the_day():
     import wrapped_cli as cli
     lines = cli.asset_lines("/x/ci-wrapped-acme-3015dd-2026.html", "2026-12-17").splitlines()
     assert lines == ["video: /x/ci-wrapped-acme-3015dd-2026-on-2026-12-17-story.mp4",
+                     "gif: /x/ci-wrapped-acme-3015dd-2026-on-2026-12-17-story.gif",
                      "cards: /x/ci-wrapped-acme-3015dd-2026-on-2026-12-17-card-dark.png, "
                      "/x/ci-wrapped-acme-3015dd-2026-on-2026-12-17-card-bright.png"]
     # two windows' pages made the same day never share a file
@@ -2539,9 +2540,20 @@ def test_the_video_mode_keeps_the_selectors_skill_md_names():
     src = open(st.__file__, encoding="utf-8").read()
     assert "video=1" in js and "per=" in js
     assert "k!=='intro'&&k!=='ad'" in js
-    assert "still={matches:false}" in js  # reduced motion in the recording browser still plays
+    assert "still={matches:false}" in js
+    assert "fmt=9x16" in js and "html.video.v45 .scr{" in src  # 4:5 unless asked for 9:16  # reduced motion in the recording browser still plays
     assert "['prs','big-pr']" in js and "DUR+1000" in js  # the counted-up figures hold a second longer  # the intro and the StarSling slide are dropped
     for sel in ("html.video .stage{", "html.video .sctl", "html.video .share,html.video .sfoot,html.video .notes",
                 "html.video .sart:has(>.callout)"):
         assert sel in src, sel
     assert 'id="card-wrap"' in open(st.__file__.replace("wrapped_story", "wrapped_render"), encoding="utf-8").read()
+
+
+def test_the_card_has_a_save_button_beside_copy():
+    import wrapped_render as rend
+    led = _ledger_with_samples([{"name": "t", "labels": ["ubuntu-latest"], "seconds": 600, "day": "2026-02-01"}],
+                               private=False)
+    led["window"].update(end="2026-12-15T00:00:00Z", slug="2026")
+    page = rend.render_page(led, MONTHS, 12)
+    assert '<button type="button" id="save-img" class="ghost-btn">Save image</button>' in page
+    assert "getElementById('save-img').addEventListener('click',go(true))" in page

@@ -2,3 +2,6 @@
   both themes (#594). The page's `?video=1` mode plays the story without its intro and StarSling
   slide, full frame, 2.5 seconds a screen; SKILL.md says how to record it and the cards with the
   machine's own browser and ffmpeg, beside the page, named for the owner and the day.
+- **2026-12-17** — The video is 4:5 (1080x1350, X's uncropped size) by default, padded off every
+  edge, with the card held 5 seconds; `&fmt=9x16` keeps the 9:16 cut. A GIF for newsletters comes
+  with it, and the card has a "Save image" button beside "Copy as image" (#594).

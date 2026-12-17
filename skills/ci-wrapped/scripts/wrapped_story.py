@@ -695,6 +695,15 @@ html.video .stage{width:100vw;height:100vh;max-height:none;border:0;border-radiu
 html.video .sctl,html.video .stage.t-card .sctl{visibility:hidden}
 html.video .share,html.video .sfoot,html.video .notes{display:none}
 html.video .sart:has(>.callout){max-height:none}
+html.video .snav{display:none}
+/* 4:5 (the default video, for X): an 864x1080 frame, padded off every edge */
+html.video.v45 .sbar{left:60px;right:60px;top:52px}
+html.video.v45 .shead{left:60px;right:60px;top:74px}
+html.video.v45 .scr{padding:140px 60px 68px}
+html.video.v45 .scr.t-card{padding:128px 60px 60px}
+html.video.v45 .yr{width:min(100%,500px)}
+html.video.v45 .sgrid .g i{width:calc((100cqi - 200px) / 48)}
+html.video.v45 .slot{max-width:min(100%,calc((100cqh - 290px) * .75))}
 html.video .scr.in .sbars .bar i{animation-duration:.6s;animation-delay:calc(.5s + var(--i) * 30ms)}
 html.video .scr.in .sbars .pkv{animation-delay:1.1s}
 html.video .scr.in .ticks i{animation-delay:calc(.5s + var(--i) * 12ms)}
@@ -713,7 +722,7 @@ home=wrap.parentNode,after=share.nextSibling,pause=document.getElementById('s-pa
 prev=document.getElementById('s-prev'),next=document.getElementById('s-next'),still=matchMedia('(prefers-reduced-motion: reduce)'),
 at=-1,held=false,DUR=6000,main=document.querySelector('main'),back=null;
 var vid=/[?&]video=1\\b/.test(location.search);
-if(vid){document.documentElement.classList.add('video');still={matches:false};
+if(vid){document.documentElement.classList.add('video');if(!/[?&]fmt=9x16\\b/.test(location.search)){document.documentElement.classList.add('v45');}still={matches:false};
 var pq=/[?&]per=(\\d+(?:\\.\\d+)?)\\b/.exec(location.search);DUR=pq?+pq[1]*1000:2500;
 scr=scr.filter(function(s,j){var k=s.getAttribute('data-key');if(k!=='intro'&&k!=='ad'){return true;}
 s.parentNode.removeChild(s);segs[j].parentNode.removeChild(segs[j]);return false;});
