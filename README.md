@@ -69,7 +69,7 @@ same fix and links their result.
 | 🏎️&#160;[**ci&#8209;speedup**](#ci-speedup) | Find what is slowing CI down or wasting runner-minutes | 90+ optimization patterns | Local workflows and GitHub run history | [`SKILL.md`](skills/ci-speedup/SKILL.md) |
 | 📋&#160;[**ci&#8209;score**](#ci-score) | Grade CI configuration against best practices | 10+ configuration checks | Local checkout | [`SKILL.md`](skills/ci-score/SKILL.md) |
 | 🔒&#160;[**ci&#8209;secure**](#ci-secure) | Find critical, exploitable GitHub Actions attack paths | 10+ critical attack vectors | Local workflows; optional GitHub API checks | [`SKILL.md`](skills/ci-secure/SKILL.md) |
-| 🎁&#160;[**ci&#8209;wrapped**](#ci-wrapped) | Get a shareable card of a repo's year in CI | 1 page: a card, a story and a cost report | GitHub run and PR history | [`SKILL.md`](skills/ci-wrapped/SKILL.md) |
+| 🎁&#160;[**ci&#8209;wrapped**](#ci-wrapped) | Get a shareable page of your org's year in CI and its busiest repo | 1 page: a card, a story and a cost report | GitHub run and PR history | [`SKILL.md`](skills/ci-wrapped/SKILL.md) |
 | 💫&#160;[**sling**](#sling) | Understand usage, performance, billing, and CI activity across your StarSling account | 15+ account and CI commands | Your StarSling account | [`SKILL.md`](skills/sling/SKILL.md) |
 
 The first three audit a repository. They produce a report, then offer to fix
@@ -327,7 +327,7 @@ not personal repositories.
 
 ## ci-wrapped
 
-🎁 **A shareable card of a repo's year in CI.**
+🎁 **A shareable page of your org's year in CI and its busiest repo.**
 
 **[Open the ci-wrapped skill file →](skills/ci-wrapped/SKILL.md)**
 
@@ -338,9 +338,10 @@ npx skills add starslingdev/skills --skill ci-wrapped
 Invoke it as `/ci-wrapped` (`$ci-wrapped` in Codex), or ask: *“Make my CI
 Wrapped for 2026”* or *“How many Actions runs did we have this year?”*
 
-It builds one self-contained HTML page for one repository. Given an
-organization or user, it ranks their repositories by recent runs and offers the
-busiest first. The page has three parts:
+Give it your organization (or user). It ranks the repositories by recent runs,
+offers the busiest first, and builds one self-contained HTML page: the
+organization's merged PRs beside the chosen repository's CI. The page has three
+parts:
 
 - **The card:** merged PRs, CI minutes, CI runs per PR, the PR wait on CI, the
   year's runs, the share of PRs opened by coding agents, and a power level, in

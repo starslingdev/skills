@@ -77,8 +77,9 @@ All notable changes to the `ci-wrapped` skill. Unversioned; dated (UTC).
 
 ### Added
 
-- **2026-12-17** — ci-wrapped joins the public skills: a shareable page of one
-  repo's year in GitHub Actions, with a card, a story and a cost report (#591).
+- **2026-12-17** — ci-wrapped joins the public skills: a shareable page of an
+  org's year in GitHub Actions and its busiest repo, with a card, a story and a
+  cost report (#591).
 
 - **2026-12-17** — The story's biggest-PR screen names the PR's title (cleaned, at most 90 characters). The card never shows it, an anonymous page leaves it off, and the ledger keeps that one title only.
 - **2026-12-17** — The card's PR tile and the story's PR screen count merged and opened PRs across every repo of the repo's owner, month by month (`org:` or `user:` search, the same searches the repo's counts use, sent by GraphQL at no budget call). On such a card the owner is the title and avatar, the pill names the repo, and every other tile and the CI-runs chart carry the repo's name in their corner; the story's PR screen is tagged `@owner` and every other screen the repo. The report's month table adds the owner's PRs opened and merged as their own columns. CI runs per PR, PR wait on CI, the agent share and the power level still count the repo. The card's avatar is now a square exactly as tall as the title and pill beside it.
