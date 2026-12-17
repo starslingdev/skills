@@ -690,6 +690,17 @@ color:#f4f7f8;background:transparent;border:0;box-shadow:0 0 0 1px rgb(244 247 2
 @keyframes grow{from{transform:scaleX(0)}}
 @keyframes wipe{from{transform:scaleX(1)}to{transform:scaleX(0)}}
 @keyframes spin{to{transform:rotate(360deg)}}
+/* ?video=1: the story as a 9:16 recording, the stage full bleed, controls and fine print off */
+html.video .stage{width:100vw;height:100vh;max-height:none;border:0;border-radius:0;box-shadow:none}
+html.video .sctl,html.video .stage.t-card .sctl{visibility:hidden}
+html.video .share,html.video .sfoot,html.video .notes{display:none}
+html.video .sart:has(>.callout){max-height:none}
+html.video .scr.in .sbars .bar i{animation-duration:.6s;animation-delay:calc(.5s + var(--i) * 30ms)}
+html.video .scr.in .sbars .pkv{animation-delay:1.1s}
+html.video .scr.in .ticks i{animation-delay:calc(.5s + var(--i) * 12ms)}
+html.video .scr.in .pipe b i{animation-duration:.9s;animation-delay:.6s}
+html.video .scr.in .yr .wipe,html.video .scr.in .sgrid .wipe{animation-duration:1s;animation-delay:.6s}
+html.video .scr.in .sgrid .mo,html.video .scr.in .sweek li,html.video .scr.in .sweek li.on{animation-delay:calc(.6s + var(--i) * 30ms)}
 """
 
 
@@ -701,6 +712,12 @@ slot=document.getElementById('card-slot'),wrap=document.getElementById('card-wra
 home=wrap.parentNode,after=share.nextSibling,pause=document.getElementById('s-pause'),said=document.getElementById('s-said'),
 prev=document.getElementById('s-prev'),next=document.getElementById('s-next'),still=matchMedia('(prefers-reduced-motion: reduce)'),
 at=-1,held=false,DUR=6000,main=document.querySelector('main'),back=null;
+var vid=/[?&]video=1\\b/.test(location.search);
+if(vid){document.documentElement.classList.add('video');
+var pq=/[?&]per=(\\d+(?:\\.\\d+)?)\\b/.exec(location.search);DUR=pq?+pq[1]*1000:2500;
+scr=scr.filter(function(s,j){var k=s.getAttribute('data-key');if(k!=='intro'&&k!=='ad'){return true;}
+s.parentNode.removeChild(s);segs[j].parentNode.removeChild(segs[j]);return false;});
+segs=[].slice.call(stage.querySelectorAll('.sbar i'));}
 function count(s){var els=s.querySelectorAll('.cu[data-n]');[].forEach.call(els,function(el){
 if(el.getAttribute('data-keep')===null){el.setAttribute('data-keep',el.innerHTML);}
 var keep=el.getAttribute('data-keep'),n=+el.getAttribute('data-n'),run=(el._run||0)+1;el._run=run;el.innerHTML=keep;
@@ -770,6 +787,6 @@ else if((e.key==='r'||e.key==='R')&&!e.metaKey&&!e.ctrlKey){hold(false);show(0);
 var printed=-1;
 addEventListener('beforeprint',function(){if(!story.hidden){printed=at;hold(true);close();}});
 addEventListener('afterprint',function(){if(printed>=0){var i=printed;printed=-1;open();show(i);}});
-document.addEventListener('visibilitychange',function(){if(document.hidden&&!held){hold(true);}});
+document.addEventListener('visibilitychange',function(){if(document.hidden&&!held&&!vid){hold(true);}});
 open();
 })();"""

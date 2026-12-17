@@ -222,6 +222,18 @@ def write_page(ledger: dict, out_dir: str, anonymous: bool, tz=None, theme: str 
     return path
 
 
+def asset_base(page_path: str, day: str) -> str:
+    """The video's and cards' shared name: the page's, with its window swapped for the day they are
+    made (YYYY-MM-DD), so a later run's video never overwrites an earlier one."""
+    stem = os.path.basename(page_path)[:-len(".html")]
+    return os.path.join(os.path.dirname(os.path.abspath(page_path)), stem.rsplit("-", 1)[0] + "-" + day)
+
+
+def asset_lines(page_path: str, day: Optional[str] = None) -> str:
+    base = asset_base(page_path, day or datetime.now(timezone.utc).date().isoformat())
+    return "\n".join(["video: " + base + "-story.mp4", "cards: " + base + "-card-dark.png, " + base + "-card-bright.png"])
+
+
 def summary(ledger: dict, figs: Optional[tuple] = None) -> str:
     _months, c, est = figs or figures(ledger)
     head = we.headline_saving(est)
@@ -292,6 +304,7 @@ def main(argv=None) -> int:
                           a.theme, figs)
         print(summary(ledger, figs))
         print("page: " + os.path.abspath(path))
+        print(asset_lines(path))
         return 0
     if a.repos and "," in a.repos.strip(",") or a.repos is not None and not a.repos.strip(" ,"):
         say(ONE_REPO)
@@ -404,6 +417,7 @@ def main(argv=None) -> int:
     path = write_page(ledger, out, a.anonymous, tz, a.theme, figs)
     print(summary(ledger, figs))
     print("page: " + os.path.abspath(path))
+    print(asset_lines(path))
     print("ledger: " + os.path.abspath(lpath))
     return EXIT_OK
 

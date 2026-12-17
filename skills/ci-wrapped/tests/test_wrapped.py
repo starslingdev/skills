@@ -2520,3 +2520,23 @@ def test_story_picture_flows_under_the_figure_instead_of_overlapping_it():
     art = _story_rule(".sart:has(>.yr)")
     assert "flex:none" in art and "max-height:none" in art
     assert "cqh" in _story_rule(".scr:has(>.sart>.yr) .sfig")
+
+
+def test_video_and_cards_are_named_for_the_owner_and_the_day():
+    import wrapped_cli as cli
+    lines = cli.asset_lines("/x/ci-wrapped-acme-3015dd-2026.html", "2026-12-17").splitlines()
+    assert lines == ["video: /x/ci-wrapped-acme-3015dd-2026-12-17-story.mp4",
+                     "cards: /x/ci-wrapped-acme-3015dd-2026-12-17-card-dark.png, "
+                     "/x/ci-wrapped-acme-3015dd-2026-12-17-card-bright.png"]
+
+
+def test_the_video_mode_keeps_the_selectors_skill_md_names():
+    import wrapped_story as st
+    js, css = st.STORY_JS, st.STORY_CSS if hasattr(st, "STORY_CSS") else ""
+    src = open(st.__file__, encoding="utf-8").read()
+    assert "video=1" in js and "per=" in js
+    assert "k!=='intro'&&k!=='ad'" in js  # the intro and the StarSling slide are dropped
+    for sel in ("html.video .stage{", "html.video .sctl", "html.video .share,html.video .sfoot,html.video .notes",
+                "html.video .sart:has(>.callout)"):
+        assert sel in src, sel
+    assert 'id="card-wrap"' in open(st.__file__.replace("wrapped_story", "wrapped_render"), encoding="utf-8").read()
