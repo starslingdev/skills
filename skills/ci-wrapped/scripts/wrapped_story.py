@@ -529,14 +529,16 @@ overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ssub .prt{display:inline-block;margin-bottom:.3em;font-weight:600;color:var(--ink)}
 .sfront .duo{margin-top:3cqh}
 /* one layout for every figure: the figure a third of the way down, its picture on the floor */
-.sfront{position:absolute;top:34%;left:24px;right:24px;z-index:1}
+.sfront{position:relative;z-index:1;flex:none;margin:auto 0}
+/* the figure centred in the room left under the title; the picture gives way when room runs
+   out, so a tall figure never runs under it */
 .sfig{margin:0;font:700 min(calc(var(--fs) * 1cqi),24cqh)/.86 Afacad,sans-serif;letter-spacing:-.025em;white-space:nowrap;color:var(--ink)}
 .sfig .mk{font-style:normal;font-size:.42em;vertical-align:.95em;margin-right:.04em;color:var(--ink);opacity:.55}
 .scr .metric{margin:.45em 0 0;font:700 clamp(24px,8.4cqi,38px)/1.02 Afacad,sans-serif;letter-spacing:.02em;
 text-transform:uppercase;color:var(--acc);text-wrap:balance}
 .ssub{margin:14px 0 0;font:500 clamp(15px,4.6cqi,19px)/1.35 Geist,sans-serif;color:var(--soft);text-wrap:balance;max-width:32ch}
 .mono{font-family:'Geist Mono',monospace;font-size:.92em;color:var(--ink)}.mono.del{opacity:.65}
-.sart{position:absolute;left:24px;right:24px;bottom:28px;max-height:26%;display:flex;flex-direction:column;justify-content:flex-end}
+.sart{position:relative;flex:0 1 auto;min-height:0;max-height:26cqh;margin-top:2.4cqh;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end}
 .sart:empty{display:none}
 .stap{display:inline-block;font:500 12px/1 'Geist Mono',monospace;letter-spacing:.16em;text-transform:uppercase;color:var(--acc)}
 .stap::after{content:" \\2192"}
@@ -577,6 +579,10 @@ font:600 3.4cqi/1 'Geist Mono',monospace;font-style:normal;color:var(--ink);whit
 .pipe b i{position:absolute;inset:0;background:var(--acc);transform-origin:left}
 .pipe .p1{color:var(--acc)}
 .yr{display:grid;grid-template-columns:repeat(31,1fr);gap:2px;margin-bottom:2.4cqh;position:relative;overflow:hidden}
+/* the year grid takes the room the picture is given and narrows to fit it, so a short
+   phone shows all 12 rows rather than cutting the top off */
+.sart:has(>.yr){flex:1 1 0;container-type:size;padding-bottom:2.4cqh}
+.sart>.yr{margin-bottom:0;width:min(100%,calc((100cqh - 22px) * 31 / 12 + 60px))}
 .yr i{aspect-ratio:1;background:color-mix(in srgb,var(--ink) 18%,transparent)}
 .yr i.on{background:var(--ink)}
 .yr .wipe,.sgrid .wipe{position:absolute;inset:0;background:var(--ground);transform-origin:right;transform:scaleX(0)}

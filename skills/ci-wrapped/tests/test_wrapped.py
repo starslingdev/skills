@@ -2498,3 +2498,23 @@ def test_starsling_minutes_never_exceed_all_ci_minutes_on_any_surface(ratio):
     assert all_d is None or ss_d <= all_d
     shares = re.findall(r"Share of the year</span>.*?>[~<i class=\"mk\">/]*([\d.]+)%<", page, re.S)
     assert all(float(x) <= 100 for x in shares), shares
+
+
+def _story_rule(selector: str) -> str:
+    """The declarations of the first STORY_CSS rule whose selector is exactly `selector`."""
+    m = re.search(r"(?:^|[}\n])" + re.escape(selector) + r"\{([^}]*)\}", story.STORY_CSS)
+    assert m, selector
+    return m.group(1)
+
+
+def test_story_picture_flows_under_the_figure_instead_of_overlapping_it():
+    # A phone screen of the minutes slide had its year grid drawn over the CI minutes /
+    # CI jobs figures: the figure sat at a fixed 34% from the top and the picture at a fixed
+    # distance from the bottom, so a tall figure ran under the picture. Both now sit in the
+    # screen's flex column, the picture after the figure and shrinking to the room left.
+    for sel in (".sfront", ".sart"):
+        assert "position:absolute" not in _story_rule(sel), sel
+    assert "min-height:0" in _story_rule(".sart")
+    # the year grid narrows to the room it is given, so a short phone shows all of it
+    assert "container-type:size" in _story_rule(".sart:has(>.yr)")
+    assert "100cqh" in _story_rule(".sart>.yr")
