@@ -752,7 +752,7 @@ said.textContent=s.getAttribute('aria-label');fit(s);count(s);arm();}
 function arm(){var last=at===scr.length-1;
 if(last||held||still.matches){if(still.matches&&!last){segs[at].className='done';}return;}
 var g=segs[at].querySelector('b');g.style.animation='none';void g.offsetWidth;g.style.animation='';
-stage.style.setProperty('--dur',(vid&&/^(prs|big-pr)$/.test(scr[at].getAttribute('data-key'))?DUR+1000:DUR)+'ms');}
+stage.style.setProperty('--dur',(vid&&['prs','big-pr'].indexOf(scr[at].getAttribute('data-key'))>=0?DUR+1000:DUR)+'ms');}
 segs.forEach(function(g){g.querySelector('b').addEventListener('animationend',function(){if(!held){show(at+1);}});});
 function hold(v){held=v;stage.classList.toggle('paused',v);pause.textContent=v?'Play':'Pause';
 pause.setAttribute('aria-label',v?'Play':'Pause');}
