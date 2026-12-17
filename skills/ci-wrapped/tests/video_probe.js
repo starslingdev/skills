@@ -10,7 +10,9 @@ const { chromium } = require('playwright');
   const api = await p.evaluate(() => !!(window.ciWrappedVideo && window.ciWrappedVideo.seconds));
   if (!api) { console.log(JSON.stringify({ error: 'no window.ciWrappedVideo' })); await b.close(); return; }
   const secs = await p.evaluate(() => window.ciWrappedVideo.seconds);
-  console.log(JSON.stringify({ seconds: secs }));
+  await p.waitForTimeout(300); // nothing may move before the first step, however long a recording waits
+  const moved = await p.evaluate(() => document.getAnimations().filter(a => a.playState !== 'paused' || a.currentTime > 0).length);
+  console.log(JSON.stringify({ seconds: secs, moved }));
   const frames = Math.round(secs * 30);
   for (let n = 0; n < frames; n++) {
     const s = await p.evaluate(() => {
