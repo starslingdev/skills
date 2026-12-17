@@ -52,7 +52,7 @@ def _run(tmp_path, monkeypatch, fake, remaining=5000):
     monkeypatch.setattr(cli.wg, "Client", lambda **kw: REAL_CLIENT(runner=fake, sleep=lambda s: None, **kw))
     monkeypatch.setattr(cli.ws, "run_sling", FakeSling(fake))
     out = tmp_path / "out"
-    rc = cli.main(["acme/core", "--year", "2026", "--tz", "UTC", "--out", str(out), "--cache-dir", str(out / "cache")])
+    rc = cli.main(["acme/core", "--year", "2026", "--sling", "--tz", "UTC", "--out", str(out), "--cache-dir", str(out / "cache")])
     assert rc == 0
     return json.load(open(glob.glob(str(out / "ledger-*-2026.json"))[0], encoding="utf-8"))
 

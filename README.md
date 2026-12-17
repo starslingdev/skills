@@ -94,12 +94,12 @@ or CI state; requests that do are routed to the GitHub CLI.
 | <code>ci&#8209;speedup</code> | Python 3.9+, PyYAML, authenticated `gh` | Reads GitHub run history through the GitHub API |
 | <code>ci&#8209;score</code> | Python 3.9+, PyYAML | Fully offline |
 | <code>ci&#8209;secure</code> | Python 3.9+, PyYAML; `gh` optional | Runs locally; `gh` enables nine additional checks |
-| <code>ci&#8209;wrapped</code> | Python 3.10+, authenticated `gh` | Reads GitHub run and PR history through the GitHub API; writes one HTML page on your machine. If the `sling` CLI is signed in, also asks StarSling for the repo's StarSling-runner counts (`--no-sling` turns this off) |
+| <code>ci&#8209;wrapped</code> | Python 3.10+, authenticated `gh` | Reads GitHub run and PR history through the GitHub API; writes one HTML page on your machine. With `--sling` and a signed-in `sling` CLI, also asks StarSling for the repo's StarSling-runner counts |
 | `sling` | StarSling account, `sling` CLI, login, and StarSling GitHub App | Queries your account through StarSling's control plane |
 
 The repository-audit skills do not send audit results or repository contents
 to StarSling. `ci-wrapped` sends StarSling only the organization and
-repository it asks about, and only when `sling` is signed in. `sling` sends the organization, repository, and run identifiers
+repository it asks about, and only when run with `--sling` and `sling` is signed in. `sling` sends the organization, repository, and run identifiers
 you ask about and stores its credential at `~/.config/sling/credentials`. See
 the full [data-handling policy](SECURITY.md).
 

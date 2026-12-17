@@ -66,7 +66,8 @@ what the runs cost, and the same jobs on StarSling.
    refused (Claude Code cloud sessions refuse it) or fails, the script reads jobs over REST, up to
    250 runs: the page works the same, from a smaller sample, and its method list says which way
    the jobs were read.
-   **With sling installed.** When the `sling` CLI is installed and signed in, and StarSling's
+   **sling, only with `--sling`.** Every figure comes from GitHub unless the run passes `--sling`.
+   Do not pass it unless the user asks. With it, when the `sling` CLI is installed and signed in, and StarSling's
    GitHub App covers the repo's organization, the script also asks StarSling's control plane,
    which counts StarSling-runner work only: a run with a job on a StarSling runner, and those
    jobs' minutes. It supplies the repo's minutes on StarSling runners, and its run counts when all
@@ -74,7 +75,7 @@ what the runs cost, and the same jobs on StarSling.
    where GitHub's are capped or estimated. sling calls spend none of GitHub's quota and add no GitHub
    calls; everything else stays on GitHub, and the page's method list says what came from sling.
    It never runs `sling login` and never installs sling: if sling is not signed in, it uses
-   GitHub only. `--no-sling` (or `CI_WRAPPED_SOURCE=gh`) turns this off.
+   GitHub only. `CI_WRAPPED_SOURCE=gh` keeps it off even with `--sling`.
 3. **Given an owner, exit 3 means ask which repo, once.** Run on an org or user, the script counts
    the owner's one active repo straight away. With several, it ranks them by runs in the last 30
    days, writes no page, and exits 3: it prints the five busiest with their 30-day runs, then a

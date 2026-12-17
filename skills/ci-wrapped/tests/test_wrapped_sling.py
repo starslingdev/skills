@@ -153,6 +153,22 @@ def test_the_cli_flag_reaches_the_collector(tmp_path, monkeypatch):
     assert ledger["sling"]["reason"] == "opted_out"
 
 
+def test_sling_is_off_unless_asked_for(tmp_path, monkeypatch):
+    # sling's counts undercounted real repos (partial-year StarSling minutes taken as the
+    # year's): until that is fixed, every figure comes from GitHub unless --sling asks
+    import wrapped_cli as cli
+    fake = _gh()
+    s = FakeSling(fake)
+    real_client = wg.Client
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(cli.wg, "Client", lambda **kw: real_client(runner=fake, sleep=lambda s: None, **kw))
+    monkeypatch.setattr(cli.ws, "run_sling", s)
+    rc = cli.main(["acme/web", "--year", "2026", "--out", str(tmp_path), "--cache-dir", str(tmp_path / "c")])
+    assert rc == 0 and s.calls == []
+    ledger = json.load(open(tmp_path / "ledger-acme-web-2026.json", encoding="utf-8"))
+    assert ledger["sling"]["reason"] == "opted_out"
+
+
 # ------------------------------------------------------- coverage passes ---
 def test_every_run_on_starsling_so_runs_come_from_sling():
     fake = _gh()

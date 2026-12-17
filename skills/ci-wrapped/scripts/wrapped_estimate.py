@@ -958,7 +958,8 @@ def _rows(ledger: dict, by_repo: dict, totals: dict, rng: Optional[random.Random
         for s, w, jobs in zip(samples, weights, priced):
             for j, p in jobs:
                 stats["jobs"] += 1
-                stats["jobs_w"] += w
+                # a job a cancelled run listed at 0 seconds never ran: it is no CI job
+                stats["jobs_w"] += w if j["seconds"] > 0 else 0.0
                 stats["minutes_w"] += w * j["seconds"] / 60.0
                 stats["under_min"] += 1 if 0 < j["seconds"] < 60 else 0
                 if p.free_public:
@@ -1148,6 +1149,8 @@ def estimate(ledger: dict, window_months: int, replicates: int = BOOTSTRAP) -> d
     on_starsling = ss_runs >= ON_STARSLING_RUNS and runtime > 0 and ss_min / runtime >= ON_STARSLING_SHARE
     jobs_total = st["jobs"]
     minutes_all = st["minutes_w"] * all_runs / sampled_runs if sampled_runs else 0.0
+    jobs_all = st["jobs_w"] * all_runs / sampled_runs if sampled_runs else 0.0
+    sampled_minutes = minutes_all
     # the share of runner time on StarSling runners: the sampled split, a ratio of like with like
     share = (ss_min / runtime) if runtime > 0 else None
     ss_sling = sling_figure(ledger, "starsling_minutes")
@@ -1163,6 +1166,9 @@ def estimate(ledger: dict, window_months: int, replicates: int = BOOTSTRAP) -> d
             # every minute is at least the StarSling minutes alone, and at least sling's exact
             # count over the sampled share: StarSling's part never reads above that share
             minutes_all = max(minutes_all, ss_sling["minutes"] / share if share else ss_sling["minutes"])
+            if sampled_minutes > 0:
+                # the jobs follow the minutes sling raised, at the sampled minutes per job
+                jobs_all *= minutes_all / sampled_minutes
     return {"coverage": coverage, "repo_coverage": (sampled_runs / all_runs) if all_runs else 0.0,
             "comparable": coverage >= COVERAGE_BAR and current_net > 0 and not runs_floor and not on_starsling,
             "runs_floor": runs_floor, "runs_partial": runs_partial, "on_starsling": on_starsling,
@@ -1176,7 +1182,7 @@ def estimate(ledger: dict, window_months: int, replicates: int = BOOTSTRAP) -> d
             "jobs_sampled": jobs_total,
             # every job and runner minute, free ones included, scaled from the samples
             # the weights already scale each sampled repo to all its runs; only unsampled repos remain
-            "jobs_all": st["jobs_w"] * all_runs / sampled_runs if sampled_runs else 0.0,
+            "jobs_all": jobs_all,
             "minutes_all": minutes_all, "starsling_share": share, "share_under_minute": (st["under_min"] / jobs_total) if jobs_total else 0.0,
             "github_rounding": rounding, "not_offered": not_offered,
             "public_free_minutes": st["public_free_min"], "public_offered_minutes": st.get("public_offered_min", 0.0), "already_starsling_minutes": ss_sling["minutes"] if ss_sling else st["starsling_min"],
