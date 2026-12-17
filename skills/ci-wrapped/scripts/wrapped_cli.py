@@ -2,7 +2,7 @@
 """ci-wrapped: one repo's CI year as a shareable HTML page.
 
     python3 wrapped_cli.py owner/repo [--year 2026 | --last-12-months]
-                           [--anonymous] [--tz ZONE] [--no-sling] [--out DIR]
+                           [--anonymous] [--tz ZONE] [--sling] [--out DIR]
     python3 wrapped_cli.py <owner> [--repos owner/repo] ...
     python3 wrapped_cli.py --from-ledger LEDGER.json [--anonymous] [--tz ZONE] [--out DIR]
 
@@ -284,8 +284,11 @@ def main(argv=None) -> int:
     ap.add_argument("--from-ledger")
     ap.add_argument("--tz", help="IANA zone for the busiest day, the busiest weekday and the night and weekend shares "
                     "(default: this machine's zone)")
+    ap.add_argument("--sling", action="store_true",
+                    help="also ask the sling CLI for StarSling-runner counts (off by default: every figure "
+                         "comes from GitHub)")
     ap.add_argument("--no-sling", action="store_true",
-                    help="never ask sling; every figure from GitHub (also: CI_WRAPPED_SOURCE=gh)")
+                    help="never ask sling (the default; also: CI_WRAPPED_SOURCE=gh)")
     ap.add_argument("--theme", choices=rend.THEMES, default="dark",
                     help="the card's theme when the page opens (the page can switch it)")
     ap.add_argument("--video", action="store_true",
@@ -349,7 +352,7 @@ def main(argv=None) -> int:
         say("could not read the signed-in login; running without the cache")
 
     c = col.Collector(client, owner, window, progress=say,
-                      sling=ws.Sling(no_sling=a.no_sling, cache_dir=client.cache_dir,
+                      sling=ws.Sling(no_sling=a.no_sling or not a.sling, cache_dir=client.cache_dir,
                                      cache_key="%s\n%s" % ((client.identity or "").lower(), col.wc.iso(window["end"])),
                                      now=lambda: datetime.now(timezone.utc).timestamp()),
                       now=now, tz=tz)

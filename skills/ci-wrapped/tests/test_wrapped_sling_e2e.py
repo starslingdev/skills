@@ -91,7 +91,7 @@ def _record(fake, fixdir, **kw):
 
 def _main(tmp_path, args, tag):
     out = tmp_path / tag
-    rc = cli.main(args + ["--year", "2026", "--tz", "UTC", "--out", str(out), "--cache-dir", str(out / "cache")])
+    rc = cli.main(args + ["--sling", "--year", "2026", "--tz", "UTC", "--out", str(out), "--cache-dir", str(out / "cache")])
     ledger = json.load(open(glob.glob(str(out / "ledger-*-2026.json"))[0], encoding="utf-8")) \
         if rc == 0 else None
     page = open(glob.glob(str(out / "*.html"))[0], encoding="utf-8").read() if rc == 0 else ""
@@ -281,7 +281,7 @@ def test_a_rerun_after_an_hour_reads_the_sling_answers_its_pinned_window_read(tm
 
     def run(tag):
         out = tmp_path / tag
-        rc = cli.main(["--repos", "acme/web", "--year", "2026", "--tz", "UTC", "--out", str(out),
+        rc = cli.main(["--sling", "--repos", "acme/web", "--year", "2026", "--tz", "UTC", "--out", str(out),
                        "--cache-dir", str(cache)])
         assert rc == 0
         return json.load(open(glob.glob(str(out / "ledger-*-2026.json"))[0], encoding="utf-8"))
@@ -314,7 +314,7 @@ def test_a_rerun_that_reads_sling_live_still_drops_its_month_to_date_minutes(tmp
     cache = tmp_path / "cache"
 
     def run(tag):
-        rc = cli.main(["--repos", "acme/web", "--year", "2026", "--tz", "UTC", "--out", str(tmp_path / tag),
+        rc = cli.main(["--sling", "--repos", "acme/web", "--year", "2026", "--tz", "UTC", "--out", str(tmp_path / tag),
                        "--cache-dir", str(cache)])
         assert rc == 0
         return json.load(open(glob.glob(str(tmp_path / tag / "ledger-*-2026.json"))[0], encoding="utf-8"))["sling"]
@@ -347,7 +347,7 @@ def test_a_rerun_whose_cached_month_to_date_read_came_late_drops_it(tmp_path, mo
     cache = tmp_path / "cache"
 
     def run(tag):
-        rc = cli.main(["--repos", "acme/web", "--year", "2026", "--tz", "UTC", "--out", str(tmp_path / tag),
+        rc = cli.main(["--sling", "--repos", "acme/web", "--year", "2026", "--tz", "UTC", "--out", str(tmp_path / tag),
                        "--cache-dir", str(cache)])
         assert rc == 0
         return json.load(open(glob.glob(str(tmp_path / tag / "ledger-*-2026.json"))[0], encoding="utf-8"))["sling"]
@@ -389,7 +389,7 @@ def test_another_repo_run_within_the_day_gets_its_own_window(tmp_path, monkeypat
     cache = tmp_path / "cache"
 
     def run(repo, tag):
-        rc = cli.main(["--repos", repo, "--year", "2026", "--tz", "UTC", "--out", str(tmp_path / tag),
+        rc = cli.main(["--sling", "--repos", repo, "--year", "2026", "--tz", "UTC", "--out", str(tmp_path / tag),
                        "--cache-dir", str(cache)])
         assert rc == 0
         name = repo.split("/")[1]

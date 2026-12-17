@@ -337,7 +337,10 @@ busiest day, when its panel fits. Exact counts are printed whole; every estimate
   minutes over sling's own total when jobs and minutes are sling's. With sling's exact
   StarSling-runner minutes and the sampled estimate of every minute, the year's CI minutes are at
   least sling's minutes over that share, so no surface shows StarSling above all CI; sling's count
-  is written out whole, as exact figures are.
+  is written out whole, as exact figures are. When that raises the minutes above the sampled
+  estimate, the jobs are raised by the same factor, at the sampled minutes per job.
+- CI jobs: every sampled job that ran, weighted as the minutes are. A job a cancelled run lists
+  at 0 seconds never ran and is not counted.
 - Runner minutes a month: every sampled job (free ones included) weighted as the
   dollar estimate weights it (the samples scaled once to the counted runs), divided by
   months elapsed. Shown only at
@@ -363,7 +366,8 @@ busiest day, when its panel fits. Exact counts are printed whole; every estimate
   name). The jobs reads go to workflows, not months: first two for
   each workflow with at least 1% of the runs (busiest first), then the rest by each workflow's
   share of the minutes (its share of the runs times the mean minutes of its first reads), so a
-  rare workflow that runs for hours is timed often. After those first reads, the (up to three)
+  rare workflow that runs for hours is timed often, or its share of the runs where that is larger,
+  so a busy workflow whose first reads were cancelled runs (0 minutes) is still read. After those first reads, the (up to three)
   workflows holding at least 10% of the minutes are counted over the window from their own run
   listing (`actions/workflows/{id}/runs`, split like the card's counts, at most 7 reads each,
   only when its share puts it under 7,500 runs, and paid from at most a quarter of the
@@ -484,8 +488,8 @@ named repo must be readable; one that is not stops the run (exit 2), naming it.
 
 ## sling (optional)
 
-When the `sling` CLI is installed and signed in, and StarSling's GitHub App covers the
-organization, some figures come from StarSling's control plane. sling counts StarSling-runner
+Only when the run passes `--sling`, the `sling` CLI is installed and signed in, and StarSling's
+GitHub App covers the organization, some figures come from StarSling's control plane. sling counts StarSling-runner
 work only: a run counts when it had a job on a StarSling runner, and its minutes are the minutes
 of those jobs. Read off a live organization (2026-12-15), one repo's November was 275 sling runs
 against 784 on GitHub, another's 9 against 787, while a repo whose every run uses StarSling
