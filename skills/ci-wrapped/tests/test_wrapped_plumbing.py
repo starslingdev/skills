@@ -110,6 +110,25 @@ def test_an_unreadable_named_repo_stops_the_run_and_names_it(tmp_path, monkeypat
     assert "acme/missing" in err
 
 
+def test_a_repo_whose_actions_cannot_be_read_stops_the_run_instead_of_a_zero(tmp_path, monkeypatch, capsys):
+    # the repo reads, but its Actions answer 403: the run had exited 0 with "0 workflow runs"
+    fake = F.FakeGitHub(repos={"web": {"runs": F.make_runs(40, 3)}})
+
+    def runner(path):
+        if "/actions/" in path:
+            fake.calls.append(path)
+            return wg.Response(status=403, headers={}, body={"message": "Resource not accessible by integration"})
+        return fake(path)
+    cli = _cli(monkeypatch, runner)
+    out = tmp_path / "out"
+    out.mkdir()
+    code = cli.main(["acme/web", "--out", str(out), "--cache-dir", str(tmp_path / "cache"), "--tz", "UTC"])
+    io = capsys.readouterr()
+    assert "0 workflow runs" not in io.out
+    assert code == cli.EXIT_USAGE and _pages(out) == []
+    assert "acme/web" in io.err and "Actions" in io.err
+
+
 @pytest.mark.parametrize("args", [["--repos", "acme/web,acme/api"], ["acme", "--repos", "acme/web,acme/api"],
                                   ["--repos", ","]])
 def test_more_than_one_repo_is_a_usage_error_before_any_call(tmp_path, monkeypatch, capsys, args):

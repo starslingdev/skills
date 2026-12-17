@@ -719,7 +719,8 @@ def repo_mask(ledger: dict, anonymous: bool = False) -> Optional[dict]:
     """What a private repo is called wherever a person may post it: never its name,
     only its owner. "Busiest repo in @owner" when the ask's busiest pick made the card
     (or the owner had one active repo), else "A repo in @owner". None for a public repo
-    and on an anonymous card."""
+    and on an anonymous card, whose header names no one (the report below it masks
+    the repo either way: `render_report`)."""
     rows = ledger.get("repos") or []
     if anonymous or len(rows) != 1 or not rows[0].get("private") or "/" not in (rows[0].get("full_name") or ""):
         return None
@@ -818,7 +819,7 @@ def render_card(c: dict, handle: Optional[str], window_label: str, account: Opti
   {hab}
   {dots}
   <p class="notes">{" ".join(f"<span>{esc(n)}</span>" for n in notes)}</p>
-  <footer class="ft"><span class="site">starsling.dev/ci-wrapped</span><span class="pw">Powered by<span class="pwl">{LOGO_SVG}StarSling</span></span></footer>
+  <footer class="ft"><span class="site">starsling.dev/ci-wrapped</span><span class="pw">Powered by<span class="pwl">{LOGO_INLINE}StarSling</span></span></footer>
 </section>
 </div>"""
 
@@ -1157,6 +1158,12 @@ def _public_speed_section() -> str:
 
 
 def render_report(ledger: dict, c: dict, est: dict, head: dict) -> str:
+    # a private repo is masked in the report whatever the card shows: an anonymous card
+    # drops the mask with the handle, and the report must not name the repo for it
+    mask = c.get("mask") or repo_mask(ledger)
+    if mask and c.get("anonymous"):  # anonymous: the owner goes unnamed as well
+        mask = dict(mask, owner="", who="", long="A private repo", post="one of its repos")
+    c = dict(c, mask=mask)
     out = ['<section class="report">']
     out.append(_prs_section(ledger, c))
     out.append(_moments_section(c))
@@ -1615,6 +1622,10 @@ _LOGO = open(os.path.join(os.path.dirname(__file__), "..", "references", "starsl
 LOGO_DEFS = ('<svg class="sdefs" aria-hidden="true"><symbol id="slogo" viewBox="0 0 264 264" fill="none">'
              + _LOGO[_LOGO.index(">") + 1:_LOGO.rindex("</svg>")].strip() + "</symbol></svg>")
 LOGO_SVG = '<svg class="slogo" aria-hidden="true" viewBox="0 0 264 264"><use href="#slogo"/></svg>'
+# the card's own copy of the logo, paths and all: the copied image serializes only the
+# card, where a <use> of the story's symbol would reach nothing and leave a blank
+LOGO_INLINE = ('<svg class="slogo" aria-hidden="true" viewBox="0 0 264 264" fill="none">'
+               + _LOGO[_LOGO.index(">") + 1:_LOGO.rindex("</svg>")].strip() + "</svg>")
 
 
 def render_page(ledger: dict, months: list, window_months: int, anonymous: bool = False, tz=None,

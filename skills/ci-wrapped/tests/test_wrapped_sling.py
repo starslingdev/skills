@@ -368,3 +368,20 @@ def test_sling_calls_are_logged_at_debug_without_their_bodies(caplog):
 
 def test_sling_names_are_untrusted_text():
     assert ws.clean_text("ci\x1b[31m\nbuild" + "x" * 300) == ("ci[31m build" + "x" * 300)[:100]
+
+
+def test_one_agreeing_month_never_replaces_another_months_github_count_with_a_smaller_one():
+    # November ran on StarSling and agrees; October ran 6,000 runs on GitHub's runners,
+    # which sling never counts. One month's agreement had put sling's handful of October
+    # runs on the page as exact, under the 2,500 GitHub had already proved
+    oct_ = F.make_runs(6000, 11, start=datetime(2026, 10, 1, tzinfo=timezone.utc), days=30,
+                       labels=("ubuntu-latest",))
+    fake = _gh()
+    fake.repos = {"big": {"runs": sorted(_big() + oct_, key=lambda r: r["created"], reverse=True)}}
+    ledger, _ = _run(fake, _sling(FakeSling(fake)))
+    mc = ledger["month_counts"]["acme/big"]
+    assert mc["2026-11"].get("source") == "sling"  # the month that agreed still takes sling's count
+    octo = mc["2026-10"]
+    assert octo.get("source", "gh") == "gh" and octo["value"] >= 2500, octo
+    big = next(r for r in ledger["repos"] if r["name"] == "big")["counts"]["total"]
+    assert big["value"] >= _truth(fake, "big", "2026-10") * 0.5 and big["evidence"] != "exact", big

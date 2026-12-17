@@ -1050,16 +1050,29 @@ def _per_provider(ledger: dict, providers: dict, window_months: int) -> tuple:
         rows_p = [r for r in providers.get(prov, []) if r["priced"]]
         cur = sum(r["current"] for r in rows_p)
         ss = sum(r["starsling"] for r in rows_p)
-        free = 0.0  # recurring allowances come off the current side
+        # recurring allowances come off the current side, and off the StarSling side for
+        # the jobs that stay where they are (a runner StarSling does not offer): the
+        # account keeps that allowance for them
+        kept = [r for r in rows_p if not r["on_starsling"]]
+        free = kept_free = 0.0
         if prov == wr.BLACKSMITH:
+            allow = wr.blacksmith_free_minutes_per_month()
             mins = sum(r["billed_min"] for r in rows_p)
             if mins > 0:
-                free = _free_minutes(mins, wr.blacksmith_free_minutes_per_month(), shares, window_months) * (cur / mins)
+                free = _free_minutes(mins, allow, shares, window_months) * (cur / mins)
+            k_mins = sum(r["billed_min"] for r in kept)
+            if k_mins > 0:
+                kept_free = _free_minutes(k_mins, allow, shares, window_months) * (sum(r["current"] for r in kept) / k_mins)
         else:  # GitHub's included compute is dollars, and covers standard runners only
+            allow = wr.github_included_usd_per_month()
             std = sum(r["current"] for r in rows_p if wr.github_standard(r["runner_type"]))
             if std > 0:
-                free = _free_minutes(std, wr.github_included_usd_per_month(), shares, window_months)
+                free = _free_minutes(std, allow, shares, window_months)
+            k_std = sum(r["current"] for r in kept if wr.github_standard(r["runner_type"]))
+            if k_std > 0:
+                kept_free = _free_minutes(k_std, allow, shares, window_months)
         net = _cents(max(0.0, cur - free))
+        ss = _cents(max(0.0, ss - kept_free))
         per[prov] = {"current": cur, "free": free, "current_net": net, "starsling": ss,
                      "saving": net - ss, "saving_pct": ((net - ss) / net) if net else 0.0}
     pooled = shares is None and any(v["free"] > 0 for v in per.values())
@@ -1112,7 +1125,9 @@ def estimate(ledger: dict, window_months: int, replicates: int = BOOTSTRAP) -> d
     # a total that was never read leaves the share sampled unknown: nothing is compared
     runs_partial = any(f.evidence == wc.EXCLUDED for f in totals.values())
     runs_floor = runs_floor or runs_partial
-    runtime = sum(r["runtime_min"] for rows in providers.values() for r in rows)
+    # every sampled minute, the free ones in public repos included: the share on StarSling
+    # is of all the account's runner time
+    runtime = sum(r["runtime_min"] for rows in providers.values() for r in rows) + st["public_free_min"]
     ss_min = sum(r["runtime_min"] for r in providers.get(wr.STARSLING, []))
     ss_runs = sum(1 for s in ledger.get("samples") or []
                   if any(wr.classify(j.get("labels") or []).provider == wr.STARSLING for j in s.get("jobs") or []))

@@ -32,10 +32,11 @@ else, and asks (exit 3) which repo the card should cover:
 - GitHub caps `total_count` at 2,500 under `created=`. A reading below the cap is exact; a reading
   at the cap is a floor of 2,500. A capped range is split at its midpoint into two non-overlapping
   ranges and each is read again, breadth-first, while the budget lasts.
-- A repo's total is read once. When capped, two snapshots (below) at the window's first and last
-  local midnight give the year's rise in run numbers; a repo averaging half the cap a month or
+- A repo's total is read once. When capped, two snapshots (below) at the window's start and end
+  give the year's rise in run numbers; a repo averaging half the cap a month or
   more (about 15,000 runs a year) has its months read by run-number counters: a snapshot at
-  every local month boundary, each the newest 100 runs created before that midnight, keeping
+  every UTC month boundary (the same calendar months every monthly count uses), each the
+  newest 100 runs created before that midnight, keeping
   each workflow's newest `run_number`. A month's runs are the sum over workflows seen at both
   ends of the rise in their number. A workflow a boundary's page missed is looked up there
   (`/actions/workflows/<id>/runs`, newest run before that midnight, one call), the busiest
@@ -430,7 +431,9 @@ busiest day, when its panel fits. Exact counts are printed whole; every estimate
   No speedup is assumed.
 - The page's method list names only the price sources the report used, as links, with the date
   each was read (UTC).
-- Free allowances: Blacksmith's 3,000 minutes a month come off today's cost. GitHub's included
+- Free allowances: Blacksmith's 3,000 minutes a month come off today's cost, and off the StarSling
+  side for the jobs that stay on Blacksmith (a runner StarSling does not offer); likewise GitHub's
+  included compute for the standard runners that stay on GitHub (macOS, Windows, Arm). GitHub's included
   compute is a dollar amount that depends on the owner's plan, so the smallest is assumed: GitHub
   Free's $12 a month (`included_compute` in `references/runner-rates.json`), credited against the
   cost of standard GitHub-hosted runners in private repos. Larger runners get no credit (on the

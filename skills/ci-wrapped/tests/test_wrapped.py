@@ -198,6 +198,25 @@ def test_githubs_smallest_included_compute_comes_off_private_standard_runners():
     assert gh["free"] == pytest.approx(12.0)                     # $600 in one month: the credit is capped
 
 
+def test_a_workload_that_stays_on_github_keeps_its_included_compute_on_both_sides():
+    # macOS jobs stay on GitHub's runners on StarSling: the included compute that comes
+    # off their current cost had not come off the StarSling side, which read $12 dearer
+    jobs = [{"name": "t", "labels": ["macos-latest"], "seconds": 600, "day": "2026-02-01"}]
+    est = we.estimate(_ledger_with_samples(jobs, total=100), 1)
+    gh = est["per_provider"][wr.GITHUB]
+    assert gh["free"] > 0
+    assert gh["starsling"] == pytest.approx(gh["current_net"]) and gh["saving"] == pytest.approx(0)
+
+
+def test_free_public_minutes_count_toward_whether_an_account_is_on_starsling():
+    # a public repo: one second of StarSling work beside ten minutes of free ubuntu-latest
+    # a run. The free minutes had been left out of the share, so StarSling read as all of it
+    jobs = [{"name": "a", "labels": ["starsling-ubuntu-24.04"], "seconds": 1, "day": "2026-02-01"},
+            {"name": "b", "labels": ["ubuntu-latest"], "seconds": 600, "day": "2026-02-01"}]
+    est = we.estimate(_ledger_with_samples(jobs, private=False), 12)
+    assert est["on_starsling"] is False
+
+
 def test_the_report_names_the_included_compute_it_took_off():
     jobs = [{"name": "t", "labels": ["ubuntu-latest"], "seconds": 600, "day": "2026-02-01"}]
     led = _ledger_with_samples(jobs, total=20_000)
@@ -1169,6 +1188,24 @@ def test_page_opens_in_the_chosen_theme_and_can_switch():
     assert 'width="1440" height="1080"' in rend.SHARE_JS and "cv.width=1440;cv.height=1080" in rend.SHARE_JS
     assert ".xframe{position:relative;width:1440px;height:1080px" in page
     assert page.count("<script") == 1 and f"script-src '{rend._sha256(rend.PAGE_JS)}'" in page
+
+
+def test_the_copied_card_carries_every_symbol_it_draws():
+    # the copy serializes only the card (`wrap.cloneNode`) into an SVG image, where a
+    # <use> can reach nothing outside it: the footer's logo pointed at the story's
+    # symbol, and the copied or saved image had a blank space beside "StarSling"
+    import re
+    fake = _pr_fake()
+    led, _ = run_fake(fake)
+    page = rend.render_page(led, MONTHS, 12)
+    assert "wrap.cloneNode(true)" in rend.SHARE_JS
+    start = page.index('<div class="card-wrap" id="card-wrap"')
+    card = page[start:page.index("</footer>", start)]
+    assert "Powered by" in card and 'class="slogo"' in card
+    used = set(re.findall(r'<use[^>]*href="#([^"]+)"', card))
+    missing = {u for u in used if f'id="{u}"' not in card}
+    assert not missing, missing
+    assert "<path" in card[card.index('class="slogo"'):]
 
 
 def test_cli_theme_flag(tmp_path):
@@ -2324,6 +2361,19 @@ def test_a_private_repos_name_is_on_no_shared_surface(busiest, long, tag):
     assert f">{long}<" in page  # the story's intro and its screen tags
     post = rend.share_text(dict(c, prs=dict(c["prs"], per_pr=(9.1, wc.EXACT))), "2026")
     assert "web" not in post and (" on its busiest repo ran" if busiest else " on one of its repos ran") in post
+
+
+@pytest.mark.parametrize("busiest", [True, False])
+def test_an_anonymous_page_of_a_private_repo_names_it_nowhere(busiest):
+    # --anonymous had switched the private-repo mask off, so the report's repo line
+    # and its tables printed the private repo's full name
+    led, _c, _page = _private_page(busiest)
+    c = we.card(led, MONTHS, anonymous=True)
+    page = rend.render_page(led, MONTHS, 12, anonymous=True, c=c)
+    assert "acme/web" not in page and ">web<" not in page and "web#" not in page
+    assert "<title>CI Wrapped 2026</title>" in page  # still anonymous: no handle in the title
+    assert "@acme" not in page  # anonymous: the owner is not named either
+    assert "Repo: a private repo." in page
 
 
 def test_a_public_repo_keeps_its_name():

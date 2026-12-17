@@ -169,7 +169,7 @@ PEAK_SNAPSHOT_S = 3 * 3600   # hours before a snapshot's midnight that, all in z
 SNAPSHOT_REACH_DAYS = 400    # a snapshot lists the newest runs this far back from its midnight
 PEAK_VERIFY = 12             # calls planned for the exact count of the top day
 # A capped repo's months from run-number counters (`_months_by_counters`): one snapshot at
-# each local month boundary (shared with the busiest day's), a month's runs the rise of
+# each UTC month boundary (shared with the busiest day's in a UTC run), a month's runs the rise of
 # each workflow's run number across it. A workflow a snapshot page missed is looked up at
 # that boundary (one call) for the busiest first, MONTH_FILL_CALLS a repo at most, else
 # interpolated; a month the counters put under MONTH_EXACT_FILL of the cap is counted exactly.
@@ -244,6 +244,17 @@ def window_for(year: Optional[int], last_12_months: bool, now: datetime) -> dict
         label = str(y)
         slug = str(y)
     return {"start": start, "end": end, "label": label, "slug": slug}
+
+
+def _sling_month_fits(gh: "wc.Figure", got: int) -> bool:
+    """Whether sling's exact count for one month may stand in for GitHub's: never
+    under a floor GitHub proved, and within the coverage check's tolerance of an
+    estimate. An exact GitHub month is kept by the caller either way."""
+    if gh.evidence == wc.FLOOR:
+        return got >= gh.value
+    if gh.evidence == wc.ESTIMATE:
+        return abs(got - gh.value) <= max(COVERAGE_ABS, COVERAGE_REL_ESTIMATE * gh.value)
+    return True
 
 
 def months_in(window: dict) -> list:
@@ -600,6 +611,8 @@ class Collector:
             new = dict(had)
             took = 0
             for m in mine:
+                if m in had and not _sling_month_fits(F_(had[m]), int(self._sling_runs[name][m]["runs"])):
+                    continue  # one month's agreement says nothing of this one: GitHub's count stays
                 if m not in had or had[m]["evidence"] != wc.EXACT:
                     new[m] = _fig(wc.Figure(int(self._sling_runs[name][m]["runs"]), wc.EXACT), ws.SOURCE_SLING)
                     took += 1
@@ -1119,17 +1132,21 @@ class Collector:
                 stretches = self._stretches(full, ms, me, tc, runs)
                 seen = set()
                 for st in stretches:
-                    self._tally_workflows(full, st)
+                    # in a sparse month the stretches overlap: a run two of them list is
+                    # tallied and timed once (its rate point still counts the stretch whole)
+                    fresh = []
+                    for r in st:
+                        if r.get("id") is None or r.get("id") not in seen:
+                            fresh.append(r)
+                            seen.add(r.get("id"))
+                    self._tally_workflows(full, fresh)
                     # start times for the busiest day, and each stretch's own rate: no extra calls
                     self.ledger.setdefault("clock", {}).setdefault(full, {}).setdefault(key, []).extend(
                         [str(r["created_at"]), r.get("event"), r.get("head_sha"), r.get("updated_at"), _bot(r)]
-                        for r in st if r.get("created_at"))
+                        for r in fresh if r.get("created_at"))
                     if len(stretches) > 1:
                         self._note_rate(full, st)
-                    for r in st:
-                        if r.get("id") in seen:
-                            continue
-                        seen.add(r.get("id"))
+                    for r in fresh:
                         name = _wf_key(r)
                         mix.setdefault(key, {})[name] = mix.get(key, {}).get(name, 0) + 1
                         pool[name].append((key, r))
@@ -1644,22 +1661,24 @@ class Collector:
 
     def _months_by_counters(self, full: str, can) -> Optional[dict]:
         """{month: Figure} for a repo past the count cap, from run-number counters: a
-        snapshot (`_snapshot`) at each local month boundary, and each month the sum
+        snapshot (`_snapshot_at`) at each UTC month boundary, and each month the sum
         over workflows of the rise in their newest run number across it. A workflow
         missing from a boundary's page is looked up there (`_number_at`), busiest
         first, MONTH_FILL_CALLS at most, else interpolated by time between the
         boundaries that saw it. Estimates: a re-run adds no run number, and a workflow
         no snapshot saw adds nothing. A month the counters put under MONTH_EXACT_FILL
         of the cap is counted exactly instead (one call), the counter kept beside it
-        as `proxy`. Months run from local midnight to local midnight in the run's zone,
+        as `proxy`. Months are UTC calendar months, as everywhere month_counts is read,
         the first from the window's start and the last to now. None when a snapshot
         could not be read: the caller counts the months another way. No seed enters."""
         # the window's own ends (its first hours and today's runs included), and each
-        # local midnight starting a month inside it: one segment per window month
+        # UTC month start inside it: one segment per window month, the same months
+        # (`months_in`) every other reader of month_counts uses
         start = self.window["start"].astimezone(timezone.utc).replace(microsecond=0)
         stop = (min(self.window["end"], self.now).astimezone(timezone.utc) + timedelta(seconds=1)).replace(microsecond=0)
-        keys = [m[0] for m in months_in(self.window)]
-        bounds = [start] + [b for b in (self._bound_utc(date(int(k[:4]), int(k[5:]), 1)) for k in keys[1:])
+        months = months_in(self.window)
+        keys = [m[0] for m in months]
+        bounds = [start] + [b for b in (ms.astimezone(timezone.utc).replace(microsecond=0) for _k, ms, _me in months[1:])
                             if start < b < stop] + [stop]
         if len(bounds) - 1 != len(keys):
             return None

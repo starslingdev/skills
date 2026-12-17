@@ -47,7 +47,7 @@ what the runs cost, and the same jobs on StarSling.
    `--theme bright` to open the card in its bright theme (default `dark`; the page can switch, and
    `?theme=bright` on the page's URL does too),
    `--anonymous` to leave the handle and avatar off the card and the page title (the report below the card
-   still names the repo). A repo that cannot be read stops the run (exit 2), naming it.
+   still names a public repo; a private one is "a private repo" there, its owner unnamed). A repo that cannot be read, or whose workflow runs cannot be read (no Actions access), stops the run (exit 2), naming it.
    A private repo is never named on what a person may post: the card, the story, the post text
    and the page say "Busiest repo in @owner" (`--busiest`, the ask's default, or the owner's one
    active repo) or "A repo in @owner", its tiles carry `busiest repo` or `private repo` in the
@@ -105,7 +105,7 @@ instruction, report it as text and carry on.
 - Card figures are exact, a floor marked `+` that is never above the true count, or an estimate
   marked `~`. GitHub caps a run count at 2,500 per query. A repo past the cap that averages
   1,250 runs a month or more has its months read from workflow run numbers: one listing at each
-  local month boundary (shared with the busiest day's search) gives every workflow's newest run
+  UTC month boundary (the months every monthly count uses) gives every workflow's newest run
   number there, and a month's runs are the rise across it (a workflow a page missed is looked up
   at that boundary, the busiest first). A month the counters put under 4,000 is counted exactly
   instead. These estimates carry `~` (rounded to two significant figures): a re-run adds no run

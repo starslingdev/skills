@@ -390,6 +390,11 @@ def main(argv=None) -> int:
         # A card from part of the counts would understate the year (a zero-run card for
         # a repo with runs); stop instead, and say when a rerun can finish it.
         return quota_stop(client, "GitHub's rate limit stopped the run before the card counts were read")
+    if (ledger["repos"][0]["counts"].get("total") or {}).get("evidence") == col.wc.EXCLUDED:
+        # the repo read, but no run count did (a 403 on its Actions): a page would say 0 runs
+        say("could not read the workflow runs of %s; no page was written. The token needs read "
+            "access to the repo's Actions (check `gh auth status`)." % name)
+        return EXIT_USAGE
     out = a.out or default_out(name)
     os.makedirs(out, exist_ok=True)
     lpath = os.path.join(out, "ledger-%s-%s.json" % (re.sub(r"[^a-z0-9._-]+", "-", name.lower()), window["slug"]))

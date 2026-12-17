@@ -97,7 +97,7 @@ def _spiky_runs():
     start = datetime(2026, 10, 1, 8, tzinfo=timezone.utc)
     runs = [_run(i, start + timedelta(seconds=rng.randrange(75 * 86400))) for i in range(36_000)]
     a = datetime(2026, 11, 24, tzinfo=LA)
-    runs += [_run(100_000 + i, a + timedelta(seconds=rng.randrange(86400))) for i in range(1500)]
+    runs += [_run(100_000 + i, a + timedelta(seconds=rng.randrange(86400))) for i in range(1000)]
     runs.sort(key=lambda r: r["created"], reverse=True)
     return runs
 
@@ -575,7 +575,8 @@ def _counter_year(seed=7):
     rng = random.Random(seed)
     rates = {11: 15, 12: 6, 13: 2, 14: 0.4, 15: 0.1}  # runs an hour at the year's start
     runs, i = [], 0
-    t = datetime(2026, 2, 1, tzinfo=timezone.utc)
+    # from noon UTC on January 31: every workflow has a run before the first month boundary
+    t = datetime(2026, 1, 31, 12, tzinfo=timezone.utc)
     end = datetime(2026, 12, 14, tzinfo=timezone.utc)
     while t < end:
         grow = 1 + (t - datetime(2026, 2, 1, tzinfo=timezone.utc)).days / 120
@@ -593,10 +594,10 @@ def counter_runs():
     return _counter_year()
 
 
-def _months_of(runs, seed):
+def _months_of(runs, seed, tz=LA):
     fake = F.FakeGitHub(repos={"big": {"runs": runs, "private": False}})
     c = wg.Client(budget=500, runner=fake, progress=lambda s: None)
-    C = col.Collector(c, fake.account, WINDOW, now=NOW, tz=LA, seed=seed)
+    C = col.Collector(c, fake.account, WINDOW, now=NOW, tz=tz, seed=seed)
     C.card_counts(F.one_repo(C), 150)
     return C, c, fake
 
@@ -608,7 +609,7 @@ def test_a_capped_repos_months_come_from_run_numbers_and_hold_between_seeds(coun
     assert ca.spent <= 1 + 13 + 26 + 13  # the whole read, snapshots, look-ups, small months
     truth = {}
     for r in counter_runs:
-        k = r["created"].astimezone(LA).strftime("%Y-%m")
+        k = r["created"].astimezone(timezone.utc).strftime("%Y-%m")  # UTC months, whatever the zone
         truth[k] = truth.get(k, 0) + 1
     for k, f in ma.items():
         if k == "2026-12":
@@ -623,11 +624,12 @@ def test_a_capped_repos_months_come_from_run_numbers_and_hold_between_seeds(coun
 
 
 def test_the_month_snapshots_are_not_read_again_for_the_busiest_day(counter_runs):
-    C, c, fake = _months_of(counter_runs, 1)
+    # the months are cut at UTC midnight, so a UTC run's busiest-day search shares them
+    C, c, fake = _months_of(counter_runs, 1, tz=timezone.utc)
     first, last = col.whole_days(C.window, C.now, C.tz)
     before = c.spent
     C.peak_by_counters("acme/big", first, last, lambda: True)
-    months = sum(1 for k in C._snaps if k[1].astimezone(LA).day == 1 and k[1].astimezone(LA).hour == 0)
+    months = sum(1 for k in C._snaps if k[1].day == 1 and k[1].hour == 0)
     assert months >= 11
     assert c.spent - before <= col.PEAK_DISCOVERY - months + 2
 
@@ -642,6 +644,27 @@ def test_the_month_counters_keep_the_windows_partial_days(counter_runs):
     truth = sum(1 for r in runs if WINDOW["start"] <= r["created"] <= min(WINDOW["end"], NOW))
     tot = C.ledger["repos"][0]["counts"]["total"]
     assert tot["value"] == truth, (tot, truth)
+
+
+def test_the_month_counters_key_utc_months_like_every_other_month_reader():
+    # month_counts keys are UTC months for the samples, the zero-day shortcut and the
+    # month-by-month path; the counters had cut their months at local midnight, so in
+    # Los Angeles a burst in the first UTC hours of June 1 was booked to May, and a
+    # local month counted at exactly 0 made the samples skip a UTC month with runs
+    t0 = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    busy = [_run(i, t0 + timedelta(seconds=900 * i), 11) for i in range(33_000)]
+    june1 = datetime(2026, 6, 1, 0, 30, tzinfo=timezone.utc)  # May 31, 5:30pm in Los Angeles
+    burst = [_run(60_000 + i, june1 + timedelta(seconds=5 * i), 12) for i in range(1000)]
+    runs = sorted(busy + burst, key=lambda r: r["created"], reverse=True)
+    C, _c, _fake = _months_of(runs, 1)
+    assert C._month_proxy.get("acme/big"), "the counters path was not taken"
+    mc = C.ledger["month_counts"]["acme/big"]
+    utc = {}
+    for r in runs:
+        k = r["created"].astimezone(timezone.utc).strftime("%Y-%m")
+        utc[k] = utc.get(k, 0) + 1
+    for k in ("2026-05", "2026-06"):
+        assert mc[k]["evidence"] == wc.EXACT and mc[k]["value"] == utc[k], (k, mc[k], utc[k])
 
 
 def test_a_dormant_workflow_looked_up_at_the_last_boundary_does_not_crash():
@@ -914,3 +937,19 @@ def test_no_wider_ranking_when_the_calls_ran_out_on_the_ranked_days():
     C._peak_day(["acme/mastra"], date(2026, 1, 1), date(2026, 12, 16), 12, reads, lambda: True, c.spent)
     assert asked == [(col.PEAK_REFINE, col.PEAK_DISCOVERY)]
     assert C.ledger["busiest_day"]["candidates"] == 4 and reads[0] == 12
+
+
+def test_a_run_two_stretches_list_is_recorded_once():
+    # 120 runs in February: each stretch lists the newest page before its point, so in a
+    # month this sparse the stretches overlap, and the start times, workflow tallies and
+    # PR-wait inputs had taken each run once per stretch that listed it (193 for 120)
+    feb = F.make_runs(120, 5, start=datetime(2026, 2, 5, tzinfo=timezone.utc), days=20)
+    fake = F.FakeGitHub(repos={"web": {"runs": feb, "private": True}})
+    c = wg.Client(budget=500, runner=fake, progress=lambda s: None)
+    C = col.Collector(c, fake.account, WINDOW, now=NOW, tz=timezone.utc, seed=3)
+    C.run(F.one_repo(C), col.plan_card_share(c.remaining()))
+    clock = C.ledger["clock"]["acme/web"]["2026-02"]
+    keys = [tuple(map(str, row)) for row in clock]
+    assert len(keys) == len(set(keys)) and len(keys) <= 120, (len(keys), len(set(keys)))
+    tally = C._wf["acme/web"]
+    assert tally["seen"] <= 120, tally["seen"]
