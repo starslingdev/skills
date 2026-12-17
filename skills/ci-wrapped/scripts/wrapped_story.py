@@ -528,7 +528,6 @@ overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .stag .sk{margin-left:.7em;padding-left:.7em;border-left:1px solid currentColor;opacity:.7;text-transform:uppercase;letter-spacing:.14em;font-size:.85em}
 .ssub .prt{display:inline-block;margin-bottom:.3em;font-weight:600;color:var(--ink)}
 .sfront .duo{margin-top:3cqh}
-/* one layout for every figure: the figure a third of the way down, its picture on the floor */
 .sfront{position:relative;z-index:1;flex:none;margin:auto 0}
 /* the figure centred in the room left under the title; the picture gives way when room runs
    out, so a tall figure never runs under it */
@@ -579,10 +578,10 @@ font:600 3.4cqi/1 'Geist Mono',monospace;font-style:normal;color:var(--ink);whit
 .pipe b i{position:absolute;inset:0;background:var(--acc);transform-origin:left}
 .pipe .p1{color:var(--acc)}
 .yr{display:grid;grid-template-columns:repeat(31,1fr);gap:2px;margin-bottom:2.4cqh;position:relative;overflow:hidden}
-/* the year grid takes the room the picture is given and narrows to fit it, so a short
-   phone shows all 12 rows rather than cutting the top off */
-.sart:has(>.yr){flex:1 1 0;container-type:size;padding-bottom:2.4cqh}
-.sart>.yr{margin-bottom:0;width:min(100%,calc((100cqh - 22px) * 31 / 12 + 60px))}
+/* the year grid always shows whole and full width; on a short screen the figure above it
+   gives way instead */
+.sart:has(>.yr){flex:none;max-height:none}
+.scr:has(>.sart>.yr) .sfig{font-size:min(calc(var(--fs) * 1cqi),24cqh,calc(40cqh - 162px))}
 .yr i{aspect-ratio:1;background:color-mix(in srgb,var(--ink) 18%,transparent)}
 .yr i.on{background:var(--ink)}
 .yr .wipe,.sgrid .wipe{position:absolute;inset:0;background:var(--ground);transform-origin:right;transform:scaleX(0)}

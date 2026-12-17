@@ -2515,6 +2515,8 @@ def test_story_picture_flows_under_the_figure_instead_of_overlapping_it():
     for sel in (".sfront", ".sart"):
         assert "position:absolute" not in _story_rule(sel), sel
     assert "min-height:0" in _story_rule(".sart")
-    # the year grid narrows to the room it is given, so a short phone shows all of it
-    assert "container-type:size" in _story_rule(".sart:has(>.yr)")
-    assert "100cqh" in _story_rule(".sart>.yr")
+    # the year grid never shrinks: it shows whole and full width, and on a short screen the
+    # figure above it gives way instead
+    art = _story_rule(".sart:has(>.yr)")
+    assert "flex:none" in art and "max-height:none" in art
+    assert "cqh" in _story_rule(".scr:has(>.sart>.yr) .sfig")
