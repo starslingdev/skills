@@ -254,7 +254,17 @@ def _sling_month_fits(gh: "wc.Figure", got: int) -> bool:
         return got >= gh.value
     if gh.evidence == wc.ESTIMATE:
         return abs(got - gh.value) <= max(COVERAGE_ABS, COVERAGE_REL_ESTIMATE * gh.value)
+    if gh.evidence == wc.EXACT:
+        return abs(got - gh.value) <= max(COVERAGE_ABS, COVERAGE_REL * gh.value)
     return True
+
+
+def _proven(f: "wc.Figure") -> int:
+    """The runs a GitHub figure proves at least: an exact count or a floor itself, an
+    estimate (read only past the cap) the cap."""
+    if f.evidence in (wc.EXACT, wc.FLOOR):
+        return int(f.value)
+    return wc.COUNT_CAP if f.evidence == wc.ESTIMATE else 0
 
 
 def months_in(window: dict) -> list:
@@ -285,6 +295,7 @@ class Collector:
         self.rng = random.Random(seed)
         self._snaps: dict = {}  # (repo, local date) -> run-number snapshot, shared by the months and the day
         self._month_proxy: dict = {}  # repo -> {month: runs by the counters}, kept beside exact months
+        self._sling_unfit: set = set()  # repos with a month sling's run count was not checked against or did not fit
         self._wf: dict = {}  # repo -> workflow tallies from the sampled month listings
         self._rises: dict = {}  # repo -> {workflow id: runs over the window by its run numbers}
         self._stretch_n = SAMPLE_STRETCHES  # pages listed per busy sampled month (more on the GraphQL path)
@@ -610,13 +621,22 @@ class Collector:
                 continue
             new = dict(had)
             took = 0
+            unfit = []  # months sling's count was not checked against, or did not fit
             for m in mine:
-                if m in had and not _sling_month_fits(F_(had[m]), int(self._sling_runs[name][m]["runs"])):
-                    continue  # one month's agreement says nothing of this one: GitHub's count stays
+                got = int(self._sling_runs[name][m]["runs"])
+                if had and m not in had:
+                    unfit.append(m)  # GitHub never read it: nothing proves sling saw all its runs
+                    continue
+                if m in had and not _sling_month_fits(F_(had[m]), got):
+                    unfit.append(m)  # one month's agreement says nothing of this one: GitHub's count stays
+                    continue
                 if m not in had or had[m]["evidence"] != wc.EXACT:
-                    new[m] = _fig(wc.Figure(int(self._sling_runs[name][m]["runs"]), wc.EXACT), ws.SOURCE_SLING)
+                    new[m] = _fig(wc.Figure(got, wc.EXACT), ws.SOURCE_SLING)
                     took += 1
             v["sling_months"] = took
+            if unfit:
+                v["unfit_months"] = unfit
+                self._sling_unfit.add(name)
             mc[name] = {k: new[k] for k in sorted(new)}
             if had and took:  # a capped repo: its total is its months, now with sling's in them
                 figs = [F_(mc[name][k]) for k in keys if k in mc[name]]
@@ -625,7 +645,11 @@ class Collector:
                 else:
                     total = wc.Figure(sum(f.value if f.evidence in (wc.EXACT, wc.FLOOR) else wc.COUNT_CAP
                                           if f.evidence == wc.ESTIMATE else 0 for f in figs), wc.FLOOR)
-                row["counts"]["total"] = dict(_fig(total, ws.SOURCE_SLING), sling_months=took)
+                if total.value < _proven(F_(row["counts"]["total"])):
+                    # never under what GitHub's own reads proved: its total stands
+                    row["counts"]["total"]["source"] = ws.SOURCE_GH
+                else:
+                    row["counts"]["total"] = dict(_fig(total, ws.SOURCE_SLING), sling_months=took)
             else:
                 row["counts"]["total"]["source"] = ws.SOURCE_GH
         rows.sort(key=lambda r: -r["counts"]["total"]["value"])
@@ -698,6 +722,9 @@ class Collector:
             return
         why = self._sling_whole
         active = [r["full_name"] for r in self.ledger["repos"] if wc.has_runs(r)]
+        if not why and any(n in self._sling_unfit for n in active):
+            # a month whose runs sling's count does not cover: its jobs and minutes miss them too
+            why = "coverage_mismatch"
         cells = [c for n in active for c in (self._sling_runs.get(n) or {}).values()] if not why else []
         if not why and any(c.get("jobs") is None or c.get("runner_minutes") is None for c in cells):
             why = "read_failed"
