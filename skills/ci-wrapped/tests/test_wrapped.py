@@ -2520,3 +2520,38 @@ def test_story_picture_flows_under_the_figure_instead_of_overlapping_it():
     art = _story_rule(".sart:has(>.yr)")
     assert "flex:none" in art and "max-height:none" in art
     assert "cqh" in _story_rule(".scr:has(>.sart>.yr) .sfig")
+
+
+# ------------------------------------------------- CI jobs beside CI minutes ----
+def test_jobs_that_never_started_are_not_ci_jobs():
+    # a cancelled run lists its jobs at 0 seconds: they never ran, so they are no CI jobs.
+    # Counted, one cancelled 8-job run standing for thousands of runs doubled a repo's jobs.
+    ran = {"name": "t", "labels": ["ubuntu-latest"], "seconds": 60, "day": "2026-02-01"}
+    never = dict(ran, name="lint", seconds=0)
+    est = we.estimate(_ledger_with_samples([ran, never, never, never], total=1000), 12)
+    assert est["jobs_all"] == pytest.approx(1000) and est["minutes_all"] == pytest.approx(1000)
+
+
+def test_a_workflow_whose_pilot_runs_were_cancelled_still_gets_reads():
+    # the busiest workflow's two pilot reads were cancelled runs (0 minutes): its minute
+    # weight fell to nothing and it got 3 of 1,000 reads while it held 29% of the runs.
+    # Every workflow keeps at least half its share of the runs in reads.
+    share = {"ci": 0.5, "review": 0.5}
+    weight = col._minute_weight(share, {"ci": [0.0, 0.0], "review": [3.0, 3.0]})
+    got = dict(col._allocate(weight, {"ci": 500, "review": 500}, 100))
+    assert got.get("ci", 0) >= 25
+    # a rare long workflow is still read beyond its share of the runs
+    weight = col._minute_weight({"short": 0.9, "long": 0.1}, {"short": [1.0, 1.0], "long": [60.0, 60.0]})
+    got = dict(col._allocate(weight, {"short": 500, "long": 500}, 100))
+    assert got["long"] > 10 and got["short"] >= 45
+
+
+def test_jobs_follow_the_minutes_when_sling_raises_them():
+    # sling's exact StarSling minutes raised the year's CI minutes above what the samples
+    # saw; the jobs stayed on the samples, so the page set 470,000 minutes beside 460,000
+    # jobs. The jobs are scaled by the same factor, at the sampled minutes per job.
+    led, _ss = _sling_heavy(1.4)
+    base = we.estimate(_sling_heavy(0.2)[0], 12)  # sling below the estimate: nothing raised
+    est = we.estimate(led, 12)
+    assert est["minutes_all"] > base["minutes_all"] * 1.01
+    assert est["jobs_all"] / est["minutes_all"] == pytest.approx(base["jobs_all"] / base["minutes_all"])

@@ -2564,13 +2564,18 @@ def _allocate(share: dict, avail: dict, picks: int, pilot: bool = False) -> list
 
 
 def _minute_weight(share: dict, mins: dict) -> dict:
-    """Each workflow's share of the minutes, by its share of the runs and the
-    mean minutes of its pilot reads (the pooled mean where it has none): the
-    reads go where the minutes are, so a rare long workflow is timed often."""
+    """Each workflow's weight for the reads: the larger of its share of the minutes
+    (its share of the runs times the mean minutes of its pilot reads, the pooled
+    mean where it has none) and its share of the runs. The reads go where the
+    minutes are, so a rare long workflow is timed often, and every workflow keeps
+    at least half its share of the runs in reads, so a busy one whose pilot runs
+    happened to be cancelled (0 minutes) is not left almost unread."""
     every = [m for v in mins.values() for m in v]
     pooled = sum(every) / len(every) if every else 1.0
-    return {w: sh * max(sum(mins[w]) / len(mins[w]) if mins.get(w) else pooled, 1e-3)
-            for w, sh in share.items()}
+    by_min = {w: sh * max(sum(mins[w]) / len(mins[w]) if mins.get(w) else pooled, 1e-3)
+              for w, sh in share.items()}
+    tm, ts = sum(by_min.values()) or 1.0, sum(share.values()) or 1.0
+    return {w: max(by_min[w] / tm, share[w] / ts) for w in share}
 
 
 def _spread(n: int, k: int) -> list:
