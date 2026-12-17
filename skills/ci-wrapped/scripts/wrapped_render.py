@@ -134,10 +134,11 @@ document.getElementById('copy-text').addEventListener('click',function(){
 var cb=navigator.clipboard;if(!cb||!cb.writeText){reveal();return;}
 try{cb.writeText(post.textContent).then(function(){tell('Post text copied.');},reveal);}catch(e){reveal();}});
 function el(tag,cls,text){var e=document.createElement(tag);if(cls){e.className=cls;}if(text){e.textContent=text;}return e;}
-document.getElementById('copy-img').addEventListener('click',function(){
-(document.fonts?document.fonts.ready:Promise.resolve()).then(shoot);});
-function shoot(){
-var f=el('div','xframe'),st=el('style');
+function go(keep){return function(){(document.fonts?document.fonts.ready:Promise.resolve()).then(function(){shoot(keep);});};}
+document.getElementById('copy-img').addEventListener('click',go(false));
+document.getElementById('save-img').addEventListener('click',go(true));
+function shoot(keep){
+var f=el('div','xframe'),st=el('style');if(wrap.getAttribute('data-theme')==='bright'){f.classList.add('xbright');}
 st.textContent=document.querySelector('style').textContent+'*{animation:none!important;transition:none!important}';
 f.appendChild(st);
 var w=wrap.cloneNode(true);w.removeAttribute('id');f.appendChild(w);
@@ -147,14 +148,16 @@ var svg='<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1080"><for
 var img=new Image();
 img.onload=function(){var cv=document.createElement('canvas');cv.width=1440;cv.height=1080;
 cv.getContext('2d').drawImage(img,0,0);
+if(keep){save(cv);return;}
 cv.toBlob(function(b){if(!b){tell('Copy failed: screenshot the card instead.');return;}
 var done=function(){tell('Copied a 1440x1080 image of the card.');};
 if(navigator.clipboard&&window.ClipboardItem){navigator.clipboard.write([new ClipboardItem({'image/png':b})])
 .then(done,function(){save(cv);});}else{save(cv);}},'image/png');};
 img.onerror=function(){tell('Copy failed: screenshot the card instead.');};
 img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);}
-function save(cv){var a=document.createElement('a');a.download='ci-wrapped.png';a.href=cv.toDataURL('image/png');
-document.body.appendChild(a);a.click();a.remove();tell('Saved the card as ci-wrapped.png (1440x1080).');}
+function save(cv){var a=document.createElement('a'),nm=['ci-wrapped',(wrap.getAttribute('data-who')||'').replace(/^@/,''),
+wrap.getAttribute('data-year'),wrap.getAttribute('data-theme')].filter(Boolean).join('-').toLowerCase().replace(/[^a-z0-9._-]+/g,'-')+'.png';a.download=nm;a.href=cv.toDataURL('image/png');
+document.body.appendChild(a);a.click();a.remove();tell('Saved the card as '+nm+' (1440x1080).');}
 })();"""
 
 
@@ -1584,6 +1587,11 @@ background:linear-gradient(90deg,transparent,rgb(0 168 198 / .55) 15%,rgb(0 168 
 box-shadow:0 0 90px rgb(0 168 198 / .25)}
 .xsite,.xwho{position:absolute;bottom:30px;font:500 26px/1 'Geist Mono',monospace;letter-spacing:.04em;color:#f2fbfd}
 .xsite{left:44px}.xwho{right:44px}
+.xframe.xbright{background:radial-gradient(48% 52% at 50% 50%,rgb(0 168 198 / .16),transparent 75%),
+linear-gradient(165deg,#f4fafb,#dcebef 70%)}
+.xframe.xbright::before{background:radial-gradient(circle,rgb(0 72 88 / .14) 0 1.2px,transparent 1.6px);background-size:28px 28px}
+.xframe.xbright .card-wrap{box-shadow:0 0 90px rgb(0 72 88 / .16)}
+.xframe.xbright .xsite,.xframe.xbright .xwho{color:#00161c}
 """
 
 
@@ -1608,6 +1616,7 @@ def _share(c: dict, window_label: str, theme: str = "dark") -> str:
     from urllib.parse import quote
     url = "https://x.com/intent/post?text=" + quote(share_text(c, window_label), safe="")
     return ('<div class="share"><button type="button" id="copy-img">Copy as image</button>'
+            '<button type="button" id="save-img" class="ghost-btn">Save image</button>'
             '<button type="button" id="copy-text" class="ghost-btn">Copy post text</button>'
             '<span class="themes" role="group" aria-label="Card theme">'
             + "".join(f'<button type="button" data-set-theme="{t}" aria-pressed="{str(t == theme).lower()}">'

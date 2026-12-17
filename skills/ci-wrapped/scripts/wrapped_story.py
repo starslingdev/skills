@@ -533,7 +533,7 @@ overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
    out, so a tall figure never runs under it */
 .sfig{margin:0;font:700 min(calc(var(--fs) * 1cqi),24cqh)/.86 Afacad,sans-serif;letter-spacing:-.025em;white-space:nowrap;color:var(--ink)}
 .sfig .mk{font-style:normal;font-size:.42em;vertical-align:.95em;margin-right:.04em;color:var(--ink);opacity:.55}
-.scr .metric{margin:.45em 0 0;font:700 clamp(24px,8.4cqi,38px)/1.02 Afacad,sans-serif;letter-spacing:.02em;
+.scr:not(.t-card) .metric{margin:.45em 0 0;font:700 clamp(24px,8.4cqi,38px)/1.02 Afacad,sans-serif;letter-spacing:.02em;
 text-transform:uppercase;color:var(--acc);text-wrap:balance}
 .ssub{margin:14px 0 0;font:500 clamp(15px,4.6cqi,19px)/1.35 Geist,sans-serif;color:var(--soft);text-wrap:balance;max-width:32ch}
 .mono{font-family:'Geist Mono',monospace;font-size:.92em;color:var(--ink)}.mono.del{opacity:.65}
@@ -690,6 +690,28 @@ color:#f4f7f8;background:transparent;border:0;box-shadow:0 0 0 1px rgb(244 247 2
 @keyframes grow{from{transform:scaleX(0)}}
 @keyframes wipe{from{transform:scaleX(1)}to{transform:scaleX(0)}}
 @keyframes spin{to{transform:rotate(360deg)}}
+/* ?video=1: the story as a 9:16 recording, the stage full bleed, controls and fine print off */
+html.video .stage{width:100vw;height:100vh;max-height:none;border:0;border-radius:0;box-shadow:none}
+html.video .sctl,html.video .stage.t-card .sctl{visibility:hidden}
+html.video .share,html.video .sfoot,html.video .notes{display:none}
+html.video .sart:has(>.callout){max-height:none}
+html.video .snav{display:none}
+html.video .scr.in .sfront{animation-delay:.1s}
+html.video .scr.in .sart{animation-delay:.3s}
+/* 4:5 (the default video, for X): an 864x1080 frame, padded off every edge */
+html.video.v45 .sbar{left:60px;right:60px;top:52px}
+html.video.v45 .shead{left:60px;right:60px;top:74px}
+html.video.v45 .scr{padding:140px 60px 68px}
+html.video.v45 .scr.t-card{padding:128px 60px 60px}
+html.video.v45 .yr{width:min(100%,500px)}
+html.video.v45 .sgrid .g i{width:calc((100cqi - 200px) / 48)}
+html.video.v45 .slot{max-width:min(100%,calc((100cqh - 290px) * .75))}
+html.video .scr.in .sbars .bar i{animation-duration:.6s;animation-delay:calc(.5s + var(--i) * 30ms)}
+html.video .scr.in .sbars .pkv{animation-delay:1.1s}
+html.video .scr.in .ticks i{animation-delay:calc(.5s + var(--i) * 12ms)}
+html.video .scr.in .pipe b i{animation-duration:.9s;animation-delay:.6s}
+html.video .scr.in .yr .wipe,html.video .scr.in .sgrid .wipe{animation-duration:1s;animation-delay:.6s}
+html.video .scr.in .sgrid .mo,html.video .scr.in .sweek li,html.video .scr.in .sweek li.on{animation-delay:calc(.6s + var(--i) * 30ms)}
 """
 
 
@@ -701,12 +723,22 @@ slot=document.getElementById('card-slot'),wrap=document.getElementById('card-wra
 home=wrap.parentNode,after=share.nextSibling,pause=document.getElementById('s-pause'),said=document.getElementById('s-said'),
 prev=document.getElementById('s-prev'),next=document.getElementById('s-next'),still=matchMedia('(prefers-reduced-motion: reduce)'),
 at=-1,held=false,DUR=6000,main=document.querySelector('main'),back=null;
+var vid=/[?&]video=1\\b/.test(location.search);
+if(vid){document.documentElement.classList.add('video');if(!/[?&]fmt=9x16\\b/.test(location.search)){document.documentElement.classList.add('v45');}still={matches:false};
+var pq=/[?&]per=(\\d+(?:\\.\\d+)?)\\b/.exec(location.search);DUR=pq?+pq[1]*1000:2500;
+scr=scr.filter(function(s,j){var k=s.getAttribute('data-key');if(k!=='intro'&&k!=='ad'){return true;}
+s.parentNode.removeChild(s);segs[j].parentNode.removeChild(segs[j]);return false;});
+segs=[].slice.call(stage.querySelectorAll('.sbar i'));}
+var vt=0,vend=0,vcu=[];
+function vhold(i){var k=scr[i].getAttribute('data-key');return k==='card'?5000:(k==='prs'||k==='big-pr'?DUR+1000:DUR);}
 function count(s){var els=s.querySelectorAll('.cu[data-n]');[].forEach.call(els,function(el){
 if(el.getAttribute('data-keep')===null){el.setAttribute('data-keep',el.innerHTML);}
 var keep=el.getAttribute('data-keep'),n=+el.getAttribute('data-n'),run=(el._run||0)+1;el._run=run;el.innerHTML=keep;
 if(still.matches||!n){return;}
 var mk=el.querySelector('.mk'),pre=mk&&el.firstChild===mk?mk.outerHTML:'',post=!pre&&mk?mk.outerHTML:'',
-t0=null;function step(t){if(el._run!==run){return;}if(!t0){t0=t;}var k=Math.min(1,(t-t0-750)/1100);if(k<0){k=0;}
+t0=null;el.innerHTML=pre+'0'+post;
+if(vid){vcu.push({el:el,s:s,n:n,pre:pre,post:post,keep:keep,t0:vt});return;}
+function step(t){if(el._run!==run){return;}if(!t0){t0=t;}var k=Math.min(1,(t-t0-750)/1100);if(k<0){k=0;}
 var v=Math.round(n*(1-Math.pow(1-k,4)));el.innerHTML=pre+v.toLocaleString('en-US')+post;
 if(k<1&&s.classList.contains('in')){requestAnimationFrame(step);}else{el.innerHTML=keep;}}
 requestAnimationFrame(step);});}
@@ -731,12 +763,23 @@ stage.className='stage '+(s.className.match(/t-[a-z]+/)||[''])[0]+(held?' paused
 segs.forEach(function(g,j){g.className=j<i?'done':(j===i?'now':'');});
 var last=i===scr.length-1;prev.disabled=i===0;next.disabled=last;
 if(last){segs[i].className='done';}
-said.textContent=s.getAttribute('aria-label');fit(s);count(s);arm();}
+said.textContent=s.getAttribute('aria-label');if(vid){vend=vt+vhold(i);vcu=[];}fit(s);count(s);arm();}
 function arm(){var last=at===scr.length-1;
 if(last||held||still.matches){if(still.matches&&!last){segs[at].className='done';}return;}
 var g=segs[at].querySelector('b');g.style.animation='none';void g.offsetWidth;g.style.animation='';
-stage.style.setProperty('--dur',DUR+'ms');}
-segs.forEach(function(g){g.querySelector('b').addEventListener('animationend',function(){if(!held){show(at+1);}});});
+stage.style.setProperty('--dur',(vid?vhold(at):DUR)+'ms');}
+segs.forEach(function(g){g.querySelector('b').addEventListener('animationend',function(){if(!held&&!vid){show(at+1);}});});
+if(vid){
+// ?video=1 runs on its own clock: ciWrappedVideo.step(ms) moves the story, its count-ups and every
+// CSS animation on by exactly ms, whatever time a recording spends between steps.
+var vstep=function(ms){vt+=ms;if(at<scr.length-1&&vt>=vend-.5){show(at+1);}
+vcu.forEach(function(c){var k=Math.min(1,(vt-c.t0-750)/1100);if(k<0){k=0;}
+c.el.innerHTML=k>=1?c.keep:c.pre+Math.round(c.n*(1-Math.pow(1-k,4))).toLocaleString('en-US')+c.post;});
+document.getAnimations().forEach(function(a){if(a._v0===undefined){a._v0=vt;}a.pause();a.currentTime=Math.max(0,vt-a._v0);});
+return scr[at].getAttribute('data-key');};
+var vsum=5000;for(var vi=0;vi<scr.length-1;vi++){vsum+=vhold(vi);}
+document.documentElement.setAttribute('data-video-seconds',String(vsum/1000));
+window.ciWrappedVideo={step:vstep,seconds:vsum/1000};}
 function hold(v){held=v;stage.classList.toggle('paused',v);pause.textContent=v?'Play':'Pause';
 pause.setAttribute('aria-label',v?'Play':'Pause');}
 function open(){wrap.parentNode===slot||(slot.appendChild(wrap),slot.appendChild(share));
@@ -770,6 +813,6 @@ else if((e.key==='r'||e.key==='R')&&!e.metaKey&&!e.ctrlKey){hold(false);show(0);
 var printed=-1;
 addEventListener('beforeprint',function(){if(!story.hidden){printed=at;hold(true);close();}});
 addEventListener('afterprint',function(){if(printed>=0){var i=printed;printed=-1;open();show(i);}});
-document.addEventListener('visibilitychange',function(){if(document.hidden&&!held){hold(true);}});
+document.addEventListener('visibilitychange',function(){if(document.hidden&&!held&&!vid){hold(true);}});
 open();
 })();"""
