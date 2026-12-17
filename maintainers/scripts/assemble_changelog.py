@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 REPO = Path(__file__).resolve().parents[2]
-SKILLS = ("ci-speedup", "ci-score", "ci-secure", "sling")
+SKILLS = ("ci-speedup", "ci-score", "ci-secure", "sling", "ci-wrapped")
 KINDS = ("added", "changed", "fixed", "removed")
 FRAGMENT_DIR = "changelog.d"
 README = "README.md"

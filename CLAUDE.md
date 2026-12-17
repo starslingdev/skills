@@ -1,10 +1,11 @@
 # starslingdev/skills
 
-Public Claude Code skills from StarSling. The repo ships four skills, each in
+Public Claude Code skills from StarSling. The repo ships five skills, each in
 its own self-contained directory under `skills/`: `ci-speedup` (measured
 speed / runner-minute waste), `ci-score` (configuration best practices),
-`ci-secure` (the ten critical CI/CD attack vectors), and `sling` (live
-single-run questions, routed between the `sling` and `gh` CLIs).
+`ci-secure` (the ten critical CI/CD attack vectors), `ci-wrapped` (a
+shareable page of one repo's CI year, read from the GitHub API), and `sling`
+(live single-run questions, routed between the `sling` and `gh` CLIs).
 
 The first three audit a local checkout offline and ship deterministic Python
 engines. `sling` is deliberately different: it is prose plus a routing
@@ -27,6 +28,8 @@ skills/
     references/                     # the pattern catalog + methodology docs
     evals/                          # eval cases
     tests/                          # oracle tests + verify_report.py invariants
+  ci-wrapped/                       # skill: a repo's CI year as a card, story and report
+                                    #   (stdlib engine in scripts/, tests/)
   sling/                            # skill: live run/job questions (prose only:
                                     #   SKILL.md, references/, evals/, tests/)
 docs/methodology.md                 # public front-door methodology (links into the skill)

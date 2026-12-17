@@ -1,0 +1,62 @@
+{
+  "_comment": [
+    "GitHub Actions hosted-runner per-minute prices (USD), from GitHub's Actions runner pricing",
+    "page. wrapped_rates.py reads the numbers here; the label->sku matching rules live in",
+    "wrapped_vendor_billing.py. verified_date is the date (UTC) the prices were last read off",
+    "the pages under sources."
+  ],
+  "verified_date": "2026-12-15",
+  "sources": [
+    "https://docs.github.com/en/billing/concepts/product-billing/github-actions",
+    "https://docs.github.com/en/billing/reference/actions-runner-pricing"
+  ],
+  "baseline_sku": "linux_2_core",
+  "rounding_rule": "GitHub rounds the minutes and partial minutes each job uses up to the nearest whole minute.",
+  "included_compute": {
+    "usd_per_month": 12,
+    "plan": "GitHub Free and GitHub Free for organizations, the smallest included amount; larger plans include more",
+    "covers": "standard GitHub-hosted runners in private repositories (larger runners draw from it only on Team and Enterprise Cloud)",
+    "source": "https://docs.github.com/en/billing/concepts/product-billing/github-actions",
+    "checkedAt": "2026-12-16"
+  },
+  "free_rule": "GitHub Actions usage is free for self-hosted runners and for public repositories that use standard GitHub-hosted runners. Larger runners are always charged, even for public repositories.",
+  "skus": {
+    "linux_1_core":        {"usd_per_min": 0.002, "cores": 1,  "os": "linux",   "arch": "x64",   "class": "standard"},
+    "linux_2_core":        {"usd_per_min": 0.006, "cores": 2,  "os": "linux",   "arch": "x64",   "class": "standard"},
+    "linux_2_core_arm":    {"usd_per_min": 0.005, "cores": 2,  "os": "linux",   "arch": "arm64", "class": "standard"},
+    "windows_2_core":      {"usd_per_min": 0.010, "cores": 2,  "os": "windows", "arch": "x64",   "class": "standard"},
+    "windows_2_core_arm":  {"usd_per_min": 0.010, "cores": 2,  "os": "windows", "arch": "arm64", "class": "standard"},
+    "macos_standard":      {"usd_per_min": 0.062, "cores": 4,  "os": "macos",   "arch": "arm64", "class": "standard"},
+
+    "linux_2_core_advanced": {"usd_per_min": 0.006, "cores": 2,  "os": "linux",   "arch": "x64",   "class": "larger"},
+    "linux_4_core":        {"usd_per_min": 0.012, "cores": 4,  "os": "linux",   "arch": "x64",   "class": "larger"},
+    "linux_8_core":        {"usd_per_min": 0.022, "cores": 8,  "os": "linux",   "arch": "x64",   "class": "larger"},
+    "linux_16_core":       {"usd_per_min": 0.042, "cores": 16, "os": "linux",   "arch": "x64",   "class": "larger"},
+    "linux_32_core":       {"usd_per_min": 0.082, "cores": 32, "os": "linux",   "arch": "x64",   "class": "larger"},
+    "linux_64_core":       {"usd_per_min": 0.162, "cores": 64, "os": "linux",   "arch": "x64",   "class": "larger"},
+    "linux_96_core":       {"usd_per_min": 0.252, "cores": 96, "os": "linux",   "arch": "x64",   "class": "larger"},
+    "linux_4_core_arm":    {"usd_per_min": 0.008, "cores": 4,  "os": "linux",   "arch": "arm64", "class": "larger"},
+    "linux_8_core_arm":    {"usd_per_min": 0.014, "cores": 8,  "os": "linux",   "arch": "arm64", "class": "larger"},
+    "linux_16_core_arm":   {"usd_per_min": 0.026, "cores": 16, "os": "linux",   "arch": "arm64", "class": "larger"},
+    "linux_32_core_arm":   {"usd_per_min": 0.050, "cores": 32, "os": "linux",   "arch": "arm64", "class": "larger"},
+    "linux_64_core_arm":   {"usd_per_min": 0.098, "cores": 64, "os": "linux",   "arch": "arm64", "class": "larger"},
+
+    "windows_4_core":      {"usd_per_min": 0.022, "cores": 4,  "os": "windows", "arch": "x64",   "class": "larger"},
+    "windows_8_core":      {"usd_per_min": 0.042, "cores": 8,  "os": "windows", "arch": "x64",   "class": "larger"},
+    "windows_16_core":     {"usd_per_min": 0.082, "cores": 16, "os": "windows", "arch": "x64",   "class": "larger"},
+    "windows_32_core":     {"usd_per_min": 0.162, "cores": 32, "os": "windows", "arch": "x64",   "class": "larger"},
+    "windows_64_core":     {"usd_per_min": 0.322, "cores": 64, "os": "windows", "arch": "x64",   "class": "larger"},
+    "windows_96_core":     {"usd_per_min": 0.552, "cores": 96, "os": "windows", "arch": "x64",   "class": "larger"},
+    "windows_4_core_arm":  {"usd_per_min": 0.014, "cores": 4,  "os": "windows", "arch": "arm64", "class": "larger"},
+    "windows_8_core_arm":  {"usd_per_min": 0.026, "cores": 8,  "os": "windows", "arch": "arm64", "class": "larger"},
+    "windows_16_core_arm": {"usd_per_min": 0.050, "cores": 16, "os": "windows", "arch": "arm64", "class": "larger"},
+    "windows_32_core_arm": {"usd_per_min": 0.098, "cores": 32, "os": "windows", "arch": "arm64", "class": "larger"},
+    "windows_64_core_arm": {"usd_per_min": 0.194, "cores": 64, "os": "windows", "arch": "arm64", "class": "larger"},
+
+    "macos_l":             {"usd_per_min": 0.077, "cores": 12, "os": "macos",   "arch": "x64",   "class": "larger"},
+    "macos_xl":            {"usd_per_min": 0.102, "cores": 5,  "os": "macos",   "arch": "arm64", "class": "larger"},
+
+    "linux_4_core_gpu":    {"usd_per_min": 0.052, "cores": 4,  "os": "linux",   "arch": "x64",   "class": "gpu"},
+    "windows_4_core_gpu":  {"usd_per_min": 0.102, "cores": 4,  "os": "windows", "arch": "x64",   "class": "gpu"}
+  }
+}

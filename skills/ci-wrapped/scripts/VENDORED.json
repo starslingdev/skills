@@ -1,0 +1,28 @@
+{
+  "_comment": [
+    "Files under scripts/ and references/ copied verbatim (after the one header line) from a",
+    "sibling skill. sha256 is the copy as shipped; source_sha256 is the source file at the pinned",
+    "commit. repo \"sibling\" means the source is a skill beside this one in the same source tree.",
+    "The skill's tests fail a copy whose bytes drift from this manifest, and, where the source",
+    "exists in the same checkout, a source that drifted from source_sha256."
+  ],
+  "files": {
+    "scripts/wrapped_vendor_billing.py": {
+      "repo": "sibling",
+      "source": "skills/ci-cost/scripts/cost_vendor_billing.py",
+      "commit": "754f3e3",
+      "sha256": "41b8462f17cf8ddcac2d26713aaf4adf534e832a90ba6a74022f46d62eb331e5",
+      "source_sha256": "41b8462f17cf8ddcac2d26713aaf4adf534e832a90ba6a74022f46d62eb331e5",
+      "compare": "after-first-line"
+    },
+    "scripts/wrapped_vendor_budget.py": {
+      "repo": "starslingdev/skills",
+      "source": "skills/ci-speedup/scripts/request_estimate.py",
+      "commit": "c0e8bbb22a340b69ed927974d46567d2b117dee0",
+      "lines": "285-298",
+      "sha256": "bb4ede72cd8f4746e842580c407b1d0a3e23311e64c524ede67b4a507799e0b6",
+      "source_sha256": "49982fe31219da6f324e869a48af3ca42c626078cf0bda11cd909ce04c457006",
+      "compare": "lines"
+    }
+  }
+}
