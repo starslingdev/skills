@@ -1,6 +1,6 @@
 // node video_probe.js <page.html>: steps the page's ?video=1 mode frame by frame (30 fps), with a
 // screenshot each frame as a recording would, and prints one JSON line per frame:
-// the screen shown and every count-up's text. Used by test_wrapped_video.py.
+// the screen shown and every count-up's text. Used by test_wrapped_stats.py.
 const { chromium } = require('playwright');
 (async () => {
   const b = await chromium.launch();

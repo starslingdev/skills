@@ -12,3 +12,5 @@
   card screen keeps the card's own POWER LEVEL size (#594).
 - **2026-12-17** — A saved or copied card's backdrop is light behind the bright card, and in the
   video each screen's headline is in within half a second (#594).
+- **2026-12-17** — The video and the card images are made only when the person asks for them;
+  the CLI prints their paths with `--video` (#594).

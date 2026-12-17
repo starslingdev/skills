@@ -872,6 +872,8 @@ def _video_frames(page, tmp_path):
     import subprocess
     node = shutil.which("node")
     if not node or subprocess.run([node, "-e", "require('playwright')"], capture_output=True).returncode:
+        if os.environ.get("CI"):  # CI installs Playwright for this test: a skip there is a hole
+            pytest.fail("CI has no node or no Playwright for Node")
         pytest.skip("needs node and playwright")
     f = tmp_path / "page.html"
     f.write_text(page, encoding="utf-8")

@@ -1219,6 +1219,20 @@ def test_cli_theme_flag(tmp_path):
     assert 'data-theme="bright"' in page
 
 
+def test_video_paths_print_only_when_asked(tmp_path, capsys):
+    import wrapped_cli as cli
+    led, _ = run_fake(_pr_fake())
+    p = tmp_path / "ledger.json"
+    p.write_text(json.dumps(led))
+    base = ["acme", "--from-ledger", str(p), "--out", str(tmp_path), "--tz", "UTC"]
+    assert cli.main(base) == 0
+    out = capsys.readouterr().out
+    assert "page: " in out and "video: " not in out and "cards: " not in out
+    assert cli.main(base + ["--video"]) == 0
+    out = capsys.readouterr().out
+    assert "video: " in out and "cards: " in out
+
+
 def test_pr_card_never_shows_the_pr_count_alone():
     fake = _pr_fake()
     led, _ = run_fake(fake)

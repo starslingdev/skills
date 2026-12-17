@@ -288,6 +288,8 @@ def main(argv=None) -> int:
                     help="never ask sling; every figure from GitHub (also: CI_WRAPPED_SOURCE=gh)")
     ap.add_argument("--theme", choices=rend.THEMES, default="dark",
                     help="the card's theme when the page opens (the page can switch it)")
+    ap.add_argument("--video", action="store_true",
+                    help="also print where the story video and the card images go (SKILL.md step 6)")
     a = ap.parse_args(argv)
     try:
         tz = resolve_tz(a.tz, note=say)
@@ -304,7 +306,8 @@ def main(argv=None) -> int:
                           a.theme, figs)
         print(summary(ledger, figs))
         print("page: " + os.path.abspath(path))
-        print(asset_lines(path))
+        if a.video:
+            print(asset_lines(path))
         return 0
     if a.repos and "," in a.repos.strip(",") or a.repos is not None and not a.repos.strip(" ,"):
         say(ONE_REPO)
@@ -417,7 +420,8 @@ def main(argv=None) -> int:
     path = write_page(ledger, out, a.anonymous, tz, a.theme, figs)
     print(summary(ledger, figs))
     print("page: " + os.path.abspath(path))
-    print(asset_lines(path))
+    if a.video:
+        print(asset_lines(path))
     print("ledger: " + os.path.abspath(lpath))
     return EXIT_OK
 
