@@ -488,8 +488,8 @@ named repo must be readable; one that is not stops the run (exit 2), naming it.
 
 ## sling (optional)
 
-When the `sling` CLI is installed and signed in, and StarSling's GitHub App covers the
-organization, some figures come from StarSling's control plane. sling counts StarSling-runner
+Only when the run passes `--sling`, the `sling` CLI is installed and signed in, and StarSling's
+GitHub App covers the organization, some figures come from StarSling's control plane. sling counts StarSling-runner
 work only: a run counts when it had a job on a StarSling runner, and its minutes are the minutes
 of those jobs. Read off a live organization (2026-12-15), one repo's November was 275 sling runs
 against 784 on GitHub, another's 9 against 787, while a repo whose every run uses StarSling
