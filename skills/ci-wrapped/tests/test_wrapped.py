@@ -2557,3 +2557,16 @@ def test_the_card_has_a_save_button_beside_copy():
     page = rend.render_page(led, MONTHS, 12)
     assert '<button type="button" id="save-img" class="ghost-btn">Save image</button>' in page
     assert "getElementById('save-img').addEventListener('click',go(true))" in page
+
+
+def test_round_two_dogfood_fixes():
+    import wrapped_cli as cli
+    import wrapped_render as rend
+    import wrapped_story as st
+    # two runs in one day never share a video name
+    assert re.search(r"-on-\d{4}-\d{2}-\d{2}-\d{4}-story\.mp4$", cli.asset_lines("/x/ci-wrapped-acme-2026.html").splitlines()[0])
+    # Save image names its file for the owner, the year and the theme, not ci-wrapped.png
+    src = open(rend.__file__, encoding="utf-8").read()
+    assert "a.download='ci-wrapped.png'" not in src and "wrap.getAttribute('data-year')" in src
+    # the story's large metric label stays off the card screen (POWER LEVEL keeps the card's size)
+    assert ".scr:not(.t-card) .metric{" in open(st.__file__, encoding="utf-8").read()

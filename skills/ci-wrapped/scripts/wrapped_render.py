@@ -155,8 +155,9 @@ if(navigator.clipboard&&window.ClipboardItem){navigator.clipboard.write([new Cli
 .then(done,function(){save(cv);});}else{save(cv);}},'image/png');};
 img.onerror=function(){tell('Copy failed: screenshot the card instead.');};
 img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);}
-function save(cv){var a=document.createElement('a');a.download='ci-wrapped.png';a.href=cv.toDataURL('image/png');
-document.body.appendChild(a);a.click();a.remove();tell('Saved the card as ci-wrapped.png (1440x1080).');}
+function save(cv){var a=document.createElement('a'),nm=['ci-wrapped',(wrap.getAttribute('data-who')||'').replace(/^@/,''),
+wrap.getAttribute('data-year'),wrap.getAttribute('data-theme')].filter(Boolean).join('-').toLowerCase().replace(/[^a-z0-9._-]+/g,'-')+'.png';a.download=nm;a.href=cv.toDataURL('image/png');
+document.body.appendChild(a);a.click();a.remove();tell('Saved the card as '+nm+' (1440x1080).');}
 })();"""
 
 

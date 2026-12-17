@@ -533,7 +533,7 @@ overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
    out, so a tall figure never runs under it */
 .sfig{margin:0;font:700 min(calc(var(--fs) * 1cqi),24cqh)/.86 Afacad,sans-serif;letter-spacing:-.025em;white-space:nowrap;color:var(--ink)}
 .sfig .mk{font-style:normal;font-size:.42em;vertical-align:.95em;margin-right:.04em;color:var(--ink);opacity:.55}
-.scr .metric{margin:.45em 0 0;font:700 clamp(24px,8.4cqi,38px)/1.02 Afacad,sans-serif;letter-spacing:.02em;
+.scr:not(.t-card) .metric{margin:.45em 0 0;font:700 clamp(24px,8.4cqi,38px)/1.02 Afacad,sans-serif;letter-spacing:.02em;
 text-transform:uppercase;color:var(--acc);text-wrap:balance}
 .ssub{margin:14px 0 0;font:500 clamp(15px,4.6cqi,19px)/1.35 Geist,sans-serif;color:var(--soft);text-wrap:balance;max-width:32ch}
 .mono{font-family:'Geist Mono',monospace;font-size:.92em;color:var(--ink)}.mono.del{opacity:.65}

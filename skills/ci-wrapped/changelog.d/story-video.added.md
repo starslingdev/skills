@@ -8,3 +8,6 @@
 - **2026-12-17** — The video runs on the page's own clock (`window.ciWrappedVideo.step`), so every
   screen holds its full time and every count-up lands, however slow the screenshots; a count-up's
   first frame shows its starting 0 (#594).
+- **2026-12-17** — "Save image" names its file for the owner, year and theme; the video and card
+  names carry the minute they were made; the GIF is 480 wide at 10fps (about 1.6 MB); the story's
+  card screen keeps the card's own POWER LEVEL size (#594).
