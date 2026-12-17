@@ -530,7 +530,8 @@ approval, a startup failure) leaves nothing for StarSling to see, and a run at a
 land either side of it, while a repo with some runs off StarSling differs by far more. A repo
 that agrees takes sling's exact count for each month sling covers that GitHub read but did not
 count exactly, when that month's count fits GitHub's own reading too (at or above a floor, within
-10% of an estimate), and its total is summed again from its months, never under what GitHub's
+10% of an estimate and never under what the reads behind the estimate proved, kept in the ledger as
+the month's `floor`), and its total is summed again from its months, never under what GitHub's
 reads proved; months GitHub counted exactly keep GitHub's count, and a month GitHub did not read
 stays unread. A repo whose window GitHub counted
 exactly in one read takes sling's months only when they add up to that count; otherwise its months

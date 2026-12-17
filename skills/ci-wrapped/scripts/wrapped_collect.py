@@ -246,10 +246,13 @@ def window_for(year: Optional[int], last_12_months: bool, now: datetime) -> dict
     return {"start": start, "end": end, "label": label, "slug": slug}
 
 
-def _sling_month_fits(gh: "wc.Figure", got: int) -> bool:
+def _sling_month_fits(gh: "wc.Figure", got: int, proved: int = 0) -> bool:
     """Whether sling's exact count for one month may stand in for GitHub's: never
-    under a floor GitHub proved, and within the coverage check's tolerance of an
-    estimate. An exact GitHub month is kept by the caller either way."""
+    under a floor GitHub proved (`proved`: what the reads behind an estimate
+    proved), and within the coverage check's tolerance of an estimate. An exact
+    GitHub month is kept by the caller either way."""
+    if got < proved:
+        return False
     if gh.evidence == wc.FLOOR:
         return got >= gh.value
     if gh.evidence == wc.ESTIMATE:
@@ -295,6 +298,7 @@ class Collector:
         self.rng = random.Random(seed)
         self._snaps: dict = {}  # (repo, local date) -> run-number snapshot, shared by the months and the day
         self._month_proxy: dict = {}  # repo -> {month: runs by the counters}, kept beside exact months
+        self._month_floor: dict = {}  # repo -> {month: runs GitHub's reads proved}, kept beside estimates
         self._sling_unfit: set = set()  # repos with a month sling's run count was not checked against or did not fit
         self._wf: dict = {}  # repo -> workflow tallies from the sampled month listings
         self._rises: dict = {}  # repo -> {workflow id: runs over the window by its run numbers}
@@ -627,7 +631,7 @@ class Collector:
                 if had and m not in had:
                     unfit.append(m)  # GitHub never read it: nothing proves sling saw all its runs
                     continue
-                if m in had and not _sling_month_fits(F_(had[m]), got):
+                if m in had and not _sling_month_fits(F_(had[m]), got, int(had[m].get("floor") or 0)):
                     unfit.append(m)  # one month's agreement says nothing of this one: GitHub's count stays
                     continue
                 if m not in had or had[m]["evidence"] != wc.EXACT:
@@ -645,7 +649,10 @@ class Collector:
                 else:
                     total = wc.Figure(sum(f.value if f.evidence in (wc.EXACT, wc.FLOOR) else wc.COUNT_CAP
                                           if f.evidence == wc.ESTIMATE else 0 for f in figs), wc.FLOOR)
-                if total.value < _proven(F_(row["counts"]["total"])):
+                proven = max(_proven(F_(row["counts"]["total"])),
+                             sum(max(int(f.get("floor") or 0), _proven(F_(f)) if f["evidence"] != wc.ESTIMATE else 0)
+                                 for f in had.values()))
+                if total.value < proven:
                     # never under what GitHub's own reads proved: its total stands
                     row["counts"]["total"]["source"] = ws.SOURCE_GH
                 else:
@@ -785,9 +792,12 @@ class Collector:
             return None
         if not node.capped:
             return node.figure()
+        # what the reads prove, kept beside an estimate: sling's count never stands below it
+        proved = lambda: self._month_floor.setdefault(full, {}).__setitem__(ms.strftime("%Y-%m"), node.floor())  # noqa: E731
         halves = node.split()
         for h in halves:
             h.reading = self._count(full, "", h) if can() else None
+        proved()
         if all(h.reading is not None and not h.capped for h in halves):
             return node.figure()
         rates = self.ledger.setdefault("rates", {}).setdefault(full, [])
@@ -857,8 +867,11 @@ class Collector:
         mc = self.ledger.setdefault("month_counts", {})
         if months:
             px = self._month_proxy.get(full) or {}
+            fl = self._month_floor.get(full) or {}
             mc[full] = {
-                k: dict(_fig(f), **({"proxy": px[k]} if k in px else {})) for k, f in sorted(months.items())}
+                k: dict(_fig(f), **({"proxy": px[k]} if k in px else {}),
+                        **({"floor": fl[k]} if fl.get(k) and f.evidence == wc.ESTIMATE else {}))
+                for k, f in sorted(months.items())}
         self.progress(f"counted runs in {full} ({self.c.spent} calls so far)")
         # the filter counts are exact reads; a total that is not exact gets its shares
         # from the sampled listings instead (estimate.card)
@@ -1794,6 +1807,8 @@ class Collector:
                     halves = node.split()
                     for h in halves:
                         h.reading = self._count(full, "", h) if can() else None
+                if node.reading is not None:
+                    self._month_floor.setdefault(full, {})[keys[i]] = node.floor()
                 if node.reading is not None and node.figure().evidence == wc.EXACT:
                     fig = node.figure()
                 elif node.reading is not None and node.floor() > n:

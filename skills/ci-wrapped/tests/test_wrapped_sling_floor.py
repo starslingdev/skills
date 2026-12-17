@@ -61,10 +61,31 @@ def _in(r, a, b):
     return a <= r["created"] <= b
 
 
+def proven_floor_broken(ledger):
+    """Every figure that sits under the floor GitHub's own reads proved for it, as the
+    ledger records it (a month's `floor`, and the total over its months' floors and
+    the cap a capped total was read at): [] when there is none."""
+    out = []
+    for row in ledger["repos"]:
+        months = (ledger.get("month_counts") or {}).get(row["full_name"]) or {}
+        floors = 0
+        for m, f in months.items():
+            fl = int(f.get("floor") or 0)
+            floors += max(fl, f["value"] if f["evidence"] in (wc.EXACT, wc.FLOOR) else 0)
+            if f["value"] < fl:
+                out.append((m, f["value"], fl))
+        tot = row["counts"]["total"]
+        if tot["value"] < int(tot.get("floor") or 0):
+            out.append(("total", tot["value"], tot["floor"]))
+        if len(months) == 12 and tot["value"] < floors:
+            out.append(("total-months", tot["value"], floors))
+    return out
+
+
 def exact_below_github_floor(ledger, fake):
-    """Every figure labelled exact that sits under what a GitHub read of the same range
-    proves (min(runs, the 2,500 cap), less the runs no job of which started, which sling
-    never sees): [] when there is none."""
+    """Every figure labelled exact that sits under the runs its range really holds, less
+    the runs no job of which started (which sling never sees): what GitHub's reads can
+    prove of the range, split far enough. [] when there is none."""
     out = []
     end = min(NOW, datetime.fromisoformat(ledger["window"]["end"].replace("Z", "+00:00")))
     for row in ledger["repos"]:
@@ -72,14 +93,14 @@ def exact_below_github_floor(ledger, fake):
         tot = row["counts"]["total"]
         if tot["evidence"] == wc.EXACT:
             inside = [r for r in runs if _in(r, START, end)]
-            floor = min(len(inside), wc.COUNT_CAP) - sum(1 for r in inside if not r["jobs"])
+            floor = len(inside) - sum(1 for r in inside if not r["jobs"])
             if tot["value"] < floor:
                 out.append(("total", tot["value"], floor))
         for m, f in ((ledger.get("month_counts") or {}).get(row["full_name"]) or {}).items():
             if f["evidence"] != wc.EXACT:
                 continue
             inside = [r for r in runs if r["created"].strftime("%Y-%m") == m and _in(r, START, end)]
-            floor = min(len(inside), wc.COUNT_CAP) - sum(1 for r in inside if not r["jobs"])
+            floor = len(inside) - sum(1 for r in inside if not r["jobs"])
             if f["value"] < floor:
                 out.append((m, f["value"], floor))
     return out
@@ -110,4 +131,48 @@ def test_the_floor_check_catches_an_exact_figure_under_a_github_floor():
            "repos": [{"full_name": "acme/core", "counts": {"total": {"value": 100, "evidence": wc.EXACT}}}],
            "month_counts": {"acme/core": {"2026-10": {"value": 0, "evidence": wc.EXACT}}}}
     got = exact_below_github_floor(led, fake)
-    assert ("total", 100, wc.COUNT_CAP) in got and ("2026-10", 0, wc.COUNT_CAP) in got
+    assert [k for k, v, _f in got] == ["total", "2026-10"] and all(v < f for _k, v, f in got)
+    led["month_counts"]["acme/core"]["2026-10"] = {"value": 4900, "evidence": wc.ESTIMATE, "floor": 5000}
+    assert ("2026-10", 4900, 5000) in proven_floor_broken(led)
+
+
+def _halves_capped(seed=31):
+    """October: 5,200 runs, both halves past GitHub's cap (so GitHub proves 5,000),
+    400 of them on GitHub's runners (sling counts 4,800, within 10% of GitHub's estimate);
+    November and a thin history all year on StarSling."""
+    octo = datetime(2026, 10, 1, tzinfo=timezone.utc)
+    gh = F.make_runs(400, seed, start=octo, days=31, labels=("ubuntu-latest",))
+    ss = F.make_runs(4800, seed + 1, start=octo, days=31, labels=SS)
+    nov = F.make_runs(100, seed + 2, start=datetime(2026, 11, 1, tzinfo=timezone.utc), days=29, labels=SS)
+    hist = F.make_runs(300, seed + 3, start=EARLY, days=405, labels=SS)
+    runs = sorted(gh + ss + nov + hist, key=lambda r: r["created"], reverse=True)
+    return F.FakeGitHub(repos={"core": {"runs": runs}})
+
+
+def test_a_month_github_proved_past_slings_count_keeps_githubs_figure(tmp_path, monkeypatch):
+    fake = _halves_capped()
+    ledger = _run(tmp_path, monkeypatch, fake)
+    octo = ledger["month_counts"]["acme/core"]["2026-10"]
+    assert octo.get("source", "gh") == "gh" and octo["value"] >= 5000, octo
+    assert exact_below_github_floor(ledger, fake) == [] and proven_floor_broken(ledger) == []
+
+
+def _starsling_all_year(seed=41):
+    """Every run on StarSling: November past the cap, the other months a few hundred."""
+    nov = F.make_runs(6000, seed, start=datetime(2026, 11, 1, tzinfo=timezone.utc), days=29, labels=SS)
+    rest = F.make_runs(3000, seed + 1, start=EARLY, days=405, labels=SS)
+    return F.FakeGitHub(repos={"core": {"runs": sorted(nov + rest, key=lambda r: r["created"], reverse=True)}})
+
+
+@pytest.mark.parametrize("remaining", [124, 150, 5000])  # 62, 75 and 500 calls
+def test_the_annual_total_is_never_below_the_months_under_it(tmp_path, monkeypatch, remaining):
+    # at 75 calls the card phase read only the newest months; sling's total was saved
+    # from them, the samples filled the rest, and the year stayed at 6,749 under months of 8,557
+    fake = _starsling_all_year()
+    ledger = _run(tmp_path, monkeypatch, fake, remaining)
+    tot = ledger["repos"][0]["counts"]["total"]
+    months = ledger["month_counts"]["acme/core"]
+    shown = sum(f["value"] for f in months.values())
+    if len(months) == 12:
+        assert tot["value"] >= shown, (tot, shown)
+    assert exact_below_github_floor(ledger, fake) == [] and proven_floor_broken(ledger) == []

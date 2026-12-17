@@ -40,12 +40,13 @@ def reconcile_totals(ledger: dict, months: list) -> None:
     floor). The month reads and the month strip can fill months after the total was
     set from the months read before the calls ran out (a floor of 12,500 beside
     months that add up to 159,000), and the card's runs must never read below the
-    months drawn under them. An exact total, or one from sling, stays."""
+    months drawn under them. An exact total stays; one summed with sling's months
+    before every month was read is summed again, as any other."""
     mc = ledger.get("month_counts") or {}
     for r in ledger.get("repos") or []:
         tot = (r.get("counts") or {}).get("total")
         got = mc.get(r.get("full_name")) or {}
-        if not tot or tot.get("evidence") == wc.EXACT or tot.get("sling_months") or not months \
+        if not tot or tot.get("evidence") == wc.EXACT or not months \
                 or any(m not in got for m in months):
             continue
         fig = wc.add(*(F(got[m]) for m in months))
