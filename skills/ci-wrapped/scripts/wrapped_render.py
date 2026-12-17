@@ -1088,7 +1088,8 @@ def _moments_section(c: dict) -> str:
                                + (f", {pr_months_short(ps)}" if pr_months_short(ps) else "")))
         b = ps["biggest"]
         tiles.append(_stat(f"{b['lines']:,}", "Lines changed in the biggest PR",
-                           (f"{'' if c.get('mask') else b['repo']}#{b['number']} · " if b.get("repo") else "")
+                           (f"{'' if c.get('mask') else b['repo']}#{b['number']} · "
+                            if b.get("repo") and b.get("number") else "")
                            + f"+{b['additions']:,} −{b['deletions']:,}"))
         notes.append(f"<b>PR open to merge and the biggest PR</b>: from {ps['read']:,} merged PRs read with GitHub "
                      f"search, {pr_months_note(ps)}, so the median is not only the last month's. The biggest "

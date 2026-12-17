@@ -279,7 +279,7 @@ busiest day, when its panel fits. Exact counts are printed whole; every estimate
   one with the most lines added plus deleted, shown by repo and number and its size, never its
   author. Its title (control characters dropped, whitespace collapsed, cut at 90 characters with
   "…") appears on the story's biggest-PR screen only: never on the card, and not with
-  `--anonymous`. The ledger keeps that one title, no other. Without GraphQL (no client, an error, or a refusal such as sandboxed sessions
+  `--anonymous`. A private repo's biggest PR shows its size only: neither its number nor its title. The ledger keeps that one title, no other. Without GraphQL (no client, an error, or a refusal such as sandboxed sessions
   get) both are left off: no REST fallback, and GraphQL is not asked again in that run.
 
 ## Merged and opened PRs (the card)
@@ -332,6 +332,12 @@ busiest day, when its panel fits. Exact counts are printed whole; every estimate
   (a `pull_request_target` run runs on the base branch, never on a pushed commit). The story's and the report's wait text gives the
   p50 and the p90 push wait (the nearest-rank 90th percentile) and the pushes per PR. It is an
   estimate, not a measured median over PRs.
+- StarSling's share and the year's CI minutes beside sling: the share of runner time on StarSling
+  runners is the sampled split (StarSling-runner minutes over every sampled minute), or sling's
+  minutes over sling's own total when jobs and minutes are sling's. With sling's exact
+  StarSling-runner minutes and the sampled estimate of every minute, the year's CI minutes are at
+  least sling's minutes over that share, so no surface shows StarSling above all CI; sling's count
+  is written out whole, as exact figures are.
 - Runner minutes a month: every sampled job (free ones included) weighted as the
   dollar estimate weights it (the samples scaled once to the counted runs), divided by
   months elapsed. Shown only at

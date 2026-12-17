@@ -4,6 +4,7 @@ the biggest PR) and the metric names set under every headline number."""
 from __future__ import annotations
 
 import random
+import json
 import re
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -411,9 +412,15 @@ def test_the_story_has_its_ten_screens_and_every_stat_a_report_row(stats_page):
 def test_only_the_biggest_prs_title_reaches_the_page_and_never_the_card(stats_page):
     led, page = stats_page
     assert "someperson" not in page  # no author, anywhere
-    shot = re.search(r'<section class="scr[^"]*" data-key="big-pr".*?</section>', page, re.S).group(0)
-    assert '<span class="prt">SECRET TITLE</span>' in shot
-    card = re.search(r'<section class="card".*?</section>', page, re.S).group(0)
+    shot = lambda pg: re.search(r'<section class="scr[^"]*" data-key="big-pr".*?</section>', pg, re.S).group(0)  # noqa: E731
+    # a private repo's biggest PR shows no title at all; a public one's, on its story screen only
+    assert any(r["private"] for r in led["repos"]) and "SECRET TITLE" not in page
+    public = json.loads(json.dumps(led))
+    for r in public["repos"]:
+        r["private"] = False
+    pub = rend.render_page(public, MONTHS, len(MONTHS), tz=UTC)
+    assert '<span class="prt">SECRET TITLE</span>' in shot(pub)
+    card = re.search(r'<section class="card".*?</section>', pub, re.S).group(0)
     assert "SECRET TITLE" not in card
     anon = rend.render_page(led, MONTHS, len(MONTHS), anonymous=True, tz=UTC)
     assert "SECRET TITLE" not in anon

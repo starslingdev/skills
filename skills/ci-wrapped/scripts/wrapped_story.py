@@ -306,15 +306,20 @@ def ad_screen(c: dict, est: Optional[dict], head: Optional[dict], name: Optional
         ss = est.get("already_starsling_minutes") or 0
         if not total or ss <= 0:
             return None
-        share = min(1.0, ss / total)
+        # the total is never under the StarSling minutes (`we.estimate`), and the share is the
+        # sampled split of runner time, not one count over another read another way
+        total = max(total, ss)
+        share = est.get("starsling_share")
+        share = min(1.0, ss / total) if share is None else min(1.0, share)
         d_all, d_ss = total / 1440, ss / 1440
+        whole = f"{int(round(ss)):,}" if est.get("already_starsling_exact") else rend._about(ss)
         body = _receipt([("", f"CI compute, {year}", f"{rend._about(d_all)} days"),
                          ("", "On StarSling Runners", f"{rend._about(d_ss)} days"),
                          ("", "Share of the year", rend.about_pct(share))],
                         "Of CI compute on StarSling Runners", rend._about(d_ss), "days",
                         [("All CI", f"{rend._about(d_all).lstrip('~')} d", 1.0),
-                         ("StarSling", f"{rend._about(d_ss).lstrip('~')} d", share)],
-                        f"From this repo’s {rend._about(ss)} StarSling minutes")
+                         ("StarSling", f"{rend._about(d_ss).lstrip('~')} d", min(1.0, ss / total))],
+                        f"From this repo’s {whole} StarSling minutes")
         head_line = f'Thanks for running on StarSling, {esc(name) if name else "team"}.'
         return _ad(head_line, body, "Thank you", "From StarSling", "Move the rest of your CI", MOVE_PROMPT,
                    "Copy prompt", "thanks")

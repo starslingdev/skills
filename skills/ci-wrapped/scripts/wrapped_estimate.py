@@ -786,6 +786,9 @@ def card(ledger: dict, months: list, anonymous: bool = False, tz=None) -> dict:
         sp = sp and dict(sp, **{k: dict(sp[k], workflow=None, repo=None) for k in ("fastest", "slowest")})
         if ps and ps.get("biggest"):
             ps = dict(ps, biggest=dict(ps["biggest"], repo=None, number=None, title=None))
+    elif ps and ps.get("biggest") and _private_repo(ledger, ps["biggest"].get("repo")):
+        # a private repo's PR title and number are its own: the line counts stay
+        ps = dict(ps, biggest=dict(ps["biggest"], number=None, title=None))
     return {"history_from": hist, "months_shown": months, "runs": runs, "stats": stats, "bots": bots,
             "type": ci_type(stats, bots, runs, type_clock(clk, wk)),
             "prs": prs, "owner_prs": None if anonymous else owner_pr_figures(ledger, months, prs),
@@ -794,6 +797,16 @@ def card(ledger: dict, months: list, anonymous: bool = False, tz=None) -> dict:
             "longest_job": lj, "anonymous": anonymous,
             "speeds": sp, "pr_stats": ps, "busiest_day": busiest_day(ledger),
             "strip": strip, "partial": partial_months(ledger, months), "busiest": busiest, "best": best}
+
+
+def _private_repo(ledger: dict, full: Optional[str]) -> bool:
+    """Whether `full` is a private repo of the ledger's; a PR naming no repo, or one
+    the ledger does not list, is taken as the counted repo's."""
+    rows = ledger.get("repos") or []
+    for r in rows:
+        if full and (r.get("full_name") or "").lower() == full.lower():
+            return bool(r.get("private"))
+    return bool(rows) and bool(rows[0].get("private"))
 
 
 def _wf_key(s: dict) -> str:
@@ -1135,6 +1148,8 @@ def estimate(ledger: dict, window_months: int, replicates: int = BOOTSTRAP) -> d
     on_starsling = ss_runs >= ON_STARSLING_RUNS and runtime > 0 and ss_min / runtime >= ON_STARSLING_SHARE
     jobs_total = st["jobs"]
     minutes_all = st["minutes_w"] * all_runs / sampled_runs if sampled_runs else 0.0
+    # the share of runner time on StarSling runners: the sampled split, a ratio of like with like
+    share = (ss_min / runtime) if runtime > 0 else None
     ss_sling = sling_figure(ledger, "starsling_minutes")
     if ss_sling:
         # sling's StarSling-runner minutes are exact; against sling's own total when that is
@@ -1142,6 +1157,12 @@ def estimate(ledger: dict, window_months: int, replicates: int = BOOTSTRAP) -> d
         jm = sling_figure(ledger, "jobs_minutes")
         every = jm["minutes"] if jm else minutes_all
         on_starsling = every > 0 and ss_sling["minutes"] / every >= ON_STARSLING_SHARE
+        if jm:
+            share = min(1.0, ss_sling["minutes"] / jm["minutes"]) if jm["minutes"] > 0 else share
+        else:
+            # every minute is at least the StarSling minutes alone, and at least sling's exact
+            # count over the sampled share: StarSling's part never reads above that share
+            minutes_all = max(minutes_all, ss_sling["minutes"] / share if share else ss_sling["minutes"])
     return {"coverage": coverage, "repo_coverage": (sampled_runs / all_runs) if all_runs else 0.0,
             "comparable": coverage >= COVERAGE_BAR and current_net > 0 and not runs_floor and not on_starsling,
             "runs_floor": runs_floor, "runs_partial": runs_partial, "on_starsling": on_starsling,
@@ -1156,9 +1177,10 @@ def estimate(ledger: dict, window_months: int, replicates: int = BOOTSTRAP) -> d
             # every job and runner minute, free ones included, scaled from the samples
             # the weights already scale each sampled repo to all its runs; only unsampled repos remain
             "jobs_all": st["jobs_w"] * all_runs / sampled_runs if sampled_runs else 0.0,
-            "minutes_all": minutes_all, "share_under_minute": (st["under_min"] / jobs_total) if jobs_total else 0.0,
+            "minutes_all": minutes_all, "starsling_share": share, "share_under_minute": (st["under_min"] / jobs_total) if jobs_total else 0.0,
             "github_rounding": rounding, "not_offered": not_offered,
             "public_free_minutes": st["public_free_min"], "public_offered_minutes": st.get("public_offered_min", 0.0), "already_starsling_minutes": ss_sling["minutes"] if ss_sling else st["starsling_min"],
+            "already_starsling_exact": bool(ss_sling),
             "sampled_runs": len(ledger.get("samples") or []),
             "unmeasured_repos": [r for r, f in totals.items() if f.value > 0 and len(by_repo.get(r, [])) < 2],
             "compute_bound": sorted(st["compute_bound"], key=lambda c: -c["minutes"])[:8],
