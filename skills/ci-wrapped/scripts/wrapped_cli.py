@@ -231,7 +231,7 @@ def asset_base(page_path: str, day: str) -> str:
 
 def asset_lines(page_path: str, day: Optional[str] = None) -> str:
     base = asset_base(page_path, day or datetime.now(timezone.utc).strftime("%Y-%m-%d-%H%M"))
-    return "\n".join(["video: " + base + "-story.mp4", "gif: " + base + "-story.gif", "cards: " + base + "-card-dark.png, " + base + "-card-bright.png"])
+    return "\n".join(["video: " + base + "-story.mp4", "cards: " + base + "-card-dark.png, " + base + "-card-bright.png"])
 
 
 def summary(ledger: dict, figs: Optional[tuple] = None) -> str:

@@ -2526,7 +2526,6 @@ def test_video_and_cards_are_named_for_the_owner_and_the_day():
     import wrapped_cli as cli
     lines = cli.asset_lines("/x/ci-wrapped-acme-3015dd-2026.html", "2026-12-17").splitlines()
     assert lines == ["video: /x/ci-wrapped-acme-3015dd-2026-on-2026-12-17-story.mp4",
-                     "gif: /x/ci-wrapped-acme-3015dd-2026-on-2026-12-17-story.gif",
                      "cards: /x/ci-wrapped-acme-3015dd-2026-on-2026-12-17-card-dark.png, "
                      "/x/ci-wrapped-acme-3015dd-2026-on-2026-12-17-card-bright.png"]
     # two windows' pages made the same day never share a file
