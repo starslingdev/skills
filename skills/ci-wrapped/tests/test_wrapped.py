@@ -2535,7 +2535,8 @@ def test_the_video_mode_keeps_the_selectors_skill_md_names():
     js, css = st.STORY_JS, st.STORY_CSS if hasattr(st, "STORY_CSS") else ""
     src = open(st.__file__, encoding="utf-8").read()
     assert "video=1" in js and "per=" in js
-    assert "k!=='intro'&&k!=='ad'" in js  # the intro and the StarSling slide are dropped
+    assert "k!=='intro'&&k!=='ad'" in js
+    assert "(prs|big-pr)" in js and "DUR+1000" in js  # the counted-up figures hold a second longer  # the intro and the StarSling slide are dropped
     for sel in ("html.video .stage{", "html.video .sctl", "html.video .share,html.video .sfoot,html.video .notes",
                 "html.video .sart:has(>.callout)"):
         assert sel in src, sel

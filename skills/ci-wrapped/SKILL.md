@@ -104,14 +104,15 @@ what the runs cost, and the same jobs on StarSling.
      screenshot the `#card-wrap` element at device scale factor 2.
    - **The video.** Open the page with `?video=1` in a 608x1080 viewport at device scale factor 2.
      That mode drops the intro and the StarSling slide, fills the frame, hides the controls and the
-     fine print, and gives each screen 2.5 seconds (`&per=<seconds>` changes it). Record with a
+     fine print, and gives each screen 2.5 seconds (`&per=<seconds>` changes it), and the PRs
+     screen and the biggest-PR screen a second more, so their counted-up figure stays on screen. Record with a
      fake clock that is installed and paused before the page loads (Playwright:
      `context.clock.install`, then `page.clock.pauseAt`): each frame, advance it 1000/30 ms
      (`clock.runFor`), then, in every frame of the page, pause every animation
      (`document.getAnimations()`) and add the same 1000/30 ms to its `currentTime`, then
      screenshot. A clock that runs in real time while screenshots are taken makes the numbers
-     land already counted. Record (screens − 1) × 2.5 + 4.5 seconds: the card, last, holds 4.5
-     seconds. Encode at 30fps, scaled to 1216x2160 with lanczos, H.264 `yuv420p`, `-crf 18`,
+     land already counted. Record the screens' seconds plus 4.5 (24 seconds for 7 screens): the card, last,
+     holds 4.5 seconds. Encode at 30fps, scaled to 1216x2160 with lanczos, H.264 `yuv420p`, `-crf 18`,
      `+faststart`.
    - Never edit the page's numbers or its file; the page's own `?video=1` mode is the only change.
      Before saving, check the frames hold no private repo's `owner/name`; if one does, stop and say so.
