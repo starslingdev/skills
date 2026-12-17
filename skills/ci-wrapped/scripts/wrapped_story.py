@@ -306,15 +306,20 @@ def ad_screen(c: dict, est: Optional[dict], head: Optional[dict], name: Optional
         ss = est.get("already_starsling_minutes") or 0
         if not total or ss <= 0:
             return None
-        share = min(1.0, ss / total)
+        # the total is never under the StarSling minutes (`we.estimate`), and the share is the
+        # sampled split of runner time, not one count over another read another way
+        total = max(total, ss)
+        share = est.get("starsling_share")
+        share = min(1.0, ss / total) if share is None else min(1.0, share)
         d_all, d_ss = total / 1440, ss / 1440
+        whole = f"{int(round(ss)):,}" if est.get("already_starsling_exact") else rend._about(ss)
         body = _receipt([("", f"CI compute, {year}", f"{rend._about(d_all)} days"),
                          ("", "On StarSling Runners", f"{rend._about(d_ss)} days"),
                          ("", "Share of the year", rend.about_pct(share))],
                         "Of CI compute on StarSling Runners", rend._about(d_ss), "days",
                         [("All CI", f"{rend._about(d_all).lstrip('~')} d", 1.0),
-                         ("StarSling", f"{rend._about(d_ss).lstrip('~')} d", share)],
-                        f"From this repo’s {rend._about(ss)} StarSling minutes")
+                         ("StarSling", f"{rend._about(d_ss).lstrip('~')} d", min(1.0, ss / total))],
+                        f"From this repo’s {whole} StarSling minutes")
         head_line = f'Thanks for running on StarSling, {esc(name) if name else "team"}.'
         return _ad(head_line, body, "Thank you", "From StarSling", "Move the rest of your CI", MOVE_PROMPT,
                    "Copy prompt", "thanks")
@@ -523,15 +528,16 @@ overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .stag .sk{margin-left:.7em;padding-left:.7em;border-left:1px solid currentColor;opacity:.7;text-transform:uppercase;letter-spacing:.14em;font-size:.85em}
 .ssub .prt{display:inline-block;margin-bottom:.3em;font-weight:600;color:var(--ink)}
 .sfront .duo{margin-top:3cqh}
-/* one layout for every figure: the figure a third of the way down, its picture on the floor */
-.sfront{position:absolute;top:34%;left:24px;right:24px;z-index:1}
+.sfront{position:relative;z-index:1;flex:none;margin:auto 0}
+/* the figure centred in the room left under the title; the picture gives way when room runs
+   out, so a tall figure never runs under it */
 .sfig{margin:0;font:700 min(calc(var(--fs) * 1cqi),24cqh)/.86 Afacad,sans-serif;letter-spacing:-.025em;white-space:nowrap;color:var(--ink)}
 .sfig .mk{font-style:normal;font-size:.42em;vertical-align:.95em;margin-right:.04em;color:var(--ink);opacity:.55}
 .scr .metric{margin:.45em 0 0;font:700 clamp(24px,8.4cqi,38px)/1.02 Afacad,sans-serif;letter-spacing:.02em;
 text-transform:uppercase;color:var(--acc);text-wrap:balance}
 .ssub{margin:14px 0 0;font:500 clamp(15px,4.6cqi,19px)/1.35 Geist,sans-serif;color:var(--soft);text-wrap:balance;max-width:32ch}
 .mono{font-family:'Geist Mono',monospace;font-size:.92em;color:var(--ink)}.mono.del{opacity:.65}
-.sart{position:absolute;left:24px;right:24px;bottom:28px;max-height:26%;display:flex;flex-direction:column;justify-content:flex-end}
+.sart{position:relative;flex:0 1 auto;min-height:0;max-height:26cqh;margin-top:2.4cqh;overflow:hidden;display:flex;flex-direction:column;justify-content:flex-end}
 .sart:empty{display:none}
 .stap{display:inline-block;font:500 12px/1 'Geist Mono',monospace;letter-spacing:.16em;text-transform:uppercase;color:var(--acc)}
 .stap::after{content:" \\2192"}
@@ -572,6 +578,10 @@ font:600 3.4cqi/1 'Geist Mono',monospace;font-style:normal;color:var(--ink);whit
 .pipe b i{position:absolute;inset:0;background:var(--acc);transform-origin:left}
 .pipe .p1{color:var(--acc)}
 .yr{display:grid;grid-template-columns:repeat(31,1fr);gap:2px;margin-bottom:2.4cqh;position:relative;overflow:hidden}
+/* the year grid always shows whole and full width; on a short screen the figure above it
+   gives way instead */
+.sart:has(>.yr){flex:none;max-height:none}
+.scr:has(>.sart>.yr) .sfig{font-size:min(calc(var(--fs) * 1cqi),24cqh,calc(40cqh - 162px))}
 .yr i{aspect-ratio:1;background:color-mix(in srgb,var(--ink) 18%,transparent)}
 .yr i.on{background:var(--ink)}
 .yr .wipe,.sgrid .wipe{position:absolute;inset:0;background:var(--ground);transform-origin:right;transform:scaleX(0)}

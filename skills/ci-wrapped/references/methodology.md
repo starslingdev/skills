@@ -279,7 +279,7 @@ busiest day, when its panel fits. Exact counts are printed whole; every estimate
   one with the most lines added plus deleted, shown by repo and number and its size, never its
   author. Its title (control characters dropped, whitespace collapsed, cut at 90 characters with
   "…") appears on the story's biggest-PR screen only: never on the card, and not with
-  `--anonymous`. The ledger keeps that one title, no other. Without GraphQL (no client, an error, or a refusal such as sandboxed sessions
+  `--anonymous`. A private repo's biggest PR shows its size only: neither its number nor its title. The ledger keeps that one title, no other. Without GraphQL (no client, an error, or a refusal such as sandboxed sessions
   get) both are left off: no REST fallback, and GraphQL is not asked again in that run.
 
 ## Merged and opened PRs (the card)
@@ -332,6 +332,12 @@ busiest day, when its panel fits. Exact counts are printed whole; every estimate
   (a `pull_request_target` run runs on the base branch, never on a pushed commit). The story's and the report's wait text gives the
   p50 and the p90 push wait (the nearest-rank 90th percentile) and the pushes per PR. It is an
   estimate, not a measured median over PRs.
+- StarSling's share and the year's CI minutes beside sling: the share of runner time on StarSling
+  runners is the sampled split (StarSling-runner minutes over every sampled minute), or sling's
+  minutes over sling's own total when jobs and minutes are sling's. With sling's exact
+  StarSling-runner minutes and the sampled estimate of every minute, the year's CI minutes are at
+  least sling's minutes over that share, so no surface shows StarSling above all CI; sling's count
+  is written out whole, as exact figures are.
 - Runner minutes a month: every sampled job (free ones included) weighted as the
   dollar estimate weights it (the samples scaled once to the counted runs), divided by
   months elapsed. Shown only at
@@ -528,9 +534,12 @@ GitHub's 4 once did). They agree within 5 runs or 2% of GitHub's count, whicheve
 when GitHub's count is an estimate): a run GitHub lists that never started a job (awaiting
 approval, a startup failure) leaves nothing for StarSling to see, and a run at a month's edge can
 land either side of it, while a repo with some runs off StarSling differs by far more. A repo
-that agrees takes sling's exact count for every month sling covers that GitHub did not count
-exactly (an estimate, a floor, or a month not read), and its total is summed again from its
-months; months GitHub counted exactly keep GitHub's count. A repo whose window GitHub counted
+that agrees takes sling's exact count for each month sling covers that GitHub read but did not
+count exactly, when that month's count fits GitHub's own reading too (at or above a floor, within
+10% of an estimate and never under what the reads behind the estimate proved, kept in the ledger as
+the month's `floor`), and its total is summed again from its months, never under what GitHub's
+reads proved; months GitHub counted exactly keep GitHub's count, and a month GitHub did not read
+stays unread. A repo whose window GitHub counted
 exactly in one read takes sling's months only when they add up to that count; otherwise its months
 are read from GitHub, so the month table adds up to the total, and sling stands for that repo's
 jobs and minutes only.
@@ -548,7 +557,8 @@ from a fixed list when sling was declined:
   card's minutes need and never over a run count that is a floor (no dollars).
 - The card's and the story's CI minutes: exact (no `~`) wherever jobs and minutes are sling's.
 - Jobs and runner minutes (the card's CI minutes): from sling, exact, only when the repo took its
-  runs from sling for every month of the window, every month carries both
+  runs from sling for every month of the window, no month failed or skipped the per-month check
+  above (a month GitHub counted exactly fits within 2%), every month carries both
   numbers, sling's two minute counts (`top --by repo` and `usage --group-by repo`) agree within
   5%, and sling's label rows name the runner label of all but 2% of the sampled jobs' seconds.
   Since sling reports `starsling-*` labels only, a repo with any job on another runner

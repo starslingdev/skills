@@ -2341,8 +2341,23 @@ def test_a_story_figure_fills_its_line():
 # the post text and the page say "Busiest repo in @owner" (or "A repo in @owner" when
 # the person named a repo that was not the busiest); a public repo keeps its name
 
+SECRET_TITLE = "Rotate the billing webhook secret"
+
+
+def _with_big_pr(led):
+    """The biggest PR given a title a reader would notice."""
+    led["pr_stats"]["biggest_title"] = SECRET_TITLE
+    return led
+
+
+def _big_number_shown(led, page):
+    n = we.pr_stats(led)["biggest"]["number"]
+    return f'<span class="mono">#{n}</span>' in page or f"#{n} · " in page
+
+
 def _private_page(busiest):
     led, _fake = _owner_ledger()
+    _with_big_pr(led)
     for r in led["repos"]:
         r["private"] = True
     if busiest:
@@ -2361,6 +2376,10 @@ def test_a_private_repos_name_is_on_no_shared_surface(busiest, long, tag):
     assert f">{long}<" in page  # the story's intro and its screen tags
     post = rend.share_text(dict(c, prs=dict(c["prs"], per_pr=(9.1, wc.EXACT))), "2026")
     assert "web" not in post and (" on its busiest repo ran" if busiest else " on one of its repos ran") in post
+    # a private repo's PR titles and numbers stay off too: the biggest PR keeps its line counts
+    assert "Lines changed in the biggest PR" in page
+    assert SECRET_TITLE not in page and SECRET_TITLE not in post and not _big_number_shown(led, page)
+    assert "#None" not in page
 
 
 @pytest.mark.parametrize("busiest", [True, False])
@@ -2378,11 +2397,13 @@ def test_an_anonymous_page_of_a_private_repo_names_it_nowhere(busiest):
 
 def test_a_public_repo_keeps_its_name():
     led, _fake = _owner_ledger()
+    _with_big_pr(led)
     for r in led["repos"]:
         r["private"] = False
     led["busiest"] = True
     page = rend.render_page(led, MONTHS, 12)
     assert "acme/web" in page and '<span class="rtag">web</span>' in page and "Busiest repo" not in page
+    assert SECRET_TITLE in page and _big_number_shown(led, page)  # a public repo's biggest PR keeps both
 
 
 def test_the_page_file_of_a_private_repo_is_named_for_its_owner(tmp_path):
@@ -2422,3 +2443,80 @@ def test_two_private_repos_of_one_owner_get_two_page_files(tmp_path):
     second = cli.write_page(led2, str(tmp_path), False)
     assert first != second and "web" not in first and "api" not in second
     assert os.path.basename(first).startswith("ci-wrapped-acme-") and first.endswith("-2026.html")
+
+
+# ------------------------------------------ sling's exact minutes beside the sampled estimate ----
+def _sling_heavy(ratio=1.4):
+    """A private repo, about half its jobs on StarSling runners, with sling's exact
+    StarSling-runner minutes `ratio` times the sampled estimate of all its minutes."""
+    jan = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    fake = F.FakeGitHub(repos={"web": {"private": True, "prs": _prs(300, jan, 300, seed=1),
+                                       "runs": F.make_runs(600, 11, labels=("ubuntu-latest", "starsling-ubuntu-24.04-2"))}})
+    led, _ = run_fake(fake)
+    every = we.estimate(led, 12)["minutes_all"]
+    led["sling"] = {"source": "sling", "figures": {"starsling_minutes": {
+        "source": "sling", "reason": "sling_ready", "minutes": every * ratio}}}
+    return led, every * ratio
+
+
+def _bar_days(page, label):
+    m = re.search(r">" + label + r"</span>.*?>([\d,]+) d<", page, re.S)
+    return int(m.group(1).replace(",", "")) if m else None
+
+
+def test_no_surface_puts_starsling_above_all_ci_or_the_share_past_the_samples():
+    # sling's exact StarSling minutes above the GitHub estimate of every minute: the
+    # thank-you had drawn StarSling 9 d past All CI 6 d and called the share ~100%
+    led, ss = _sling_heavy()
+    est = we.estimate(led, 12)
+    assert est["minutes_all"] >= ss  # no total CI minutes below the StarSling minutes alone
+    rows = est["providers"]
+    runtime = sum(r["runtime_min"] for rs in rows.values() for r in rs) + est["public_free_minutes"]
+    sampled = sum(r["runtime_min"] for r in rows.get(wr.STARSLING, [])) / runtime
+    assert est["starsling_share"] == pytest.approx(sampled) and sampled < 0.9
+    page = rend.render_page(led, MONTHS, 12, est=est)
+    all_d, ss_d = _bar_days(page, "All CI"), _bar_days(page, "StarSling")
+    assert all_d is not None and ss_d is not None and ss_d <= all_d, (ss_d, all_d)
+    assert rend.about_pct(sampled) in page and "~100%" not in page
+    # sling's count is exact: written out whole, as the legend says exact figures are
+    assert f"From this repo’s {int(round(ss)):,} StarSling minutes" in page
+    c = we.card(led, MONTHS)
+    m = we.monthly(led, MONTHS, c, est)
+    assert m["minutes_total"] >= ss
+
+
+@pytest.mark.parametrize("ratio", [0.2, 1.0, 1.4, 5.0])
+def test_starsling_minutes_never_exceed_all_ci_minutes_on_any_surface(ratio):
+    led, ss = _sling_heavy(ratio)
+    est = we.estimate(led, 12)
+    assert est["minutes_all"] >= ss and 0 <= est["starsling_share"] <= 1
+    c = we.card(led, MONTHS)
+    m = we.monthly(led, MONTHS, c, est) or {}
+    assert not m.get("minutes_total") or m["minutes_total"] >= ss
+    page = rend.render_page(led, MONTHS, 12, est=est)
+    all_d, ss_d = _bar_days(page, "All CI"), _bar_days(page, "StarSling")
+    assert all_d is None or ss_d <= all_d
+    shares = re.findall(r"Share of the year</span>.*?>[~<i class=\"mk\">/]*([\d.]+)%<", page, re.S)
+    assert all(float(x) <= 100 for x in shares), shares
+
+
+def _story_rule(selector: str) -> str:
+    """The declarations of the first STORY_CSS rule whose selector is exactly `selector`."""
+    m = re.search(r"(?:^|[}\n])" + re.escape(selector) + r"\{([^}]*)\}", story.STORY_CSS)
+    assert m, selector
+    return m.group(1)
+
+
+def test_story_picture_flows_under_the_figure_instead_of_overlapping_it():
+    # A phone screen of the minutes slide had its year grid drawn over the CI minutes /
+    # CI jobs figures: the figure sat at a fixed 34% from the top and the picture at a fixed
+    # distance from the bottom, so a tall figure ran under the picture. Both now sit in the
+    # screen's flex column, the picture after the figure and shrinking to the room left.
+    for sel in (".sfront", ".sart"):
+        assert "position:absolute" not in _story_rule(sel), sel
+    assert "min-height:0" in _story_rule(".sart")
+    # the year grid never shrinks: it shows whole and full width, and on a short screen the
+    # figure above it gives way instead
+    art = _story_rule(".sart:has(>.yr)")
+    assert "flex:none" in art and "max-height:none" in art
+    assert "cqh" in _story_rule(".scr:has(>.sart>.yr) .sfig")
