@@ -1103,7 +1103,7 @@ def _moments_section(c: dict) -> str:
                 if cb.get("median_min") is not None else "")
         tiles.append(_stat(f"{cb['pct']}%", "Merges where CI was the last thing left",
                            f"{cb['blocked']:,} of {cb['measured']:,} approved PRs{wait}"))
-        notes.append(f"<b>CI as the last thing left</b>: of the {cb['read']:,} most recently merged PRs, the "
+        notes.append(f"<b>CI as the last thing left</b>: of {cb['read']:,} recently updated merged PRs, the "
                      f"{cb['measured']:,} with an approval and a finished check run before the merge. CI was the "
                      "last thing left when the last check run on the PR's head commit finished after its last "
                      "approval; the wait is the time between the two. A PR merged without an approval is "

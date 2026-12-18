@@ -1296,6 +1296,31 @@ def test_ci_is_the_last_thing_left_when_it_finishes_after_the_last_approval():
     page = rend.render_page(led, MONTHS, 12)
     assert "CI was the last thing left" in page and "8 of 12 approved PRs" in page
 
+
+def _blocker_node(approvals, runs, more_suites=False, more_runs=False):
+    return {"mergedAt": "2026-03-01T12:00:00Z",
+            "reviews": {"nodes": [{"submittedAt": t} for t in approvals]},
+            "commits": {"nodes": [{"commit": {"checkSuites": {
+                "pageInfo": {"hasNextPage": more_suites},
+                "nodes": [{"checkRuns": {"pageInfo": {"hasNextPage": more_runs},
+                                         "nodes": [{"completedAt": t} for t in runs]}}]}}}]}}
+
+
+def test_an_approval_after_the_merge_does_not_hide_the_one_before_it():
+    fake = _blocker_fake()
+    for pr in fake.repos["web"]["prs"][:12]:  # a second approval after each merge
+        pr["approvals"] = [pr["approved"], pr["merged"] + timedelta(hours=1)]
+    c = wg.Client(budget=400, runner=fake, graphql=fake.graphql, progress=lambda s: None)
+    C = col.Collector(c, fake.account, WINDOW)
+    led = C.run(F.one_repo(C), col.plan_card_share(c.remaining()))
+    assert we.ci_blocker(led)["measured"] == 12  # the approval before the merge still counts
+
+
+def test_a_pr_whose_check_runs_were_not_all_read_has_no_ci_finish():
+    for more in ({"more_suites": True}, {"more_runs": True}):
+        n = _blocker_node(["2026-03-01T10:00:00Z"], ["2026-03-01T11:00:00Z"], **more)
+        assert col._blocker_times(n)[1] is None  # the last run to finish may be on the unread page
+
 def test_wait_reads_in_minutes_under_an_hour():
     assert rend._wait_text(0.33) == "20 minutes" and rend._wait_text(2.25) == "2.2 hours"
 

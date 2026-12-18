@@ -195,12 +195,13 @@ PR_PAGE = 100
 PR_PART = 50
 PR_TRIES = 3
 PR_STATS_FAILS = 6         # failed requests in all before the PR reads stop
-# Whether CI was the last thing a merge waited on: the BLOCKER_PRS most recently merged
-# PRs of the window, BLOCKER_PART a GraphQL request, each with its last approval and the
+# Whether CI was the last thing a merge waited on: BLOCKER_PRS merged PRs of the window,
+# the most recently updated first (search cannot sort by merge time), BLOCKER_PART a GraphQL request, each with its last approval and the
 # finish times of the check runs on its head commit. GraphQL points only, no budget call.
 BLOCKER_PRS = 50
 BLOCKER_PART = 25
 BLOCKER_REQUESTS = 4       # requests at most, retries included
+BLOCKER_REVIEWS = 20       # approvals read a PR, newest last: one given after the merge must not hide the one before
 # A repo's runs come from sling only when sling's count for the check month is
 # within max(COVERAGE_ABS runs, COVERAGE_REL of GitHub's count). The two sources
 # legitimately differ by a few runs: a run GitHub lists that never started a job
@@ -291,8 +292,15 @@ def months_in(window: dict) -> list:
 
 def _blocker_times(n: dict) -> list:
     """[last approval, last check run finished, merged], each before the merge or None:
-    a review or a check run that came after the merge is not what the merge waited on."""
+    a review or a check run that came after the merge is not what the merge waited on.
+    A head commit with more check suites or runs than one page holds has no finish: the
+    last run to finish may be on the page not read."""
     merged = n["mergedAt"]
+    commits = [c for c in ((n.get("commits") or {}).get("nodes") or []) if isinstance(c, dict)]
+    suites = [((c.get("commit") or {}).get("checkSuites")) or {} for c in commits]
+    truncated = any((su.get("pageInfo") or {}).get("hasNextPage") for su in suites) or any(
+        ((r.get("checkRuns") or {}).get("pageInfo") or {}).get("hasNextPage")
+        for su in suites for r in (su.get("nodes") or []) if isinstance(r, dict))
     approvals = [r.get("submittedAt") for r in ((n.get("reviews") or {}).get("nodes") or [])
                  if isinstance(r, dict) and r.get("submittedAt") and r["submittedAt"] <= merged]
     done = [cr.get("completedAt")
@@ -300,7 +308,7 @@ def _blocker_times(n: dict) -> list:
             for su in ((((c.get("commit") or {}).get("checkSuites")) or {}).get("nodes") or []) if isinstance(su, dict)
             for cr in ((su.get("checkRuns") or {}).get("nodes") or [])
             if isinstance(cr, dict) and cr.get("completedAt") and cr["completedAt"] <= merged]
-    return [max(approvals) if approvals else None, max(done) if done else None, merged]
+    return [max(approvals) if approvals else None, max(done) if done and not truncated else None, merged]
 
 class Collector:
     def __init__(self, client, account: str, window: dict,
@@ -2167,7 +2175,7 @@ class Collector:
 
     # --- phase 2d: PR open-to-merge times and sizes (GraphQL only) -----------
     def ci_blocker(self) -> None:
-        """For the BLOCKER_PRS most recently merged PRs of the window: when each merged, its
+        """For BLOCKER_PRS merged PRs of the window, the most recently updated first: when each merged, its
         last approval before the merge, and when the last check run on its head commit
         finished before the merge. Only those three times are kept: never a title, number,
         author or check name. Without GraphQL, or when no request answers, nothing is kept."""
@@ -2180,9 +2188,10 @@ class Collector:
         query = ("query($q: String!, $after: String) { rateLimit { cost remaining } "
                  f"s0: search(query: $q, type: ISSUE, first: {BLOCKER_PART}, after: $after) {{ "
                  "pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { mergedAt "
-                 "reviews(states: APPROVED, last: 1) { nodes { submittedAt } } "
-                 "commits(last: 1) { nodes { commit { checkSuites(first: 20) { nodes { "
-                 "checkRuns(first: 50, filterBy: {status: COMPLETED}) { nodes { completedAt } } } } } } } } } } }")
+                 f"reviews(states: APPROVED, last: {BLOCKER_REVIEWS}) {{ nodes {{ submittedAt }} }} "
+                 "commits(last: 1) { nodes { commit { checkSuites(first: 20) { pageInfo { hasNextPage } nodes { "
+                 "checkRuns(first: 100, filterBy: {status: COMPLETED}) { pageInfo { hasNextPage } "
+                 "nodes { completedAt } } } } } } } } } } }")
         got, asked = [], 0
         for sc in scopes:
             after = None

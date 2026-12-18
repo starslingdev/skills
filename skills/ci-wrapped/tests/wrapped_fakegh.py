@@ -170,7 +170,9 @@ class FakeGitHub:
                      "mergedAt": pr["merged"].strftime("%Y-%m-%dT%H:%M:%SZ"), "additions": pr.get("additions", 10),
                      "deletions": pr.get("deletions", 2), "repository": {"nameWithOwner": full},
                      # the last approval and the head commit's finished check runs, when the PR has them
-                     "reviews": {"nodes": [{"submittedAt": _z(pr["approved"])}] if pr.get("approved") else []},
+                     "reviews": {"nodes": [{"submittedAt": _z(t)} for t in
+                                           (pr.get("approvals") or ([pr["approved"]] if pr.get("approved") else []))
+                                           [-int((re.search(r"reviews\([^)]*last:\s*(\d+)", query) or [0, 100])[1]):]]},
                      "commits": {"nodes": [{"commit": {"checkSuites": {"nodes": [{"checkRuns": {"nodes": [
                          {"completedAt": _z(t)} for t in pr.get("checks") or []]}}]}}}]}}
                     for i, (full, pr) in enumerate(hits)]
