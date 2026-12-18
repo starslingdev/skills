@@ -2177,6 +2177,19 @@ def test_the_story_shows_only_the_figures_the_cards_tiles_kept():
     assert not set(dropped) & set(keys), (dropped, keys)
 
 
+def test_the_story_tells_ci_as_the_last_thing_left_right_after_the_wait():
+    c = _full_card()
+    assert "ci-last" not in [s["key"] for s in story.screens(c, "acme", "2026")]
+    c["ci_blocker"] = {"read": 50, "measured": 12, "blocked": 8, "pct": 66, "median_min": 30.0}
+    ss = story.screens(c, "acme", "2026")
+    keys = [s["key"] for s in ss]
+    assert "per-pr" not in keys, keys  # the runs-per-PR screen gave its place to this one
+    assert keys.index("ci-last") == keys.index("wait") + 1, keys
+    s = ss[keys.index("ci-last")]
+    assert "66%" in s["body"] and s["metric"] == "Merges where CI was the last thing left"
+    assert s["sub"].startswith("8 of 12 approved PRs, CI finished a median of 30") and "after the last approval" in s["sub"]
+
+
 def test_the_story_script_keeps_controls_focus_holds_counts_and_print_right():
     js, css = story.STORY_JS, story.STORY_CSS
     # Space on a focused control is that control's (Pause pauses), not "next"
