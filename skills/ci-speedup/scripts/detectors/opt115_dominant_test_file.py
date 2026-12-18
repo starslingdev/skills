@@ -34,7 +34,9 @@ _VITEST_ROW = re.compile(
 _VITEST_TAIL = re.compile(
     rf"^(?:\s+{_TIME})?(?:\s+[0-9]+(?:\.[0-9]+)?\s*MB heap used)?\s*$")  # report-defaults: internal
 # Bun's per-file result group under GitHub Actions (`::group::src/a.test.ts:`).
-_BUN_FILE_GROUP = re.compile(rf"##\[group\](?!Run ){_SOURCE}:")  # report-defaults: internal
+_BUN_FILE_GROUP = re.compile(
+    rf"##\[group\](?!Run ){_SOURCE}:"
+)  # report-defaults: internal
 _WITHHELD = "dominant-test-file-withheld"  # report-defaults: internal
 _TITLE = "One Test File Sets a Parallel Test Step's Wall Time"  # report-defaults: internal
 _RECIPE = (

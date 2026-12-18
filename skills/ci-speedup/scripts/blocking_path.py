@@ -5777,7 +5777,7 @@ _LEGACY_FIX_META: dict[str, dict[str, Any]] = {
                  "as the preceding package test script exits.",
         "look": "Check the workspace dependency graph, the Bun version in CI, and "
                 "which package scripts must wait for generated inputs.",
-        "constraints": "Before keeping a parallel flag, verify that the package "
+        "constraints": "Before keeping a parallel flag, confirm that the package "
                        "tests do not share state, files, ports or external keys. Keep "
                        "real dependencies, test selection, failure propagation "
                        "and shared-service isolation. Measure the same suite on "
