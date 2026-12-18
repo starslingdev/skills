@@ -199,9 +199,10 @@ PR_STATS_FAILS = 6         # failed requests in all before the PR reads stop
 # the most recently updated first (search cannot sort by merge time), BLOCKER_PART a GraphQL request, each with its last approval and the
 # finish times of the check runs on its head commit. GraphQL points only, no budget call.
 BLOCKER_PRS = 50
-BLOCKER_PART = 25
-BLOCKER_REQUESTS = 4       # requests at most, retries included
+BLOCKER_PART = 10          # PRs a request: 100 check suites x 100 runs each must fit one
+BLOCKER_REQUESTS = 6       # requests at most, retries included
 BLOCKER_REVIEWS = 20       # approvals read a PR, newest last: one given after the merge must not hide the one before
+BLOCKER_SUITES = 100       # check suites read a head commit: a busy repo has dozens, one per app and workflow
 # A repo's runs come from sling only when sling's count for the check month is
 # within max(COVERAGE_ABS runs, COVERAGE_REL of GitHub's count). The two sources
 # legitimately differ by a few runs: a run GitHub lists that never started a job
@@ -2189,7 +2190,7 @@ class Collector:
                  f"s0: search(query: $q, type: ISSUE, first: {BLOCKER_PART}, after: $after) {{ "
                  "pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { mergedAt "
                  f"reviews(states: APPROVED, last: {BLOCKER_REVIEWS}) {{ nodes {{ submittedAt }} }} "
-                 "commits(last: 1) { nodes { commit { checkSuites(first: 20) { pageInfo { hasNextPage } nodes { "
+                 f"commits(last: 1) {{ nodes {{ commit {{ checkSuites(first: {BLOCKER_SUITES}) {{ pageInfo {{ hasNextPage }} nodes {{ "
                  "checkRuns(first: 100, filterBy: {status: COMPLETED}) { pageInfo { hasNextPage } "
                  "nodes { completedAt } } } } } } } } } } }")
         got, asked = [], 0

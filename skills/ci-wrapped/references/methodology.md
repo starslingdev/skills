@@ -282,9 +282,9 @@ busiest day, when its panel fits. Exact counts are printed whole; every estimate
   `--anonymous`. A private repo's biggest PR shows its size only: neither its number nor its title. The ledger keeps that one title, no other. Without GraphQL (no client, an error, or a refusal such as sandboxed sessions
   get) both are left off: no REST fallback, and GraphQL is not asked again in that run.
 - CI as the last thing left before a merge: GraphQL search for the window's merged PRs, most
-  recently updated first (search cannot sort by merge time), 50 at most (two requests of 25, four
+  recently updated first (search cannot sort by merge time), 50 at most (five requests of 10, six
   at most with retries), each with its last 20 approving reviews and the finish times of the completed check runs on its head commit.
-  A review or a check run after the merge is dropped. A head commit with more than 20 check
+  A review or a check run after the merge is dropped. A head commit with more than 100 check
   suites or 100 finished runs in one suite has no finish time: the last run may be on a page
   not read, so that PR is not counted. Of the PRs with both an approval and a
   check run before the merge, CI was the last thing left when the latest check run finished after

@@ -1297,6 +1297,19 @@ def test_ci_is_the_last_thing_left_when_it_finishes_after_the_last_approval():
     assert "CI was the last thing left" in page and "8 of 12 approved PRs" in page
 
 
+def test_a_busy_pr_with_dozens_of_check_suites_still_has_its_ci_finish():
+    # mastra-ai/mastra, live: 50 PRs read, 50 approved, 1 measured; most head commits carry
+    # more than 20 check suites (one per app and workflow), so a 20-suite page dropped them
+    fake = _blocker_fake()
+    for pr in fake.repos["web"]["prs"]:
+        pr["suites"] = 60
+    c = wg.Client(budget=400, runner=fake, graphql=fake.graphql, progress=lambda s: None)
+    C = col.Collector(c, fake.account, WINDOW)
+    led = C.run(F.one_repo(C), col.plan_card_share(c.remaining()))
+    b = we.ci_blocker(led)
+    assert b is not None and (b["measured"], b["blocked"]) == (12, 8), b
+
+
 def _blocker_node(approvals, runs, more_suites=False, more_runs=False):
     return {"mergedAt": "2026-03-01T12:00:00Z",
             "reviews": {"nodes": [{"submittedAt": t} for t in approvals]},

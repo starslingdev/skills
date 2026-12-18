@@ -41,6 +41,16 @@ def make_runs(n, seed, *, start=T0, days=340, labels=("ubuntu-latest",), job_sec
     return runs
 
 
+def _suites(pr, query):
+    """A merged PR's head-commit check suites as GraphQL pages them: `suites` of them (1 by
+    default), its finished check runs in the last, the first N the query asks for."""
+    n = pr.get("suites", 1)
+    first = int((re.search(r"checkSuites\(first:\s*(\d+)", query) or [0, 100])[1])
+    nodes = [{"checkRuns": {"nodes": []}} for _ in range(n - 1)]
+    nodes.append({"checkRuns": {"nodes": [{"completedAt": _z(t)} for t in pr.get("checks") or []]}})
+    return {"pageInfo": {"hasNextPage": n > first}, "nodes": nodes[:first]}
+
+
 def _z(t):
     return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -173,8 +183,7 @@ class FakeGitHub:
                      "reviews": {"nodes": [{"submittedAt": _z(t)} for t in
                                            (pr.get("approvals") or ([pr["approved"]] if pr.get("approved") else []))
                                            [-int((re.search(r"reviews\([^)]*last:\s*(\d+)", query) or [0, 100])[1]):]]},
-                     "commits": {"nodes": [{"commit": {"checkSuites": {"nodes": [{"checkRuns": {"nodes": [
-                         {"completedAt": _z(t)} for t in pr.get("checks") or []]}}]}}}]}}
+                     "commits": {"nodes": [{"commit": {"checkSuites": _suites(pr, query)}}]}}
                     for i, (full, pr) in enumerate(hits)]
         for alias, ov, nv in re.findall(r"(\w+):\s*repository\(owner:\s*\$(\w+),\s*name:\s*\$(\w+)\)", query):
             ok = variables[ov] == self.account and variables[nv] in self.repos
