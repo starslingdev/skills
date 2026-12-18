@@ -10767,20 +10767,24 @@ jobs:
     ("1m30s", "--wait", "", True),
     ("10s", "-d", "", False),
     ("10s", "--wait", "      disable: true\n", False),
-    ("10s", "--wait", "      test: [NONE]\n", False),
+    ("10s", "--wait", "NONE", False),
 ])
 def test_opt17_reads_the_healthcheck_used_by_compose_wait(
         tmp_path, interval, flags, disabled, fires):
+    probe = "[NONE]" if disabled == "NONE" else '["CMD", "pg_isready"]'
+    disabled = "" if disabled == "NONE" else disabled
     (tmp_path / "compose.yaml").write_text(f"""
 services:
   db:
     image: postgres:16
     healthcheck:
+      test: {probe}
       interval: {interval}
 {disabled}
   unrelated:
     image: redis
     healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
       interval: 20s
 """)
     _write_workflow(tmp_path, "ci.yml", f"""
@@ -10828,3 +10832,29 @@ jobs:
 """)
     hits = [f for f in _scan(tmp_path)["findings"] if f["pattern"] == "OPT17"]
     assert hits == [], "OPT17 read a Compose file the step had already left"
+
+
+def test_opt17_interval_without_a_probe_command_stays_quiet(tmp_path):
+    # postgres and redis ship no image HEALTHCHECK. An interval with no
+    # probe command schedules nothing, so there is no slow probe to report.
+    (tmp_path / "compose.yaml").write_text("""
+services:
+  db:
+    image: postgres:16
+    healthcheck:
+      interval: 10s
+""")
+    _write_workflow(tmp_path, "ci.yml", """
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      cache:
+        image: redis:7
+        options: --health-interval 10s --health-retries 5
+    steps:
+      - run: docker compose up --wait db
+""")
+    hits = [f for f in _scan(tmp_path)["findings"] if f["pattern"] == "OPT17"]
+    assert hits == [], "OPT17 reported a health interval with no probe command"

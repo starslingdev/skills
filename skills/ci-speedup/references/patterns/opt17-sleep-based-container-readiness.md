@@ -25,7 +25,11 @@ For PR-facing jobs, the static scan also flags an explicit service
 `--health-interval` of at least 5 seconds and the same interval in a local
 Compose file used by `docker compose up --wait`. It reads the selected
 services and withholds for a disabled probe or an unresolved Compose input.
-A detached startup without a readiness wait is outside this check.
+The interval must sit beside a probe command the file declares
+(`--health-cmd`, or a Compose `healthcheck.test`), since an image's own
+HEALTHCHECK is not visible in the repository. A step that changes directory
+before the startup is also withheld. A detached startup without a readiness
+wait is outside this check.
 
 For an Actions job with one service, compare the Jobs API's
 `Initialize containers` step with its own timestamped service-wait lines.

@@ -2489,11 +2489,16 @@ def _opt17_service_interval(options: Any) -> float | None:
     except ValueError:
         return None
     intervals = []
+    probe = False
     for token in args:
         key, equals, value = token.partition("=")
         if key == "--no-healthcheck" and value != "false":
             return None
-        if key == "--health-interval":
+        if key == "--health-cmd":
+            # Without a probe command the interval only applies to an image
+            # HEALTHCHECK, which the workflow does not show.
+            probe = bool(value) if equals else bool(next(args, ""))
+        elif key == "--health-interval":
             intervals.append(value if equals else next(args, ""))
         elif not equals and key in {
             "--health-cmd", "--health-retries", "--health-timeout", "--health-start-period",
@@ -2501,7 +2506,7 @@ def _opt17_service_interval(options: Any) -> float | None:
             "--volume", "-v", "--mount", "--publish", "-p", "--network",
         }:
             next(args, None)
-    return _opt17_health_seconds(intervals[0]) if len(intervals) == 1 else None
+    return _opt17_health_seconds(intervals[0]) if probe and len(intervals) == 1 else None
 
 
 def _opt17_compose_intervals(root: Path, cwd: str, command: str
@@ -2565,8 +2570,8 @@ def _opt17_compose_intervals(root: Path, cwd: str, command: str
         if not isinstance(health, dict) or health.get("disable", False) is not False:
             continue
         test = health.get("test")
-        if isinstance(test, list) and test[:1] == ["NONE"]:
-            continue
+        if not test or isinstance(test, list) and test[:1] == ["NONE"]:
+            continue  # No probe in the file: any image HEALTHCHECK is not visible.
         interval = _opt17_health_seconds(health.get("interval"))
         if interval is not None:
             intervals.append((str(name), interval))
