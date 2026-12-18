@@ -477,6 +477,41 @@ so plainly instead of quoting a clean number — e.g. *"the branch also added a 
 so this timing change and that extra work can't be separated"* rather than any
 claim that the fix is worth at least the measured delta.
 
+### Optional waterfall for a PR description
+
+Use `python3 scripts/pr_waterfall.py windows.json` on recorded cohorts, or add
+`--verify-waterfall windows.json` to the existing `run.py --verify-branch` command.
+The renderer makes no GitHub calls and edits no PR. Phase 7 emits the block from
+the completed verification samples, including on resume.
+
+The JSON names `required_checks`, `default_branch`, and the timezone-aware
+`change_at` cutoff. Set `touched_checks` to the required checks the fix touches.
+Use the same cutoff and baseline for PRs in a stack when the comparison calls
+for a common base. `before_limit` defaults to five. Supply the baseline cohorts
+as `before` using the verification context's cohort shape, with `pr_number`,
+`base_branch`, and `merged_at` from the recording. Supply one final cohort for each
+PR in the recorded window. Phase 7 can also reuse `verification_baseline`
+cohorts carrying this metadata. A regular audit without merge metadata cannot
+establish this baseline. Older complete PRs do not replace incomplete PRs in
+the selected window.
+
+For a standalone run, supply the measured `after` array in the same cohort
+shape and set `post_merge` to true for a default-branch window. Phase 7 uses its
+own samples in place of that array. Matches use recorded check names exactly
+or a recorded workflow name plus job name. Missing or ambiguous check names
+exclude that cohort, with the remaining sample count shown. Ties all count
+toward each tied check's last share. Bars use a common time scale since the
+cohort's earliest job creation. The shaded part marks the difference in median
+end times. That difference is descriptive and makes no claim of attribution.
+
+Optional `projected_after` values map check names to an estimated pair
+`[start_seconds, end_seconds]`. A projection appears only where a measured
+after row is unavailable, uses a distinct glyph and has no observed last
+share. Keep projections labelled; claim refresh is tracked in #612.
+`width` sets the timeline columns (8–80, default 24). Optional `glyphs` supplies
+distinct single-column ASCII characters for `measured`, `projected`, and
+`cut`.
+
 ## Cost, automation, and configuration (Decisions 4 & 5)
 
 N complete push cohorts plus the unchanged control cost runner-minutes **and** wall-clock. On the primary rerun path the runs
