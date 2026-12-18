@@ -33760,6 +33760,7 @@ def _persist_pole_logs(
 
 _OPT17_HEALTH_INTERVAL_TOLERANCE_S = 1
 _OPT17_EXAMPLE_HEALTH_INTERVAL_S = 1
+_OPT17_STEP_TIMESTAMP_PRECISION_S = 1
 
 
 def _opt17_readiness_wait(log: str, service: str, start: _dt.datetime,
@@ -33768,6 +33769,9 @@ def _opt17_readiness_wait(log: str, service: str, start: _dt.datetime,
     opener = "##[group]Waiting for all services to be ready"
     if opener not in log:
         return None
+    # The Jobs API stamps steps in whole seconds while log lines keep fractions,
+    # so a line inside the step's final second sorts after `completed_at`.
+    finish = finish + _dt.timedelta(seconds=_OPT17_STEP_TIMESTAMP_PRECISION_S)
     records, _, _ = _opt80_log_records(log)
     groups = [i for i, (when, line) in enumerate(records)
               if start <= when <= finish and line == opener]

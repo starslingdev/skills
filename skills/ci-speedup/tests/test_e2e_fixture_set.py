@@ -5804,3 +5804,25 @@ def test_service_health_interval_is_uncredited_on_the_real_pipeline(
         check = vr.check_pole_not_reframed_as_hygiene(report, findings_path)
         assert not check.ok and "credits an unbenchmarked health interval" in check.detail
         findings_path.write_text(json.dumps(doc))
+
+
+@pytest.mark.parametrize(("healthy_at", "expected"), [
+    # The Jobs API reports step times in whole seconds; the log keeps fractions.
+    ("12:00:10.4000000", 9.1),
+    ("12:00:09.9000000", 8.6),
+    # Past the step's last whole second the wait belongs to something else.
+    ("12:00:11.2000000", None),
+])
+def test_opt17_readiness_wait_reads_the_final_second_of_the_step(healthy_at, expected):
+    log = "\n".join([
+        "2026-01-01T12:00:01.2000000Z ##[group]Waiting for all services to be ready",
+        "2026-01-01T12:00:01.3000000Z db service is starting, "
+        "waiting 2 seconds before checking again.",
+        f"2026-01-01T{healthy_at}Z db service is healthy.",
+        f"2026-01-01T{healthy_at}Z ##[endgroup]",
+    ])
+    start = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+    finish = datetime(2026, 1, 1, 12, 0, 10, tzinfo=timezone.utc)
+    observed = cr._opt17_readiness_wait(log, "db", start, finish)
+    assert observed == (pytest.approx(expected) if expected is not None else None), (
+        "a wait that ends inside the step's final whole second went unconfirmed")
