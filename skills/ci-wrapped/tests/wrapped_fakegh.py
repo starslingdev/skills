@@ -205,7 +205,8 @@ class FakeGitHub:
     def _search(self, q, items=False):
         """is:pr is:merged search over each repo's `prs`: [{"merged", "author", "body"}].
         repo:/org:/user: scope it (several repo: OR together), author:app/x
-        qualifiers OR together, -author: excludes, in:body "phrase" filters."""
+        qualifiers OR together, -author: excludes, head:prefix/ keeps PRs whose
+        branch starts with it, -head: excludes, in:body "phrase" filters."""
         repos = re.findall(r"\brepo:(\S+)", q)
         if not repos and re.search(rf"\b(?:org|user):{self.account}\b", q):
             repos = [f"{self.account}/{n}" for n in self.repos]
@@ -219,6 +220,8 @@ class FakeGitHub:
         merged_only = "is:merged" in q
         yes = set(re.findall(r"(?<![-\w])author:(\S+)", q))
         no = set(re.findall(r"-author:(\S+)", q))
+        heads = re.findall(r"(?<![-\w])head:(\S+)", q)
+        not_heads = re.findall(r"-head:(\S+)", q)
         phrase = re.search(r'in:body "([^"]+)"', q)
         n, hits = 0, []
         for full in repos:
@@ -230,6 +233,9 @@ class FakeGitHub:
                 if clo and not clo <= pr.get("created", pr.get("merged")) <= chi:
                     continue
                 if yes and pr["author"] not in yes or pr["author"] in no:
+                    continue
+                branch = pr.get("head", "")
+                if heads and not any(branch.startswith(h) for h in heads) or any(branch.startswith(h) for h in not_heads):
                     continue
                 if phrase and phrase.group(1) not in pr.get("body", ""):
                     continue

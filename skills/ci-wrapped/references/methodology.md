@@ -100,7 +100,8 @@ else, and asks (exit 3) which repo the card should cover:
   the busiest month, top workflow, failed, cancelled and scheduled runs. Every figure, on the card,
   the story and the report, has its metric's name set large right under it ("CI RUNS", "RUNS ON
   BUSIEST DAY"), one style throughout.
-- Agent against human PRs: the agent PRs (a floor: an agent with no marker counts as a person)
+- Agent against human PRs: the agent PRs (a floor in practice: an agent with no marker counts as a person,
+  and a branch named `codex/` by hand is the rare miss the other way)
   against the rest of the merged PRs, which is therefore a ceiling, written `≤`. With a merged count
   that is not exact, the share alone.
 - The habit line: one fact, the first of these whose share of the runs clears its bar by the
@@ -306,7 +307,7 @@ busiest day, when its panel fits. Exact counts are printed whole; every estimate
   adds them as two columns. They go out by GraphQL only (no budget call); a month GraphQL does
   not answer leaves the owner's figures out, and the tile, title and screen are the repo's. CI
   runs per PR, PR wait on CI, the agent share and the power level always count the repo.
-- Every PR count (24 month searches and the 7 agent searches) goes out as one GraphQL
+- Every PR count (24 month searches and the 10 agent searches) goes out as one GraphQL
   request, up to 40 aliased `search(type: ISSUE) { issueCount }` fields each. A GraphQL request
   spends no budget call: GraphQL has its own hourly allowance, counted in points, apart from the
   REST quota the budget counts, and its search limit is its own, apart from REST search's 30 a
@@ -321,11 +322,14 @@ busiest day, when its panel fits. Exact counts are printed whole; every estimate
   more.
 - The month average divides the year's merged PRs by the months elapsed, a month in progress
   counted by its share of days.
-- Agent PRs: seven disjoint searches, one per signal: authored by `app/copilot-swe-agent`,
+- Agent PRs: ten disjoint searches, one per signal: authored by `app/copilot-swe-agent`,
   `app/devin-ai-integration`, `app/cursor`, `app/claude`, `app/google-labs-jules`,
-  `app/codegen-sh`, and the body phrase "Generated with Claude Code" with every one of those
-  authors excluded. Disjoint, so each PR counts once; a floor, since agents leave other PRs
-  unmarked. The phrase is the words of the footer Claude Code writes ("Generated with [Claude
+  `app/codegen-sh`; on a branch starting `codex/`, `cursor/` or `copilot/` with those authors
+  excluded; and the body phrase "Generated with Claude Code" with those authors and branches
+  excluded. Disjoint, so each PR counts once. The branch prefixes are how Codex, and Cursor and
+  Copilot working under a person's account, name their branches (the signal PR Arena counts
+  them by); a branch named that way by hand also counts. Agents that leave no marker are
+  counted as people. The phrase is the words of the footer Claude Code writes ("Generated with [Claude
   Code](https://claude.com/claude-code)", earlier with a claude.ai/code link). GitHub search
   cannot anchor a phrase to that footer: it drops the emoji and the link, and a phrase that adds
   any part of the link matches none of the PRs carrying the footer. So a human PR whose body

@@ -886,6 +886,7 @@ def test_every_video_screen_holds_its_time_and_lands_its_numbers(stats_page, tmp
     _led, page = stats_page
     lines = _video_frames(page, tmp_path)
     assert lines and "seconds" in lines[0], lines[:1]
+    assert lines[0]["moved"] == 0, lines[0]  # the first frame is time zero, not wherever real time got to
     frames = lines[1:]
     runs = []  # (key, frames held, the count-ups on its last frame, its first frame)
     for fr in frames:
