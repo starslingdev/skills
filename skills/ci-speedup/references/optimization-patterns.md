@@ -5423,7 +5423,7 @@ fix_strategy: same-job-faster-on-another-runner
 title_template: "The Same Job Is Measurably Faster on Another Runner"
 -->
 
-> **Disclosure (rendered on every OPT81 card, prompt and this entry).** The publisher of this skill sells CI runners. This finding compares your own runs on runner classes you already use (A1), or names a class of lever and asks you to benchmark before believing any number (A2); it never prices a runner.
+> **Disclosure on comparisons without a verified price.** The publisher of this skill sells CI runners. This finding compares your own runs on runner classes you already use (A1), or names a class of lever and asks you to benchmark before believing any number (A2); it never prices a runner.
 
 **TL;DR**: Your own run history already shows one job running on two kinds of runner, and it is clearly faster on one of them (A1), or shows two explicit sizes of one class completing the same work within 5% so an ordinary route can be downsized. Or, when nothing cheaper is left for a slow compute job on a standard runner, the report names a different or larger runner class as the last lever it can name and asks you to benchmark it (A2).
 
@@ -5454,7 +5454,7 @@ Credit: the measured gap counts as wall-clock **only** when the job is its workf
 
 The finding stamps `cheaper_levers_checked` — what was examined and why none applied — and the card shows it, rendered literally (each lever, the patterns it examined, and its outcome), so the reader sees what was checked and what was not. It renders inside the pole's section, after the pole's own prompt and any OPT75 decomposition, never in the headline or any total.
 
-**Fix recipe (A1)**: Find out why some runs of the job use the slower label — a fork pull request, an event or a matrix condition can select it on purpose (runner labels other than the standard ones are often unavailable to fork pull requests). If nothing requires it, move the job to the faster label it already uses, keeping every step it runs today. Check the cost with whoever pays for CI: the two classes bill differently, and this skill does not know your rates.
+**Fix recipe (A1)**: Find out why some runs of the job use the slower label — a fork pull request, an event or a matrix condition can select it on purpose (runner labels other than the standard ones are often unavailable to fork pull requests). If nothing requires it, move the job to the faster label it already uses, keeping every step it runs today. Check the cost with whoever pays for CI. Use the published rates only for verified GitHub-hosted SKUs.
 
 **Fix recipe (A2)** — exactly two options, and nothing else:
 
@@ -5469,7 +5469,15 @@ Benchmark required either way: run the job on the candidate runner beside its cu
 
 **Withheld, not silent**: every gate is tallied per audit, on the findings document (`opt81_withheld_by_gate`). A candidate the audit measured and could not decide — an unclassifiable label, too few samples on two labels, three or more qualifying labels, two labels that ran in different periods, differing step lists, or a pole whose step timings could not be read — is listed under `opt81_withheld_candidates` and stated in plain English on the report's `runner class: held back` row.
 
-**Pricing**: this entry never prices a runner and states no price, no per-minute rate figure and no rate ratio, the downsize extension included. It is not a revival of the retired OPT66 (the removed published-rate ceiling); OPT81 compares measured durations only.
+**Pricing:** A measured A1 move between known GitHub billing SKUs can carry
+a separate cost estimate from its completed sampled jobs. Price each job
+after rounding its billed minutes. Compare both posted rates and state the
+maximum billed minutes on the new runner that would break even. Price is
+unavailable when the labels cannot be tied to those SKUs or visibility
+cannot be established. A2 and unpriced downsize advice stay uncredited.
+Do not switch where the measured move would exceed the report budget
+without asking the repository owner. OPT66 refers to the retired
+published-rate ceiling.
 
 ---
 

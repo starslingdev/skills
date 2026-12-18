@@ -9269,6 +9269,8 @@ def _append_runner_minute_spine_rows(
     attempt_filter: str,
     volume_filter: str,
 ) -> None:
+    from runner_pricing import hosted_job
+
     if sampled_workflow_runs <= 0:
         return
     buckets: dict[tuple[str, str], dict[str, Any]] = {}
@@ -9294,6 +9296,7 @@ def _append_runner_minute_spine_rows(
                 "sample_window": [],
                 "completed_billable_min": 0,
                 "completed_occurrences": 0,
+                "github_hosted": True,
                 "excluded_billable_min": 0,
                 "excluded_occurrences": 0,
                 "excluded_by_reason": {r: 0 for r in _SPINE_UNFINISHED_REASONS},
@@ -9311,6 +9314,7 @@ def _append_runner_minute_spine_rows(
             if reason is None:
                 bucket["completed_billable_min"] += int(billed_min)
                 bucket["completed_occurrences"] += 1
+                bucket["github_hosted"] &= hosted_job(job)
             else:
                 bucket["excluded_billable_min"] += int(billed_min)
                 bucket["excluded_occurrences"] += 1
@@ -9367,6 +9371,8 @@ def _append_runner_minute_spine_rows(
             # monthly figure (`_spine_split_monthly`), so a half never exceeds the
             # row and verify_report re-derives both from the row alone.
             "completed_occurrence_count": bucket["completed_occurrences"],
+            **({"github_hosted": True} if bucket["github_hosted"]
+               and bucket["completed_occurrences"] else {}),
             "completed_sampled_billable_min": bucket["completed_billable_min"],
             "completed_billable_equiv_min_per_month": completed_min,
             "excluded_unfinished_occurrence_count": bucket["excluded_occurrences"],
@@ -17199,6 +17205,8 @@ def _detect_opt81_measured_runner_gap(
     if not jobs_per_run:
         _no("no_sampled_runs")
         return []
+    from runner_pricing import hosted_job
+
     # name -> label -> [row]
     by_job: dict[str, dict[str, list[dict[str, Any]]]] = {}
     for run_jobs in jobs_per_run:
@@ -17222,6 +17230,7 @@ def _detect_opt81_measured_runner_gap(
                 "job_id": job.get("id"),
                 "label": label,
                 "duration_s": _opt81_round(d),
+                **({"github_hosted": True} if hosted_job(job) else {}),
                 "step_list_sha": _opt81_step_sha(steps),
                 # When the run was triggered (the run's created_at, else the job's
                 # own timestamps): what the interleaving gate compares.
@@ -37215,7 +37224,10 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             "names the skew.",
             workflow_yaml_skew["reason"], default_branch)
     # Repo visibility — recorded as informational metadata on the cost spine.
+    from runner_pricing import hosted_job
+
     findings_doc["repo_visibility"] = _derive_repo_visibility(repo_info)
+    findings_doc["runner_pricing_version"] = 1
     _opt98_rules: dict[str, Any] = {}
     required_checks = _fetch_required_checks(client, repo, default_branch, branch_rules=_opt98_rules)
     findings_doc["required_checks"] = (
@@ -38658,6 +38670,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                     "started_at": str(_job.get("started_at") or ""),
                     "completed_at": str(_job.get("completed_at") or ""),
                     "runner_label": _runner_label,
+                    **({"github_hosted": True} if hosted_job(_job) else {}),
                     "runner_class": ("self-hosted" if "self-hosted" in _labels
                                      else "github-hosted"),
                     "runner_image": "",

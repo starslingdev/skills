@@ -407,9 +407,9 @@ def _main(argv: list[str] | None, cleanup: list) -> int:
                         help="Show wall-clock-only recommendations that add runner "
                              "minutes or use an unpriced larger runner.")
     parser.add_argument("--minute-budget", type=float, default=5.0,
-                        help="Maximum added runner-minutes as a percentage of measured "
-                             "monthly runner minutes (default: 5; 0 restores strict "
-                             "holdback).")
+                        help="Maximum added runner cost as a percentage of measured monthly "
+                             "compute, in dollars when priced and runner minutes otherwise "
+                             "(default: 5; 0 restores strict holdback).")
     parser.add_argument("--catalog", default=None, help="Override catalog path.")
     parser.add_argument(
         "--account-weekly-series", type=Path, default=None,
@@ -574,6 +574,7 @@ def _main(argv: list[str] | None, cleanup: list) -> int:
             context_path=context_path,
             changed_files=list(args.verify_changed_file),
             cache_sensitive=bool(args.verify_cache_sensitive),
+            runner_cost_budget_pct=args.minute_budget,
         )
         if account_weekly is not None:
             result["account_weekly"] = account_weekly
