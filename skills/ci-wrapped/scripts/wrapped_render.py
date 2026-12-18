@@ -1366,13 +1366,16 @@ def _method(ledger: dict, est: Optional[dict] = None, mask: Optional[dict] = Non
     items.append(_sling_line(ledger))
     p = ledger.get("prs") or {}
     if p.get("scopes"):
+        # name only the signals this ledger searched: a ledger saved before the branch
+        # searches existed re-renders with the signals it had
+        heads = ", ".join((p.get("signals") or {}).get("branches") or [])
+        on_branch = f", on a branch an agent names ({esc(heads)})" if heads else ""
         items.append("Merged PRs: GitHub search <code>is:pr is:merged</code>, one search per month, whose "
                      "count is exact. Search sees only the repos this gh login can read"
                      + ("; one or more named repos could not be searched, so PRs are left off the card."
                         if p.get("unsearchable") else ".")
                      + " Agent PRs: authored by a coding agent's GitHub App (Copilot, Devin, Cursor, Claude, "
-                     "Jules, Codegen), on a branch an agent names (codex/, cursor/, copilot/), or carrying "
-                     "the Claude Code footer; each PR counted once.")
+                     f"Jules, Codegen){on_branch} or carrying the Claude Code footer; each PR counted once.")
     return "<h2>Method and sources</h2><ul class=\"method\">" + "".join(f"<li>{i}</li>" for i in items if i) + "</ul>"
 
 

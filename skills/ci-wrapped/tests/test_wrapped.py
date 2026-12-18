@@ -1284,6 +1284,17 @@ def test_report_prints_an_exact_pr_total_whole_and_says_which_runs_per_pr():
     assert "today" not in rend.re_tags(page)
 
 
+
+def test_method_names_branch_signals_only_when_the_ledger_searched_them():
+    fake = _pr_fake()
+    c = wg.Client(budget=400, runner=fake, progress=lambda s: None)
+    C = col.Collector(c, fake.account, WINDOW)
+    led = C.run(F.one_repo(C), col.plan_card_share(c.remaining()))
+    method = lambda: rend.render_page(led, MONTHS, 12).split("Method and sources", 1)[1]
+    assert "codex/" in method()
+    del led["prs"]["signals"]["branches"]  # a ledger saved before the branch searches existed
+    assert "codex/" not in method() and "Codegen) or carrying" in method()
+
 def test_wait_reads_in_minutes_under_an_hour():
     assert rend._wait_text(0.33) == "20 minutes" and rend._wait_text(2.25) == "2.2 hours"
 
