@@ -33,6 +33,8 @@ _VITEST_ROW = re.compile(
     r"(?P<tail>.*)$")  # report-defaults: internal
 _VITEST_TAIL = re.compile(
     rf"^(?:\s+{_TIME})?(?:\s+[0-9]+(?:\.[0-9]+)?\s*MB heap used)?\s*$")  # report-defaults: internal
+# Bun's per-file result group under GitHub Actions (`::group::src/a.test.ts:`).
+_BUN_FILE_GROUP = re.compile(rf"##\[group\](?!Run ){_SOURCE}:")  # report-defaults: internal
 _WITHHELD = "dominant-test-file-withheld"  # report-defaults: internal
 _TITLE = "One Test File Sets a Parallel Test Step's Wall Time"  # report-defaults: internal
 _RECIPE = (
@@ -156,7 +158,7 @@ def _bun_file_times(command: str, script: list[str],
     end, count = summaries[0]
     results = output[:end]
     files = [match[1].removeprefix("./") for line in results
-             if (match := re.fullmatch(rf"({_SOURCE}):", line))]
+             if (match := re.fullmatch(rf"(?:##\[group\])?({_SOURCE}):", line))]
     if len(files) != count or len(set(files)) != count:
         return workers, {}
     if [line.strip() for line in results if re.fullmatch(r"\s*\d+ fail\s*", line)] != ["0 fail"]:
@@ -194,8 +196,14 @@ def _sessions(lines: list[str]):
             output = lines[first + 1:last]
             if "##[endgroup]" not in output:
                 continue
-            output = output[output.index("##[endgroup]") + 1:]
-            workers, times = _bun_file_times(commands[0], script, output)
+            start = first + 2 + output.index("##[endgroup]")
+            # Under GitHub Actions Bun wraps each file in `::group::<file>:`, which
+            # the shared splitter reads as the end of the step. Only a group that is
+            # not one of Bun's file groups ends this step's output here.
+            end = next((index for index in range(start, len(lines))
+                        if lines[index].startswith("##[group]")
+                        and not _BUN_FILE_GROUP.fullmatch(lines[index])), len(lines))
+            workers, times = _bun_file_times(commands[0], script, lines[start:end])
             if times:
                 yield header, workers, times, True
             continue

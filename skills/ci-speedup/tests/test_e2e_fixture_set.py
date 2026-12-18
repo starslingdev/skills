@@ -5808,6 +5808,39 @@ def test_test_schema_snapshot_reads_the_sql_where_it_runs(
     assert fact is not None and fact["snapshot_input"] == expected
 
 
+def _bun_actions_output(files, *, workers=3, summary=None, record=None, fail=0):
+    """`bun test --parallel` output as a GitHub Actions job log shows it.
+
+    Under `GITHUB_ACTIONS=true` Bun wraps each file's results in
+    `::group::<file>:` / `::endgroup::`, which the downloaded log renders as
+    `##[group]<file>:` / `##[endgroup]` (shape captured from Bun 1.4.4 with
+    `GITHUB_ACTIONS=true bun test --parallel=2 --timings=t.json --update-timings`)."""
+    lines = [f"bun test v1.4.5 (cafefeed) {workers}x PARALLEL", ""]
+    for name in files:
+        lines += [f"##[group]{name}:", "(pass) case [1.00ms]", "", "##[endgroup]", ""]
+    lines += [f" {len(files) - fail} pass", f" {fail} fail",
+              f" {len(files)} expect() calls",
+              summary or f"Ran {len(files)} tests across {len(files)} files. [510.00s]"]
+    if record is not None:
+        lines += json.dumps({"version": 1, "files": record}, indent=2).splitlines()
+    return lines
+
+
+_BUN_TIMED_RUN = ("bun test --parallel=3 --timings=timings.json --update-timings\n"
+                  "cat timings.json")
+
+
+def test_bun_file_timings_read_the_github_actions_group_shape(monkeypatch, tmp_path):
+    record = {"src/a.test.ts": 480000, "src/b.test.ts": 180000}
+    hits, _doc, checks = _run_opt115_step(
+        monkeypatch, tmp_path, name="Bun tests", run=_BUN_TIMED_RUN,
+        output=_bun_actions_output(list(record), record=record))
+    assert hits, "expected OPT115 from Bun timings in the GitHub Actions group shape"
+    assert hits[0]["parallel_test_file"]["file_s"] == 480
+    assert hits[0].get("runner_min_saving") is None
+    assert [check for check in checks if not check.skipped and not check.ok] == []
+
+
 @pytest.mark.parametrize(("record", "fires"), [
     ({"src/a.test.ts": 480000, "src/b.test.ts": 180000}, True),
     ({"src/a.test.ts": 480000, "src/old.test.ts": 180000}, False),
