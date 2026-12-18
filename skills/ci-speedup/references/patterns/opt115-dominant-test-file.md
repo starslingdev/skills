@@ -33,8 +33,8 @@ read that JSON when the same parallel test step prints it after
 updating it. It checks Bun's parallel banner and completed file list,
 and ignores older rows for files absent from the current run. The
 timing suffixes on individual test-result lines measure cases and are
-insufficient to size whole files. Review the parallel-test safety
-checklist (#602) before splitting a file or changing isolation.
+insufficient to size whole files. Review the [parallel-test safety
+checklist](https://github.com/starslingdev/skills/issues/602) before splitting a file or changing isolation.
 
 **Modeled sizing**: Keep time outside the longest file's active window in the
 estimate. Redistributed tests take at least the larger of total file time

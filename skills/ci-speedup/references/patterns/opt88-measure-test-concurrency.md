@@ -57,9 +57,8 @@ state-sharing check. The [test runner docs](https://bun.com/docs/test)
 describe `--max-concurrency`, which limits cases running concurrently
 inside a file. `--shard=i/n` splits files across machines, while
 `--timings=<path>` supplies recorded file durations for scheduling.
-Use the version pinned by CI and review the parallel-test safety checklist
-(#602) before changing worker counts. The matched-run measurement work
-in #603 can supply the comparison needed to credit a saving.
+Use the version pinned by CI and review the [parallel-test safety checklist](https://github.com/starslingdev/skills/issues/602) before changing worker counts. The matched-run
+[measurement work](https://github.com/starslingdev/skills/issues/603) can supply the comparison needed to credit a saving.
 
 The [workspace filter docs](https://bun.com/docs/pm/filter) describe
 `bun run --parallel --filter '*' test` separately from test-file workers.

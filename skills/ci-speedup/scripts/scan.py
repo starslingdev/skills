@@ -4788,11 +4788,15 @@ def _detect_opt88(doc: dict, raw: str, *, package_state: dict | None = None) -> 
                 if signal == "files":
                     evidence = ("Bun test has no file-worker flag on a runner labelled for "
                                 "more than two cores. Check the installed Bun version and "
-                                "measure file workers with the same test cases and isolation.")
+                                "measure file workers with the same test cases and isolation. "
+                                "Before keeping a parallel flag, verify that the tests do not "
+                                "share state, files, ports or external keys.")
                 else:
-                    evidence = ("Bun runs test scripts across the workspace in dependency order. "
-                                "Check job logs for package suites that wait and verify their "
-                                "independence before measuring explicit parallel mode.")
+                    evidence = ("Bun's workspace filter runs package test scripts and waits "
+                                "only on dependencies, so independent packages may already "
+                                "overlap. Check the job log for package suites that wait on "
+                                "others, and verify that they do not share state, files, ports "
+                                "or external keys before measuring explicit parallel mode.")
                 hits.append(Hit(
                     line=_line_of_in_job(raw, job_name, _run(step).strip()),
                     affected_jobs=[job_name],

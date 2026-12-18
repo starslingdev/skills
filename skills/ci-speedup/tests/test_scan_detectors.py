@@ -10768,6 +10768,8 @@ jobs:
         return
     assert finding is not None, f"expected an uncredited Bun {expected} observation"
     assert finding["bun_concurrency"] == expected
+    assert "share state, files, ports or external keys" in finding["evidence"]
+    assert not re.search(r"#\d", finding["evidence"]), finding["evidence"]
     assert "not measured" in finding["runner_min_unsized_reason"]
     assert finding.get("runner_min_saving") is None
     assert not finding.get("wall_clock_p50_s")

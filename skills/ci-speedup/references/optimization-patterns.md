@@ -2867,9 +2867,8 @@ state-sharing check. The [test runner docs](https://bun.com/docs/test)
 describe `--max-concurrency`, which limits cases running concurrently
 inside a file. `--shard=i/n` splits files across machines, while
 `--timings=<path>` supplies recorded file durations for scheduling.
-Use the version pinned by CI and review the parallel-test safety checklist
-(#602) before changing worker counts. The matched-run measurement work
-in #603 can supply the comparison needed to credit a saving.
+Use the version pinned by CI and review the [parallel-test safety checklist](https://github.com/starslingdev/skills/issues/602) before changing worker counts. The matched-run
+[measurement work](https://github.com/starslingdev/skills/issues/603) can supply the comparison needed to credit a saving.
 
 The [workspace filter docs](https://bun.com/docs/pm/filter) describe
 `bun run --parallel --filter '*' test` separately from test-file workers.
@@ -2939,8 +2938,8 @@ read that JSON when the same parallel test step prints it after
 updating it. It checks Bun's parallel banner and completed file list,
 and ignores older rows for files absent from the current run. The
 timing suffixes on individual test-result lines measure cases and are
-insufficient to size whole files. Review the parallel-test safety
-checklist (#602) before splitting a file or changing isolation.
+insufficient to size whole files. Review the [parallel-test safety
+checklist](https://github.com/starslingdev/skills/issues/602) before splitting a file or changing isolation.
 
 **Modeled sizing**: Keep time outside the longest file's active window in the
 estimate. Redistributed tests take at least the larger of total file time
@@ -7739,7 +7738,7 @@ fix_strategy: run-independent-pole-steps-in-parallel
 title_template: "Independent steps on the long pole run one after another"
 -->
 
-For package suites inside one Bun workspace step, see [OPT88](#opt88--test-concurrency-is-a-guess-not-a-measurement). Check dependency order and the parallel-test safety checklist (#602) before changing the package schedule.
+For package suites inside one Bun workspace step, see [OPT88](#opt88--test-concurrency-is-a-guess-not-a-measurement). Check which packages wait on dependencies and the [parallel-test safety checklist](https://github.com/starslingdev/skills/issues/602) before changing the package schedule.
 
 **TL;DR**: The slowest job gating the merge runs several independent compute steps (say lint, typecheck and unit tests) one after another on one runner. When they can safely share the runner, grouping them side by side has an uncredited upper bound. When two Go test steps each need the runner's cores, move one into a sibling job, preserve the required check through a strict aggregator, and report both the measured merge-wait saving and the added runner-minute cost.
 

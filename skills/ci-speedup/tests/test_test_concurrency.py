@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import re
 
 import blocking_path as bp
 import scan
@@ -611,4 +612,7 @@ def test_bun_workspace_log_exposes_a_cascade_without_credit():
     assert leaf["fix_key"] == "bun-workspace-queue"
     assert leaf["magnitude"] is None
     assert leaf["uncredited"] is True
+    constraints = bp._fix_meta_for_leaf(leaf)["constraints"]
+    assert "share state, files, ports or external keys" in constraints
+    assert not re.search(r"#\d", constraints), constraints
     assert bp._parse_log(log("10")) is None
