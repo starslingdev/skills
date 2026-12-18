@@ -592,3 +592,24 @@ def test_opt88_documents_common_idle_core_defaults_without_sizing() -> None:
     assert "seconds" not in table.lower()
     assert not any(token.endswith("s") and token[:-1].isdigit()
                    for token in table.replace("|", " ").split())
+
+
+def test_sharding_prompt_carries_split_job_checklist(monkeypatch) -> None:
+    monkeypatch.setattr(bp, "_BMF_ENABLED", True)
+    prompt = _pattern_prompt("OPT24")
+    assert "Add the new checks to the required set" in prompt
+    assert "ruleset" in prompt and "admin" in prompt
+    assert "aggregator" in prompt and "needs:" in prompt
+    assert "Size each new job for its own workload" in prompt
+    assert "new setup floor" in prompt
+
+    published = "<!-- ci-speedup:split-job-checklist=v1 -->\n" + prompt
+    assert vr.check_split_job_prompts_preserve_gate(published).ok
+    mutation = "\n".join(line for line in published.splitlines()
+                         if "Add the new checks to the required set" not in line)
+    assert not vr.check_split_job_prompts_preserve_gate(mutation).ok
+
+
+def test_default_worker_prompt_has_no_split_job_checklist(monkeypatch) -> None:
+    monkeypatch.setattr(bp, "_BMF_ENABLED", False)
+    assert "Add the new checks to the required set" not in _pattern_prompt("OPT24")

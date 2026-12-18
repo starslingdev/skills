@@ -18736,6 +18736,37 @@ def check_minority_gate_tails(report: str, findings_path: Path | None = None) ->
                  else f"{len(stamped)} minority gate tail(s) re-derived")
 
 
+def check_split_job_prompts_preserve_gate(report: str) -> Check:
+    """Require the ruleset change separately from keeping an aggregator."""
+    name = "job-split prompts preserve required checks"
+    if "<!-- ci-speedup:split-job-checklist=v1 -->" not in report:
+        return Check(name, True, "report predates the job-split checklist", skipped=True)
+    bodies = re.findall(
+        r"^#### 🤖 Prompt for your coding agent[^\n]*\n\s*```text\n(.*?)\n```",
+        report, flags=re.MULTILINE | re.DOTALL)
+    split_signals = (
+        "REQUIRED-CHECK CHECKLIST FOR A JOB SPLIT",
+        "into its own sibling job",
+        "only then add shards or jobs",
+        "Go list-then-run recipe:",
+        "Optional --bmf wall-clock recipe: shard the test run",
+        "moving the step to its own job",
+    )
+    failures = []
+    checked = 0
+    for index, body in enumerate(bodies, 1):
+        if not any(signal in body for signal in split_signals):
+            continue
+        checked += 1
+        gate_lines = [line for line in body.splitlines()
+                      if line.startswith("- Add the new checks to the required set")]
+        if len(gate_lines) != 1 or not all(
+                term in gate_lines[0] for term in ("ruleset", "branch protection", "admin")):
+            failures.append(f"prompt {index} omits the administrator's required-check update")
+    return Check(name, not failures,
+                 "; ".join(failures) if failures else f"{checked} job-split prompt(s) checked")
+
+
 def check_job_adding_prompts_state_runner_minute_effect(
         report: str, findings_path: Path | None = None) -> Check:
     """Closed-world prompt guard for fixes that add jobs, shards or machines.
@@ -18745,6 +18776,9 @@ def check_job_adding_prompts_state_runner_minute_effect(
     their cost line is deleted, which makes the missing-line mutant fail closed.
     """
     name = "job-adding prompts state their runner-minute effect"
+    gate_check = check_split_job_prompts_preserve_gate(report)
+    if not gate_check.ok:
+        return gate_check
     blocks = re.findall(
         r"#### 🤖 Prompt for your coding agent\s*\n\s*```text\n(.*?)\n```",
         report,

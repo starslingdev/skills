@@ -1741,3 +1741,22 @@ def _database_doc(start):
         {"uses": "actions/checkout@v4"},
         {"name": "Install dependencies", "run": "npm ci"},
         {"name": "Start database", **start_step}, {"run": "npm test"}]}}}
+
+
+def test_opt83_split_checks_its_required_gate_and_own_runner(tmp_path):
+    steps = [("Lint", "test", 60.0), ("Typecheck", "test", 40.0),
+             ("Checkout", "checkout", 10.0), ("Set up job", "setup", 5.0)]
+    findings, withheld, _ = _run(_SPLIT_YAML, _pole(steps, job_p50=115.0))
+    assert len(findings) == 1, withheld
+    [finding] = findings
+    prompt = "\n".join(bp._opt83_prompt(finding, "https://example.invalid/catalog"))
+    assert "Add the new checks to the required set" in prompt
+    assert "Size each new job for its own workload" in prompt
+    assert "new setup floor" in prompt
+    held = "\n".join(bp._opt83_prompt(_finding(), "https://example.invalid/catalog"))
+    assert "Add the new checks to the required set" not in held
+
+    marked = "<!-- ci-speedup:split-job-checklist=v1 -->\n" + prompt
+    assert vr.check_split_job_prompts_preserve_gate(marked).ok
+    broken = marked.replace("Add the new checks to the required set", "List the jobs")
+    assert not vr.check_split_job_prompts_preserve_gate(broken).ok
