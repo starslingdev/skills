@@ -4770,6 +4770,8 @@ def _opt88_bun_signal(doc: dict, job: dict, step: dict, package_state: dict) -> 
     def stop(tokens, _wd, _runner, _chain):
         return ("files",) if _bun_serial_files(tokens) else None
 
+    # `npm test` / `pnpm test` / `yarn test` are shorthand for the `test` script.
+    run = re.sub(r"^(npm|pnpm|yarn)\s+test$", r"\1 run test", run)
     resolved = _resolve_run_leaves(run, cwd, scripts, unreadable, stop=stop)
     return resolved.verdict[0] if resolved.verdict else None
 
