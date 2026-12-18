@@ -34,7 +34,8 @@ wait is outside this check.
 For an Actions job with one service, compare the Jobs API's
 `Initialize containers` step with its own timestamped service-wait lines.
 The pending-to-healthy time must be within one second of a positive multiple
-of the configured interval. Image pulls and network creation fall outside
+of the configured interval. The wait may end up to one second after the step's
+`completed_at`, which the Jobs API reports in whole seconds. Image pulls and network creation fall outside
 that wait. The Actions runner also polls Docker's health status with its
 own backoff, so the observation cannot establish when an earlier probe
 would have passed.
@@ -69,7 +70,8 @@ schedule and other required checks can limit the improvement.
     "sources": {
       "scan.py:_OPT17_MIN_HEALTH_INTERVAL_S": 5,
       "collect_runs.py:_OPT17_HEALTH_INTERVAL_TOLERANCE_S": 1,
-      "collect_runs.py:_OPT17_EXAMPLE_HEALTH_INTERVAL_S": 1
+      "collect_runs.py:_OPT17_EXAMPLE_HEALTH_INTERVAL_S": 1,
+      "collect_runs.py:_OPT17_STEP_TIMESTAMP_PRECISION_S": 1
     }
   }
 }
