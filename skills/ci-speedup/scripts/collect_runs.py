@@ -7770,6 +7770,12 @@ def _size_finding(f: dict[str, Any], crit: dict[str, Any],
             }
     if f.get("mutable_shard_timings_static"):
         return  # Pinning a timing record does not establish a measured saving.
+    if f.get("opt17_health_interval"):
+        reason = "a shorter health interval was not benchmarked"
+        f.update(wall_clock_p50_s=None, runner_min_saving=None, tier=2,
+                 realization="none", size_note=f"runner-minute saving: unsized ({reason})")
+        _unsized_runner_min(f, reason)
+        return
     if f.get("positional_splitter_static"):
         # Source proves an unstable assignment rule, not a duration or current
         # imbalance. Any runner-minute saving (fewer shard timeouts and reruns)
@@ -8286,7 +8292,7 @@ def _resolve_job_runner(job_key: str, job_runner: dict[str, str],
 def _stamp_sizing_basis(f: dict[str, Any]) -> None:
     """Stamp `sizing_basis` in place (never touches the pre-existing
     `measured_signal` — see _sizing_basis)."""
-    if f.get("sizing_basis") in {"measured", "modeled"}:
+    if f.get("sizing_basis") in {"measured", "modeled"} or f.get("opt17_health_interval"):
         return
     basis = _sizing_basis(f.get("pattern", ""))
     if basis is not None:
@@ -33752,6 +33758,96 @@ def _persist_pole_logs(
     return manifest
 
 
+_OPT17_HEALTH_INTERVAL_TOLERANCE_S = 1
+_OPT17_EXAMPLE_HEALTH_INTERVAL_S = 1
+
+
+def _opt17_readiness_wait(log: str, service: str, start: _dt.datetime,
+                          finish: _dt.datetime) -> float | None:
+    """Join GitHub's service wait markers to the Initialize containers span."""
+    opener = "##[group]Waiting for all services to be ready"
+    if opener not in log:
+        return None
+    records, _, _ = _opt80_log_records(log)
+    groups = [i for i, (when, line) in enumerate(records)
+              if start <= when <= finish and line == opener]
+    if len(groups) != 1:
+        return None
+    waiting = None
+    healthy = None
+    wait_line = _re.compile(_re.escape(service) +
+                            r" service is starting, waiting [1-9][0-9]* seconds before checking again\.")
+    for when, line in records[groups[0] + 1:]:
+        if when > finish or line.startswith("##[group]"):
+            return None
+        if line == "##[endgroup]":
+            if waiting is not None and healthy is not None and waiting < healthy <= when:
+                return (healthy - waiting).total_seconds()
+            return None
+        if wait_line.fullmatch(line) and start <= when and healthy is None:
+            waiting = when if waiting is None else waiting
+        elif line == f"{service} service is healthy." and healthy is None:
+            healthy = when
+        else:
+            return None
+    return None
+
+
+def _ground_opt17_health_intervals(
+    findings: list[dict[str, Any]], pole_logs: list[dict[str, Any]], data_dir: Path,
+    workflows: dict[str, Any], jobs_by_workflow: dict[str, list], required: frozenset[str],
+) -> None:
+    """Use existing captured logs. Keep the observation and any ceiling uncredited."""
+    health_findings = [f for f in findings
+                       if (f.get("opt17_health_interval") or {}).get("source") == "actions"]
+    if not health_findings:
+        return
+    for entry in pole_logs:
+        workflow, job_name = entry.get("workflow_file"), entry.get("job")
+        jobs = (workflows.get(workflow) or {}).get("jobs")
+        yaml_job = _opt83_match_yaml_job(jobs, str(job_name)) if isinstance(jobs, dict) else None
+        services = yaml_job[1].get("services") if yaml_job is not None else None
+        if not isinstance(services, dict) or len(services) != 1:
+            continue
+        matching = [f for f in health_findings if f["workflow_file"] == workflow
+                    and f["affected_jobs"] == [yaml_job[0]]]
+        if len(matching) != 1 or not entry.get("file"):
+            continue
+        sampled_job = next((job for run in jobs_by_workflow.get(workflow, []) for job in run
+                            if job.get("id") == entry.get("job_id")), None)
+        if sampled_job is None or sampled_job.get("conclusion") != "success":
+            continue
+        init_steps = [step for step in sampled_job.get("steps") or []
+                      if step.get("name") == "Initialize containers"
+                      and step.get("conclusion") == "success"]
+        if len(init_steps) != 1 or (span := _step_span(init_steps[0], sampled_job)) is None:
+            continue
+        try:
+            log = (data_dir / entry["file"]).read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        finding = matching[0]
+        fact = finding["opt17_health_interval"]
+        observed = _opt17_readiness_wait(log, fact["service"], *span)
+        interval = fact["interval_s"]
+        if observed is None:
+            continue
+        multiple = max(1, round(observed / interval))
+        if abs(observed - multiple * interval) > _OPT17_HEALTH_INTERVAL_TOLERANCE_S:
+            continue
+        fact["observed_wait_s"] = round(observed, 2)
+        finding["evidence"] += (
+            f" In the captured run, Initialize containers spent {observed:.2f}s "
+            "waiting for the service to report healthy.")
+        if entry.get("check") in required:
+            ceiling = round(min(observed, interval) - _OPT17_EXAMPLE_HEALTH_INTERVAL_S, 2)
+            fact["example_ceiling_s"] = ceiling
+            finding["evidence"] += (
+                f" A {_OPT17_EXAMPLE_HEALTH_INTERVAL_S:g}s interval could remove up to "
+                f"{ceiling:g}s of one polling window if the same probe succeeds earlier. "
+                "A paired benchmark is needed.")
+
+
 def _detect_opt13_build_in_scripts(
     pole_logs: list[dict[str, Any]], volume_by_workflow: dict[str, int | None],
     start_idx: int, workflow_docs: dict[str, Any], root: "Path | None",
@@ -40698,6 +40794,12 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # other finding.
     if with_logs:
         _attach_cache_log_evidence(client, repo, findings, jobs_per_run_by_wf)
+        if data_dir is not None and pole_logs and not workflow_yaml_skew:
+            _ground_opt17_health_intervals(
+                findings, pole_logs, data_dir, _wf_docs, jobs_per_run_by_wf,
+                req_names if required_checks is not None and required_checks.complete
+                else frozenset(),
+            )
 
     # A cache log distribution belongs to the same workflow/job finding even
     # when the finding is not OPT96. Reuse the already-fetched pole logs; this

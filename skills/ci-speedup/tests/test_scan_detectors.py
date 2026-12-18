@@ -10731,3 +10731,67 @@ def test_bun_shards_cut_by_recorded_timings_stay_quiet(tmp_path, command):
                     yaml.safe_dump({"on": "pull_request", "jobs": {"test": job}}))
     found = [f for f in _scan(tmp_path)["findings"] if f["pattern"] == "OPT25"]
     assert found == [], found
+
+
+@pytest.mark.parametrize(("event", "interval", "disabled", "fires"), [
+    ("pull_request", "10s", "", True),
+    ("pull_request", "5000ms", "", True),
+    ("pull_request", "4999ms", "", False),
+    ("pull_request", "1s", "", False),
+    ("pull_request", "${{ vars.HEALTH_INTERVAL }}", "", False),
+    ("pull_request", "10s", " --no-healthcheck", False),
+    ("push", "10s", "", False),
+])
+def test_opt17_detects_literal_service_poll_intervals(tmp_path, event, interval, disabled, fires):
+    _write_workflow(tmp_path, "ci.yml", f"""
+on: {event}
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgres:16
+        options: --health-cmd "pg_isready" --health-interval={interval}{disabled}
+    steps:
+      - run: make test
+""")
+    hits = [f for f in _scan(tmp_path)["findings"] if f["pattern"] == "OPT17"]
+    assert bool(hits) is fires, "expected OPT17 for the slow service health interval"
+    if fires:
+        assert hits[0]["opt17_health_interval"]["source"] == "actions"
+
+
+@pytest.mark.parametrize(("interval", "flags", "disabled", "fires"), [
+    ("10s", "--wait", "", True),
+    ("1s", "--wait", "", False),
+    ("1m30s", "--wait", "", True),
+    ("10s", "-d", "", False),
+    ("10s", "--wait", "      disable: true\n", False),
+    ("10s", "--wait", "      test: [NONE]\n", False),
+])
+def test_opt17_reads_the_healthcheck_used_by_compose_wait(
+        tmp_path, interval, flags, disabled, fires):
+    (tmp_path / "compose.yaml").write_text(f"""
+services:
+  db:
+    image: postgres:16
+    healthcheck:
+      interval: {interval}
+{disabled}
+  unrelated:
+    image: redis
+    healthcheck:
+      interval: 20s
+""")
+    _write_workflow(tmp_path, "ci.yml", f"""
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: docker compose up {flags} db
+""")
+    hits = [f for f in _scan(tmp_path)["findings"] if f["pattern"] == "OPT17"]
+    assert bool(hits) is fires, "expected OPT17 for the selected Compose healthcheck"
+    if fires:
+        assert hits[0]["opt17_health_interval"]["source"] == "compose"

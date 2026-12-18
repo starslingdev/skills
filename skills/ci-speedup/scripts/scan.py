@@ -2464,6 +2464,167 @@ _DOCKER_CONTEXT_RE = re.compile(
 )
 
 
+_OPT17_MIN_HEALTH_INTERVAL_S = 5
+
+
+def _opt17_health_seconds(value: Any) -> float | None:
+    """Read literal Docker durations, including compound values such as 1m30s."""
+    if not isinstance(value, str) or len(value) > 40:
+        return None
+    units = {"h": 3600, "m": 60, "s": 1, "ms": .001,
+             "us": 1e-6, "µs": 1e-6, "μs": 1e-6, "ns": 1e-9}
+    parts = re.findall(r"([0-9]+(?:\.[0-9]+)?)(ms|us|µs|μs|ns|h|m|s)", value)
+    if not parts or "".join(number + unit for number, unit in parts) != value:
+        return None
+    return sum(float(number) * units[unit] for number, unit in parts)
+
+
+def _opt17_service_interval(options: Any) -> float | None:
+    if not isinstance(options, str):
+        return None
+    try:
+        args = iter(shlex.split(options))
+    except ValueError:
+        return None
+    intervals = []
+    for token in args:
+        key, equals, value = token.partition("=")
+        if key == "--no-healthcheck" and value != "false":
+            return None
+        if key == "--health-interval":
+            intervals.append(value if equals else next(args, ""))
+        elif not equals and key in {
+            "--health-cmd", "--health-retries", "--health-timeout", "--health-start-period",
+            "--health-start-interval", "--env", "-e", "--label", "-l", "--name", "--hostname",
+            "--volume", "-v", "--mount", "--publish", "-p", "--network",
+        }:
+            next(args, None)
+    return _opt17_health_seconds(intervals[0]) if len(intervals) == 1 else None
+
+
+def _opt17_compose_intervals(root: Path, cwd: str, command: str
+                             ) -> list[tuple[str, float]]:
+    """Read the explicit Compose project a literal blocking startup waits on."""
+    import yaml
+
+    if (not command.lstrip().startswith(("docker ", "docker-compose "))
+            or cwd.startswith("/") or re.search(r"[$`;&|<>\\]", command + cwd)):
+        return []
+    try:
+        tokens = shlex.split(command, comments=True)
+    except ValueError:
+        return []
+    if tokens[:2] == ["docker", "compose"]:
+        args = tokens[2:]
+    elif tokens[:1] == ["docker-compose"]:
+        args = tokens[1:]
+    else:
+        return []
+    base = root / cwd
+    explicit = args[:1] in (["-f"], ["--file"]) and len(args) >= 2
+    names = [args[1]] if explicit else [
+        "compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"]
+    args = args[2:] if explicit else args
+    if args[:1] != ["up"] or "--wait" not in args[1:]:
+        return []
+    operands = []
+    rest = iter(args[1:])
+    for token in rest:
+        if token in {"-d", "--detach", "--wait", "--no-build"}:
+            continue
+        if token == "--wait-timeout" and next(rest, "").isdigit():
+            continue
+        if re.fullmatch(r"[\w.][\w.-]*", token):
+            operands.append(token)
+        else:
+            return []
+    paths = [base / name for name in names if (base / name).is_file()]
+    if (len(paths) != 1 or not _inside_scan_root(paths[0])
+            or (base / ".env").exists() or (not explicit and any(
+                (base / name).exists() for name in (
+                    "compose.override.yaml", "compose.override.yml",
+                    "docker-compose.override.yaml", "docker-compose.override.yml")))):
+        return []
+    try:
+        text = _read_config_text(paths[0])
+        config = yaml.safe_load(text) if text else None
+    except (OSError, ValueError, yaml.YAMLError):
+        return []
+    services = config.get("services") if isinstance(config, dict) and "include" not in config else None
+    if not isinstance(services, dict) or set(operands) - services.keys():
+        return []
+    intervals = []
+    for name in operands or services:
+        service = services[name]
+        if not isinstance(service, dict) or "extends" in service or (
+                service.get("profiles") and not operands):
+            continue
+        health = service.get("healthcheck")
+        if not isinstance(health, dict) or health.get("disable", False) is not False:
+            continue
+        test = health.get("test")
+        if isinstance(test, list) and test[:1] == ["NONE"]:
+            continue
+        interval = _opt17_health_seconds(health.get("interval"))
+        if interval is not None:
+            intervals.append((str(name), interval))
+    return intervals
+
+
+def _opt17_health_hits(doc: dict, raw: str, lanes: list[str], root: Path,
+                       default_branch: str) -> list[Hit]:
+    events = set(lanes) & {"pull_request", "pull_request_target", "merge_group"}
+    hits: list[Hit] = []
+    for job_name, job in _jobs_from_doc(doc).items():
+        if not isinstance(job, dict):
+            continue
+        reachable = {event for event in events if _opt96_condition_allows(
+            job.get("if"), event, default_branch)}
+        if not reachable:
+            continue
+        seen: set[tuple[str, str, float]] = set()
+
+        def add(source: str, service: str, seconds: float | None, line: int) -> None:
+            if seconds is None or seconds < _OPT17_MIN_HEALTH_INTERVAL_S:
+                return
+            key = (source, service, seconds)
+            if key in seen:
+                return
+            seen.add(key)
+            finding = {"source": source, "service": service, "interval_s": seconds}
+            platform = "GitHub Actions" if source == "actions" else "Docker Compose"
+            hits.append(Hit(
+                line=line, affected_jobs=[job_name],
+                evidence=f"The {platform} service health probe is scheduled every {seconds:g}s.",
+                match_text=f"{job_name}#{source}-health-probe-{len(seen)}",
+                facts={"title": "Service readiness may wait for a slow health probe",
+                       "opt17_health_interval": finding, "realization": "none",
+                       "wall_clock_unsized_reason":
+                           "a shorter health interval was not benchmarked",
+                       "runner_min_unsized_reason":
+                           "a shorter health interval was not benchmarked"},
+            ))
+
+        services = job.get("services")
+        if isinstance(services, dict):
+            for name, service in services.items():
+                if isinstance(service, dict):
+                    add("actions", str(name), _opt17_service_interval(service.get("options")),
+                        _line_of_in_job(raw, job_name, f"{name}:"))
+        for step in _steps(job):
+            if not any(_opt96_condition_allows(step.get("if"), event, default_branch)
+                       for event in reachable):
+                continue
+            if any(isinstance(env, dict) and {"COMPOSE_FILE", "COMPOSE_PROFILES"} & env.keys()
+                   for env in (doc.get("env"), job.get("env"), step.get("env"))):
+                continue
+            cwd = _script_working_directory(job, step, doc)
+            for line in _run(step).splitlines():
+                for service, interval in _opt17_compose_intervals(root, cwd, line):
+                    add("compose", service, interval, _line_of_in_job(raw, job_name, line.strip()))
+    return hits
+
+
 def _detect_opt17(doc: dict, raw: str) -> list[Hit]:
     """`run:` blocks containing a `sleep N` of 5+ seconds — classic
     sleep-based container readiness wait.
@@ -13761,6 +13922,9 @@ def scan(root: Path, catalog_path: Path, default_branch: str | None = None) -> d
                     doc, raw, root=root, default_branch=default_branch))
             elif entry.pattern == "OPT16":
                 hits = list(_detect_opt16(doc, raw, package_scripts=type_aware_lint))
+            elif entry.pattern == "OPT17":
+                hits = _detect_opt17(doc, raw) + _opt17_health_hits(
+                    doc, raw, workflow_lanes.get(rel, []), root, default_branch or "main")
             elif fn is not None:
                 hits = list(fn(doc, raw))
             elif entry.match or entry.yaml_path:
