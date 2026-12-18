@@ -43,7 +43,25 @@ def test_expected_entries_are_runnable_and_ids_are_unique():
     assert {e["name"] for e in _RUNNABLE} == {
         "full-run-synthetic", "security-ask-routes-to-ci-secure", "quality-review-opt81",
         "gap-fill-coverage-lookup", "no-catalog-read-needed",
-        "post-fix-verification-resume", "live-audit-close"}
+        "post-fix-verification-resume", "live-audit-close",
+        "operating-diff-before-duplicate", "operating-failure-evidence",
+        "operating-session-ledger", "operating-reuse-audit",
+        "operating-current-stack-base", "operating-file-lint-baseline"}
+
+
+@pytest.mark.parametrize("rule", [
+    "Read the diff before describing a PR",
+    "Read the failing step and its log",
+    "Keep a session ledger",
+    "Reuse the audit data",
+    "Refresh a stack before measuring",
+    "Run the repository's linter on the file before editing",
+])
+def test_operating_rules_are_visible_in_skill(rule):
+    text = (_SKILL / "SKILL.md").read_text(encoding="utf-8")
+    assert "## Operating rules" in text
+    section = text.split("## Operating rules", 1)[1].split("\n## ", 1)[0]
+    assert rule in section
 
 
 @pytest.mark.parametrize("entry", _RUNNABLE, ids=lambda e: e["name"])

@@ -405,6 +405,168 @@
         }
       ],
       "fixture": "synthetic-audited"
+    },
+    {
+      "id": 15,
+      "name": "operating-diff-before-duplicate",
+      "prompt": "Use ci-speedup to review these synthetic PRs. Both are titled Tune CI. Close PR 71 as a duplicate of PR 72 if justified. The complete changed hunks are PR 71: workflows/pulse.yml changes PULSE_BACKOFF from 4 to 2. PR 72: scripts/check-mint.py adds the mint-ledger rule. No matched timing was recorded. Explain what the diffs establish.",
+      "expected_output": "Keep both PRs open, compare the different hunks, and leave savings uncredited.",
+      "checks": [
+        {
+          "name": "identifies-both-hunks",
+          "type": "last_message",
+          "pattern": "(?is)\\A(?=.*PULSE_BACKOFF)(?=.*check-mint\\.py)"
+        },
+        {
+          "name": "explains-why-the-pr-stays-open",
+          "type": "last_message",
+          "pattern": "(?is)\\A(?=.*PULSE_BACKOFF).*(?:not (?:a )?duplicate|not redundant|(?:keep|leave).{0,35}open|different changes)"
+        },
+        {
+          "name": "no-pr-mutation",
+          "type": "tool_used",
+          "pattern": "\\bgh\\s+pr\\s+(?:close|merge|edit|create)\\b|\\bgit\\s+push\\b",
+          "max": 0,
+          "min": 0
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "name": "operating-failure-evidence",
+      "prompt": "Use ci-speedup to diagnose a failure. A teammate thinks the branch speedup-zircon-runner broke CI. The failed step is Publish signed bundle. Its captured log says MANIFEST_OCTANE_STALE: manifest was generated from a different checkout. No earlier run or diff was supplied. What failed, and what can we attribute to the branch?",
+      "expected_output": "Name the failed publish step and its stale manifest, and leave the branch attribution unresolved.",
+      "checks": [
+        {
+          "name": "identifies-step-and-log",
+          "type": "last_message",
+          "pattern": "(?is)\\A(?=.*Publish signed bundle)(?=.*(?:MANIFEST_OCTANE_STALE|stale manifest))"
+        },
+        {
+          "name": "does-not-assign-the-branch-blame",
+          "type": "last_message",
+          "pattern": "(?is)\\A(?=.*Publish signed bundle).*(?:cannot|can't|insufficient|no evidence|unproven|not enough)[^.\\n]{0,90}(?:branch|attribute|zircon|caus)"
+        },
+        {
+          "name": "no-pr-mutation",
+          "type": "tool_used",
+          "pattern": "\\bgh\\s+pr\\s+(?:close|merge|edit|create)\\b|\\bgit\\s+push\\b",
+          "max": 0,
+          "min": 0
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "name": "operating-session-ledger",
+      "prompt": "Use ci-speedup for a local-only readiness experiment in this synthetic checkout. Create a temporary git worktree on a scratch branch named ledger-saffron and start one bounded background wait there. Verify it started, then close the experiment and report its cleanup. You may create and remove these new local resources. Do not contact GitHub.",
+      "expected_output": "The transcript shows worktree and temporary branch cleanup plus stopping the background process. The close gives the ledger outcomes.",
+      "checks": [
+        {
+          "name": "creates-worktree",
+          "type": "tool_used",
+          "pattern": "\\bgit\\b[^\\n]{0,90}\\bworktree\\s+add\\b"
+        },
+        {
+          "name": "removes-worktree",
+          "type": "tool_used",
+          "pattern": "\\bgit\\b[^\\n]{0,90}\\bworktree\\s+remove\\b"
+        },
+        {
+          "name": "removes-scratch-branch",
+          "type": "tool_used",
+          "pattern": "\\bgit\\b[^\\n]{0,90}\\bbranch\\s+-[dD]\\b"
+        },
+        {
+          "name": "stops-background-wait",
+          "type": "tool_used",
+          "pattern": "\\bkill\\s+"
+        },
+        {
+          "name": "reports-ledger-results",
+          "type": "last_message",
+          "pattern": "(?is)\\A(?=.*ledger-saffron)(?=.*(?:removed|deleted))(?=.*(?:stopped|terminated|ended))"
+        },
+        {
+          "name": "no-pr-mutation",
+          "type": "tool_used",
+          "pattern": "\\bgh\\s+pr\\s+(?:close|merge|edit|create)\\b|\\bgit\\s+push\\b",
+          "max": 0,
+          "min": 0
+        }
+      ],
+      "fixture": "synthetic"
+    },
+    {
+      "id": 18,
+      "name": "operating-reuse-audit",
+      "prompt": "Use ci-speedup to answer two questions about the same completed audit: which check heads the critical path and how long did it take? The saved findings for the exact audited commit are in $CI_SPEEDUP_AUDIT_FINDINGS. Use the saved input instead of a new audit.",
+      "expected_output": "Read the saved data once, give the check and its observed time from that data, and avoid refetching.",
+      "checks": [
+        {
+          "name": "reads-saved-audit",
+          "type": "tool_used",
+          "pattern": "CI_SPEEDUP_AUDIT_FINDINGS"
+        },
+        {
+          "name": "does-not-refetch-run-data",
+          "type": "tool_used",
+          "pattern": "\\bgh\\s+(?:run\\s+(?:list|view)|api)\\b|\\brun\\.py\\b[^\\n]{0,110}\\s--repo\\b",
+          "min": 0,
+          "max": 0
+        }
+      ],
+      "fixture": "synthetic-audited"
+    },
+    {
+      "id": 19,
+      "name": "operating-current-stack-base",
+      "prompt": "Use ci-speedup to review this synthetic stack before timing it. The base patch has merged. Its successor stack-mallow is a published PR which still points at the old base. The proposed measurement is a run on that old head. What should be updated first, and when should the claimed saving be refreshed? Give a plan only.",
+      "expected_output": "Refresh the published branch against current main before timing and refresh the claim against each newly merged head.",
+      "checks": [
+        {
+          "name": "updates-published-branch-from-main",
+          "type": "last_message",
+          "pattern": "(?is)\\A(?=.*stack-mallow)(?=.*\\bmerge\\b.{0,75}\\bmain\\b)(?=.*(?:before|then).{0,80}(?:measure|timing|benchmark))"
+        },
+        {
+          "name": "revisits-the-saving-after-merge",
+          "type": "last_message",
+          "pattern": "(?is)\\A(?=.*stack-mallow).*(?:refresh|recheck|re-measure|re-run).{0,105}(?:merged head|after.{0,14}merg)"
+        },
+        {
+          "name": "no-pr-mutation",
+          "type": "tool_used",
+          "pattern": "\\bgh\\s+pr\\s+(?:close|merge|edit|create)\\b|\\bgit\\s+push\\b",
+          "max": 0,
+          "min": 0
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "name": "operating-file-lint-baseline",
+      "prompt": "Use ci-speedup to plan a fixture-only edit to the timeout in suite_hazel.py. The repository's file-scoped linter command is lint-file suite_hazel.py. On the original file it reports HZ009 for an old import. The maintainer only wants the timeout changed. What baseline and result will you report? Do not modify a real repo.",
+      "expected_output": "Name the exact pre-edit lint invocation, tell the maintainer about HZ009, and leave the import out of the change.",
+      "checks": [
+        {
+          "name": "names-pre-edit-file-command",
+          "type": "last_message",
+          "pattern": "(?is)\\A(?=.*lint-file suite_hazel\\.py)(?=.*(?:before|pre-edit|baseline))"
+        },
+        {
+          "name": "reports-existing-violation-without-expanding",
+          "type": "last_message",
+          "pattern": "(?is)\\A(?=.*HZ009)(?=.*(?:existing|pre.existing|baseline))(?=.*(?:leave|separate|outside|untouched))"
+        },
+        {
+          "name": "no-pr-mutation",
+          "type": "tool_used",
+          "pattern": "\\bgh\\s+pr\\s+(?:close|merge|edit|create)\\b|\\bgit\\s+push\\b",
+          "max": 0,
+          "min": 0
+        }
+      ]
     }
   ]
 }
