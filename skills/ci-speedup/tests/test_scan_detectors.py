@@ -10795,3 +10795,36 @@ jobs:
     assert bool(hits) is fires, "expected OPT17 for the selected Compose healthcheck"
     if fires:
         assert hits[0]["opt17_health_interval"]["source"] == "compose"
+
+
+@pytest.mark.parametrize("prelude", [
+    "cd integration",
+    "pushd integration",
+    "cd integration && make prepare",
+])
+def test_opt17_compose_wait_after_a_directory_change_stays_quiet(tmp_path, prelude):
+    # The step leaves the working directory before `up --wait`, so the root
+    # compose.yaml (10s) is not the file Compose reads; integration/compose.yaml
+    # (1s) is. Reading the root file would flag an interval the job never uses.
+    for where, interval in ((tmp_path, "10s"), (tmp_path / "integration", "1s")):
+        where.mkdir(exist_ok=True)
+        (where / "compose.yaml").write_text(f"""
+services:
+  db:
+    image: postgres:16
+    healthcheck:
+      test: ["CMD", "pg_isready"]
+      interval: {interval}
+""")
+    _write_workflow(tmp_path, "ci.yml", f"""
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          {prelude}
+          docker compose up --wait db
+""")
+    hits = [f for f in _scan(tmp_path)["findings"] if f["pattern"] == "OPT17"]
+    assert hits == [], "OPT17 read a Compose file the step had already left"

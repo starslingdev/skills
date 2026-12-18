@@ -2465,6 +2465,8 @@ _DOCKER_CONTEXT_RE = re.compile(
 
 
 _OPT17_MIN_HEALTH_INTERVAL_S = 5
+_OPT17_DIRECTORY_CHANGE_RE = re.compile(
+    r"(?:^|[\s;&|(])(?:cd|pushd|popd|chdir|Set-Location)(?=\s|$|[;&|)])")
 
 
 def _opt17_health_seconds(value: Any) -> float | None:
@@ -2620,6 +2622,8 @@ def _opt17_health_hits(doc: dict, raw: str, lanes: list[str], root: Path,
                 continue
             cwd = _script_working_directory(job, step, doc)
             for line in _run(step).splitlines():
+                if _OPT17_DIRECTORY_CHANGE_RE.search(line):
+                    break  # Later lines run from a directory the scan cannot follow.
                 for service, interval in _opt17_compose_intervals(root, cwd, line):
                     add("compose", service, interval, _line_of_in_job(raw, job_name, line.strip()))
     return hits
