@@ -963,9 +963,9 @@ def _repo_relative(path: str, root: Path) -> str:
     one branch that needed the guard was the one branch that skipped it.
     """
     try:
-        return str(Path(path).resolve().relative_to(root.resolve()))
+        return Path(path).resolve().relative_to(root.resolve()).as_posix()
     except ValueError:
-        return os.path.relpath(str(path), str(root))
+        return os.path.relpath(str(path), str(root)).replace(os.sep, "/")
 
 
 def _is_shape_safe_expression(snippet: str) -> bool:
@@ -5756,7 +5756,7 @@ def _release_lookup(inst: "_GhExtensionInstall",
     shown_ref = _as_written(inst.ref)
     shown_repo = _as_written(inst.repo)
     try:
-        rel = (str(file_path.relative_to(state.root)) if state.root
+        rel = (file_path.relative_to(state.root).as_posix() if state.root
                else file_path.name)
     except ValueError:
         rel = file_path.name
@@ -6777,7 +6777,7 @@ def _prefetch_activity(
         return {}
 
     def _one(wf: Path) -> tuple[str, dict[str, Any]]:
-        rel = str(wf.relative_to(root))
+        rel = wf.relative_to(root).as_posix()
         try:
             return rel, fetch_workflow_activity(
                 repo, wf.name, workflow_call_only=_is_workflow_call_only(wf),
@@ -6895,7 +6895,7 @@ def _collect_sha_pins(
         text = _read_text_safe(wf)
         if not text:
             continue
-        rel = str(wf.relative_to(root))
+        rel = wf.relative_to(root).as_posix()
         doc = _parse_yaml_text(text, wf)
         if not isinstance(doc, dict):
             for lineno, line in enumerate(text.splitlines(), start=1):
@@ -7617,7 +7617,7 @@ def _scan_once(
         candidates = [
             f for f in workflow_files
             if _path_matches_any_glob(
-                str(f.relative_to(root)),
+                f.relative_to(root).as_posix(),
                 entry.affected_globs,
             )
         ]
@@ -7627,7 +7627,7 @@ def _scan_once(
         )
 
         for wf in candidates:
-            rel = str(wf.relative_to(root))
+            rel = wf.relative_to(root).as_posix()
             basename = wf.name
 
             if entry.detector == "regex":
@@ -7791,7 +7791,7 @@ def _scan_once(
     for wf in workflow_files:
         reason = _probe_scannability(wf)
         if reason is not None:
-            rel = str(wf.relative_to(root))
+            rel = wf.relative_to(root).as_posix()
             logger.warning("coverage gap: %s — %s", rel, reason)
             scan_incomplete.append({"workflow_file": rel, "reason": reason})
     # A file that is not in the working tree AT ALL is the same coverage gap as one
