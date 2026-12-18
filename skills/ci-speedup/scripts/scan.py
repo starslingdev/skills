@@ -4705,13 +4705,102 @@ def _detect_opt9(doc: dict, raw: str) -> list[Hit]:
     return hits
 
 
-def _detect_opt88(doc: dict, raw: str) -> list[Hit]:
-    """Route Jest worker-cap advice away from the cache detector."""
+def _bun_workspace_test(command: str) -> bool:
+    """Recognize a literal all-workspace test invocation without parallel mode."""
+    return bool(re.fullmatch(
+            r"""bun\s+(?:run\s+)?(?:--filter[=\s]+|-F\s+)(?:'\*'|"\*")\s+test""",
+            command.strip()))
+
+
+def _bun_serial_files(tokens: list[str]) -> bool:
+    if tokens[:2] != ["bun", "test"]:
+        return False
+    # Withhold targeted invocations and opaque options. The values below are
+    # per-case controls or cross-machine selection, never a file-worker count.
+    value_options = {"--max-concurrency", "--shard", "--timings", "--timeout"}
+    switches = {"--concurrent", "--isolate", "--no-isolate", "--coverage",
+                "--update-timings"}
+    arguments = iter(tokens[2:])
+    for token in arguments:
+        flag, equals, value = token.partition("=")
+        if flag in value_options:
+            value = value if equals else next(arguments, "")
+            if not value or value.startswith("-") or "$" in value:
+                return False
+        elif token not in switches:
+            return False
+    return True
+
+
+def _opt88_bun_signal(doc: dict, job: dict, step: dict, package_state: dict) -> str | None:
+    from collect_runs import _opt81_runner_class, _resolve_run_leaves
+
+    condition = step.get("if")
+    if condition is False or (isinstance(condition, str)
+                              and _normalized_actions_expression(condition)
+                              in {"false", "${{false}}"}):
+        return None
+    run = _run(step).strip()
+    if _bun_workspace_test(run):
+        return "workspace"
+    labels = _runs_on_labels(job)
+    runner = _opt81_runner_class(" ".join(labels)) if len(labels) == 1 else None
+    if not runner or not runner[3].isdigit() or int(runner[3]) <= 2:
+        return None
+    if not re.match(r"(?:bun|npm|pnpm|yarn)\s", run):
+        return None
+    if re.search(r"[$`;&|<>\\\n]", run):
+        return None
+    cwd = _opt16_norm_dir(_script_working_directory(job, step, doc))
+    if cwd is None or "$" in cwd:
+        return None
+    scripts = package_state.get("package_scripts") or {}
+    unreadable = frozenset(package_state.get("package_scripts_unreadable") or ())
+    try:
+        tokens = shlex.split(run)
+    except ValueError:
+        return None
+    if _bun_serial_files(tokens):
+        return "files"
+    # Only follow an exact package-script call. Appended arguments can
+    # override the worker count and shell branches may change the workload.
+    if not re.fullmatch(r"(?:bun|npm|pnpm|yarn)\s+run\s+[\w:-]+|(?:npm|pnpm|yarn)\s+test", run):
+        return None
+
+    def stop(tokens, _wd, _runner, _chain):
+        return ("files",) if _bun_serial_files(tokens) else None
+
+    resolved = _resolve_run_leaves(run, cwd, scripts, unreadable, stop=stop)
+    return resolved.verdict[0] if resolved.verdict else None
+
+
+def _detect_opt88(doc: dict, raw: str, *, package_state: dict | None = None) -> list[Hit]:
+    """Emit uncredited test concurrency observations for Jest and Bun."""
     hits: list[Hit] = []
     for job_name, job in _jobs_from_doc(doc).items():
         if not isinstance(job, dict):
             continue
         for step in _steps(job):
+            signal = _opt88_bun_signal(doc, job, step, package_state or {})
+            if signal:
+                if signal == "files":
+                    evidence = ("Bun test has no file-worker flag on a runner labelled for "
+                                "more than two cores. Check the installed Bun version and "
+                                "measure file workers with the same test cases and isolation.")
+                else:
+                    evidence = ("Bun runs test scripts across the workspace in dependency order. "
+                                "Check job logs for package suites that wait and verify their "
+                                "independence before measuring explicit parallel mode.")
+                hits.append(Hit(
+                    line=_line_of_in_job(raw, job_name, _run(step).strip()),
+                    affected_jobs=[job_name],
+                    evidence=evidence,
+                    match_text=f"{job_name}#bun-{signal}",
+                    facts={"bun_concurrency": signal, "realization": "none",
+                           "runner_min_unsized_reason":
+                               "the effect of changing Bun concurrency was not measured"},
+                ))
+                break
             notes = _opt9_jest_notes(doc, job, step)
             concurrency = notes.get("concurrency", [])
             if not concurrency:
@@ -13761,6 +13850,8 @@ def scan(root: Path, catalog_path: Path, default_branch: str | None = None) -> d
                     doc, raw, root=root, default_branch=default_branch))
             elif entry.pattern == "OPT16":
                 hits = list(_detect_opt16(doc, raw, package_scripts=type_aware_lint))
+            elif entry.pattern == "OPT88":
+                hits = _detect_opt88(doc, raw, package_state=type_aware_lint)
             elif fn is not None:
                 hits = list(fn(doc, raw))
             elif entry.match or entry.yaml_path:

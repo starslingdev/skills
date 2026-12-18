@@ -12,6 +12,8 @@ category: 14
 
 # OPT83 — Independent Steps on the Long Pole Run One After Another
 
+For package suites inside one Bun workspace step, see [OPT88](#opt88--test-concurrency-is-a-guess-not-a-measurement). Check dependency order and the parallel-test safety checklist (#602) before changing the package schedule.
+
 **TL;DR**: The slowest job gating the merge runs several independent compute steps (say lint, typecheck and unit tests) one after another on one runner. When they can safely share the runner, grouping them side by side has an uncredited upper bound. When two Go test steps each need the runner's cores, move one into a sibling job, preserve the required check through a strict aggregator, and report both the measured merge-wait saving and the added runner-minute cost.
 
 **Anti-pattern**: A drilled long-pole job whose measured step decomposition shows two or more heavy compute steps, adjacent in the workflow file, none of which depends on another's output.

@@ -5731,3 +5731,26 @@ def test_test_schema_snapshot_reads_the_sql_where_it_runs(
             "task_runner": {"tool": "nx"}}
     fact = _schema_dedicated(monkeypatch, tmp_path, leaf)
     assert fact is not None and fact["snapshot_input"] == expected
+
+
+@pytest.mark.parametrize(("record", "fires"), [
+    ({"src/a.test.ts": 480000, "src/b.test.ts": 180000}, True),
+    ({"src/a.test.ts": 480000, "src/old.test.ts": 180000}, False),
+    ({"src/a.test.ts": 280000, "src/b.test.ts": 240000}, False),
+])
+def test_bun_file_timings_use_only_files_in_the_captured_run(
+        monkeypatch, tmp_path, record, fires):
+    hits, _doc, checks = _run_opt115_step(
+        monkeypatch, tmp_path, name="Bun tests",
+        run="bun test --parallel=3 --timings=timings.json --update-timings\ncat timings.json",
+        output=["bun test v1.4.5 (cafefeed) 3x PARALLEL",
+                "src/a.test.ts:", "(pass) slow [1.00ms]",
+                "src/b.test.ts:", "(pass) fast [2.00ms]",
+                " 2 pass", " 0 fail", "Ran 2 tests across 2 files. [510.00s]",
+                *json.dumps({"version": 1, "files": record}, indent=2).splitlines()])
+    assert bool(hits) is fires, "expected OPT115 from current Bun whole-file timings"
+    if fires:
+        assert hits[0]["parallel_test_file"]["file_s"] == 480
+        assert hits[0].get("runner_min_saving") is None
+        assert hits[0].get("wall_clock_p50_s") is None
+    assert [check for check in checks if not check.skipped and not check.ok] == []

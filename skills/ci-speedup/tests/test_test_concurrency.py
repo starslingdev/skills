@@ -592,3 +592,22 @@ def test_opt88_documents_common_idle_core_defaults_without_sizing() -> None:
     assert "seconds" not in table.lower()
     assert not any(token.endswith("s") and token[:-1].isdigit()
                    for token in table.replace("|", " ").split())
+
+
+def test_bun_workspace_log_exposes_a_cascade_without_credit():
+    def log(second_start):
+        return "\n".join([
+            "2026-11-06T00:00:00.000Z ##[group]Run bun run --filter '*' test",
+            "2026-11-06T00:00:00.000Z bun run --filter '*' test",
+            "2026-11-06T00:00:00.000Z ##[endgroup]",
+            "2026-11-06T00:00:01.000Z @pkg/a test: bun test v1.4.5 (cafefeed)",
+            "2026-11-06T00:00:20.000Z @pkg/a test: Exited with code 0",
+            f"2026-11-06T00:00:{second_start}.000Z @pkg/b test: bun test v1.4.5 (cafefeed)",
+            "2026-11-06T00:00:42.000Z @pkg/b test: Exited with code 0",
+        ])
+
+    leaf = bp._parse_log(log("21"))
+    assert leaf is not None, "expected Bun workspace queueing from the captured log"
+    assert leaf["fix_key"] == "bun-workspace-queue"
+    assert leaf["magnitude"] is None
+    assert bp._parse_log(log("10")) is None

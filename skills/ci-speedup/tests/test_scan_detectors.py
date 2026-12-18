@@ -10731,3 +10731,40 @@ def test_bun_shards_cut_by_recorded_timings_stay_quiet(tmp_path, command):
                     yaml.safe_dump({"on": "pull_request", "jobs": {"test": job}}))
     found = [f for f in _scan(tmp_path)["findings"] if f["pattern"] == "OPT25"]
     assert found == [], found
+
+
+@pytest.mark.parametrize(("runner", "command", "script", "expected"), [
+    ("ubuntu-latest-4-cores", "bun test", None, "files"),
+    ("ubuntu-latest-4-cores", "bun test --max-concurrency 4", None, "files"),
+    ("ubuntu-latest-4-cores", "bun run test", "bun test", "files"),
+    ("ubuntu-latest-4-cores", "bun run test --parallel=4", "bun test", None),
+    ("ubuntu-latest-4-cores", "bun test --parallel", None, None),
+    ("ubuntu-latest-4-cores", "bun test --parallel=4", None, None),
+    ("ubuntu-latest-4-cores", "bun test --parallel=${{ inputs.workers }}", None, None),
+    ("ubuntu-latest-4-cores", "bun test ./src/one.test.ts", None, None),
+    ("ubuntu-latest-2-cores", "bun test", None, None),
+    ("[self-hosted, ubuntu-latest-4-cores]", "bun test", None, None),
+    ("ubuntu-latest-4-cores", "bun run --filter '*' test", None, "workspace"),
+    ("ubuntu-latest-4-cores", "bun run --parallel --filter '*' test", None, None),
+    ("ubuntu-latest-4-cores", "bun run --filter '*' build", None, None),
+])
+def test_opt88_bun_concurrency(tmp_path, runner, command, script, expected):
+    _write_workflow(tmp_path, "ci.yml", f"""
+on: pull_request
+jobs:
+  tests:
+    runs-on: {runner}
+    steps:
+      - run: {command}
+""")
+    if script:
+        (tmp_path / "package.json").write_text(json.dumps({"scripts": {"test": script}}))
+    finding = _finding(_scan(tmp_path), "OPT88")
+    if expected is None:
+        assert finding is None
+        return
+    assert finding is not None, f"expected an uncredited Bun {expected} observation"
+    assert finding["bun_concurrency"] == expected
+    assert "not measured" in finding["runner_min_unsized_reason"]
+    assert finding.get("runner_min_saving") is None
+    assert not finding.get("wall_clock_p50_s")

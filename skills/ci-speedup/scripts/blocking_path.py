@@ -2032,6 +2032,62 @@ def _log_step_sections(lines: list[str]) -> list[tuple[str, int, int]]:
     return out
 
 
+def _bun_workspace_queue_leaf(text: str) -> dict[str, Any] | None:
+    if "Exited with code " not in text or "bun test v" not in text:
+        return None
+    from scan import _bun_workspace_test
+
+    lines = _clean_log(text)
+    raw = text.splitlines()
+    event = re.compile(
+        r"(?P<package>\S+) test: (?P<message>bun test v[\d.]+(?: .*)?"
+        r"|Exited with code \d+|Skipped|Signaled with code \S+)$")
+    for command, first, last in _log_step_sections(lines):
+        if not _bun_workspace_test(command):
+            continue
+        section = lines[first + 1:last]
+        if "##[endgroup]" not in section:
+            continue
+        endgroup = first + 1 + section.index("##[endgroup]")
+        echo = lines[first + 1:endgroup]
+        shell = next((i for i, line in enumerate(echo) if line.startswith("shell:")),
+                     len(echo))
+        if [line.strip() for line in echo[:shell] if line.strip()] != [command]:
+            continue
+        starts, finishes = {}, {}
+        for index in range(endgroup + 1, last):
+            match = event.fullmatch(lines[index].strip())
+            if match is None:
+                continue
+            when = _cache_path_stamp(raw[index].split(" ", 1)[0])
+            package, message = match["package"], match["message"]
+            if when is None or message.startswith(("Skipped", "Signaled")):
+                break
+            if message.startswith("bun test "):
+                if package in starts or package in finishes:
+                    break
+                starts[package] = when
+            else:
+                if (message != "Exited with code 0" or package not in starts
+                        or package in finishes or when <= starts[package]):
+                    break
+                finishes[package] = when
+        else:
+            if len(starts) < 2 or starts.keys() != finishes.keys():
+                continue
+            ordered = sorted(starts, key=starts.__getitem__)
+            if all(finishes[left] <= starts[right]
+                   for left, right in zip(ordered, ordered[1:])):
+                return {
+                    "fix_key": "bun-workspace-queue",
+                    "unit_label": "Bun workspace test output starts after the previous package exits",
+                    "magnitude": None,
+                    "deeper": [],
+                    "search": ["bun", "--filter", "Exited with code"],
+                }
+    return None
+
+
 def _within_job_duplicate_leaf(lines: list[str]) -> dict[str, Any] | None:
     """Return OPT16 evidence for wrapper-hidden repeated test/build work.
 
@@ -4944,6 +5000,9 @@ def _parse_log(text: str,
         }
     if vendored_build_leaf is not None:
         return vendored_build_leaf
+    workspace_queue = _bun_workspace_queue_leaf(text)
+    if workspace_queue is not None:
+        return workspace_queue
     # The withheld OPT78 card waits until every measured leaf above had its turn, and
     # outranks only the observation-only cache-restore leaf, which never closes a gap.
     pytest_withheld_leaf = _pytest_withheld_leaf(pytest_split)
@@ -5711,6 +5770,19 @@ _LEGACY_FIX_META: dict[str, dict[str, Any]] = {
                    "`maxConcurrency` of 5) with a measured worker cap, check that shared state "
                    "is not reused, preserve the "
                    "full test set and failures, and re-measure wall clock and runner minutes.",
+    },
+    "bun-workspace-queue": {
+        "cause": "The captured Bun workspace test banners arrive one after another "
+                 "as the preceding package test script exits.",
+        "look": "Check the workspace dependency graph, the Bun version in CI, and "
+                "which package scripts must wait for generated inputs.",
+        "constraints": "Review the parallel-test safety checklist (#602). Keep "
+                       "real dependencies, test selection, failure propagation "
+                       "and shared-service isolation. Measure the same suite on "
+                       "the same runner before crediting a saving.",
+        "docs": ["Bun 1.4.5 workspace filtering and dependency order"],
+        "deliver": "Identify which packages could safely overlap and compare the "
+                   "existing run with explicit workspace parallel mode.",
     },
     "test-loop-serial": {
         "cause": "The step invokes the same shell test runner for at least ten distinct "
@@ -8458,6 +8530,7 @@ _LEAF_STEP_CATEGORY: dict[str, str | frozenset[str]] = {
     "per-case-worker-pool-startup": "test",
     "test-isolated-serial": "test",
     "test-loop-serial": "test",
+    "bun-workspace-queue": "test",
     "vendored-lib-build": "build",
     "emulated-image-compile": "build",
     "within-job-duplicate-test": "test",

@@ -12,7 +12,7 @@ category: 4
 
 # OPT88 — Test Concurrency Is a Guess, Not a Measurement
 
-**Narrowly auto-detected for Jest.** When a workflow invokes Jest and its nearest configuration pins `maxWorkers` to an absolute number or a percentage below 100%, the static pass emits this uncredited measurement note. Other tools and unpinned Jest worker counts still require the measured review below.
+**Auto-detected for Jest and Bun.** A workflow invoking Jest with a configured `maxWorkers` below 100% gets an uncredited measurement note. A literal `bun test` invocation, including one reached through a package script, gets the same note when the runner label declares more than two cores and there is no file-worker flag. A runner label without an explicit core count leaves this case to measured review. A filtered workspace test command gets a separate note to check for package queueing.
 
 **TL;DR**: The slowest test job runs with a worker count nobody measured: one worker on a runner with several cores, a fixed cap carried over from an older runner, or "as many as there are cores" where memory or a shared service is the real limit. Time two or three settings on the real runner class and keep the fastest. More workers is not always faster.
 
@@ -43,10 +43,32 @@ Common settings can leave cores idle, but each is evidence to measure rather tha
 | Static analysis tool | An analysis tool may have its own worker flag and memory ceiling | Does its configured worker count match the runner rather than the build tool's setting? |
 | pytest `--dist load` / `--dist worksteal` | Distribution policy can dominate balance when test durations vary | Which policy and worker count minimize the measured tail? |
 | Jest `maxWorkers` | Jest chooses its own process count unless `maxWorkers` pins it | Does the actual CI worker count fit available memory? |
+| Bun `test` without `--parallel` | Files run serially in one process by default | Can more file workers improve wall time while preserving every case and its isolation? |
+| Bun `run --filter '*' test` | Workspace dependencies impose order. Independent packages may already overlap | Do the package logs show a cascade, and does explicit workspace parallel mode improve it while preserving dependencies and failures? |
 | CPython `regrtest -j` | The regrtest harness has a separate multiprocess setting | Which measured `-j` value preserves isolation and failure reporting? |
 | `meson test --num-processes` | Meson controls concurrent test processes independently of compilation | Which value respects suites marked serial and resource limits? |
 
 The table carries no seconds and no modeled saving. Time the settings on the repository's real runner class and workload.
+
+**Bun 1.4.5.** The [parallel test docs](https://bun.com/docs/test/parallel)
+describe `--parallel[=N]` for file workers. It implies `--isolate` (a
+fresh global per file), and `--no-isolate` opts out, which requires a
+state-sharing check. The [test runner docs](https://bun.com/docs/test)
+describe `--max-concurrency`, which limits cases running concurrently
+inside a file. `--shard=i/n` splits files across machines, while
+`--timings=<path>` supplies recorded file durations for scheduling.
+Use the version pinned by CI and review the parallel-test safety checklist
+(#602) before changing worker counts. The matched-run measurement work
+in #603 can supply the comparison needed to credit a saving.
+
+The [workspace filter docs](https://bun.com/docs/pm/filter) describe
+`bun run --parallel --filter '*' test` separately from test-file workers.
+Treat a package's test banner after the previous package exits as an
+observation worth investigating. Check dependency and resource independence
+before proposing a different schedule. See [OPT83](#opt83--independent-steps-on-the-long-pole-run-one-after-another)
+for the same independence question across workflow steps and
+[OPT115](#opt115--one-test-file-sets-a-parallel-test-steps-wall-time)
+for a dominant file after parallel execution is measured.
 
 **Fix recipe**:
 

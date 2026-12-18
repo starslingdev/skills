@@ -16881,6 +16881,7 @@ _VR_LEAF_STEP_CATEGORY: dict[str, str | frozenset[str]] = {
     "per-case-worker-pool-startup": "test",
     "test-isolated-serial": "test",
     "test-loop-serial": "test",
+    "bun-workspace-queue": "test",
     "vendored-lib-build": "build",
     "emulated-image-compile": "build",
     "within-job-duplicate-test": "test",
