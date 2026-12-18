@@ -2082,6 +2082,7 @@ def _bun_workspace_queue_leaf(text: str) -> dict[str, Any] | None:
                     "fix_key": "bun-workspace-queue",
                     "unit_label": "Bun workspace test output starts after the previous package exits",
                     "magnitude": None,
+                    "uncredited": True,
                     "deeper": [],
                     "search": ["bun", "--filter", "Exited with code"],
                 }

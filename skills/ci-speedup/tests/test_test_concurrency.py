@@ -610,4 +610,5 @@ def test_bun_workspace_log_exposes_a_cascade_without_credit():
     assert leaf is not None, "expected Bun workspace queueing from the captured log"
     assert leaf["fix_key"] == "bun-workspace-queue"
     assert leaf["magnitude"] is None
+    assert leaf["uncredited"] is True
     assert bp._parse_log(log("10")) is None
