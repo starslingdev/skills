@@ -1285,6 +1285,71 @@ def test_report_prints_an_exact_pr_total_whole_and_says_which_runs_per_pr():
 
 
 
+def _blocker_fake():
+    """12 approved PRs: 8 whose CI finished 30 minutes after the approval (CI was the last
+    thing left), 4 approved 10 minutes after CI went green; 3 merged with no approval."""
+    jan = datetime(2026, 3, 1, tzinfo=timezone.utc)
+    prs = []
+    for i in range(15):
+        merged = jan + timedelta(days=i, hours=2)
+        approved = None if i >= 12 else merged - timedelta(hours=1)
+        ci_done = merged - timedelta(minutes=30) if i < 8 else merged - timedelta(hours=1, minutes=10)
+        prs.append({"merged": merged, "author": "someone", "body": "", "approved": approved,
+                    "checks": [ci_done - timedelta(minutes=5), ci_done, merged + timedelta(hours=3)]})
+    return F.FakeGitHub(repos={"web": {"runs": F.make_runs(600, 11), "prs": prs}})
+
+
+def test_ci_is_the_last_thing_left_when_it_finishes_after_the_last_approval():
+    fake = _blocker_fake()
+    c = wg.Client(budget=400, runner=fake, graphql=fake.graphql, progress=lambda s: None)
+    C = col.Collector(c, fake.account, WINDOW)
+    led = C.run(F.one_repo(C), col.plan_card_share(c.remaining()))
+    b = we.ci_blocker(led)
+    # a check run finished after the merge is not what the merge waited on
+    assert (b["read"], b["measured"], b["blocked"], b["pct"]) == (15, 12, 8, 66)
+    assert b["median_min"] == 30
+    page = rend.render_page(led, MONTHS, 12)
+    assert "CI was the last thing left" in page and "8 of 12 approved PRs" in page
+
+
+def test_a_busy_pr_with_dozens_of_check_suites_still_has_its_ci_finish():
+    # mastra-ai/mastra, live: 50 PRs read, 50 approved, 1 measured; most head commits carry
+    # more than 20 check suites (one per app and workflow), so a 20-suite page dropped them
+    fake = _blocker_fake()
+    for pr in fake.repos["web"]["prs"]:
+        pr["suites"] = 60
+    c = wg.Client(budget=400, runner=fake, graphql=fake.graphql, progress=lambda s: None)
+    C = col.Collector(c, fake.account, WINDOW)
+    led = C.run(F.one_repo(C), col.plan_card_share(c.remaining()))
+    b = we.ci_blocker(led)
+    assert b is not None and (b["measured"], b["blocked"]) == (12, 8), b
+
+
+def _blocker_node(approvals, runs, more_suites=False, more_runs=False):
+    return {"mergedAt": "2026-03-01T12:00:00Z",
+            "reviews": {"nodes": [{"submittedAt": t} for t in approvals]},
+            "commits": {"nodes": [{"commit": {"checkSuites": {
+                "pageInfo": {"hasNextPage": more_suites},
+                "nodes": [{"checkRuns": {"pageInfo": {"hasNextPage": more_runs},
+                                         "nodes": [{"completedAt": t} for t in runs]}}]}}}]}}
+
+
+def test_an_approval_after_the_merge_does_not_hide_the_one_before_it():
+    fake = _blocker_fake()
+    for pr in fake.repos["web"]["prs"][:12]:  # a second approval after each merge
+        pr["approvals"] = [pr["approved"], pr["merged"] + timedelta(hours=1)]
+    c = wg.Client(budget=400, runner=fake, graphql=fake.graphql, progress=lambda s: None)
+    C = col.Collector(c, fake.account, WINDOW)
+    led = C.run(F.one_repo(C), col.plan_card_share(c.remaining()))
+    assert we.ci_blocker(led)["measured"] == 12  # the approval before the merge still counts
+
+
+def test_a_pr_whose_check_runs_were_not_all_read_has_no_ci_finish():
+    for more in ({"more_suites": True}, {"more_runs": True}):
+        n = _blocker_node(["2026-03-01T10:00:00Z"], ["2026-03-01T11:00:00Z"], **more)
+        assert col._blocker_times(n)[1] is None  # the last run to finish may be on the unread page
+
+
 def test_method_names_branch_signals_only_when_the_ledger_searched_them():
     fake = _pr_fake()
     c = wg.Client(budget=400, runner=fake, progress=lambda s: None)
@@ -2149,6 +2214,19 @@ def test_the_story_shows_only_the_figures_the_cards_tiles_kept():
     dropped = [k for k, lab in kicker.items() if lab.upper() not in card.upper()]
     assert dropped, "the fixture must overflow the card's rows"
     assert not set(dropped) & set(keys), (dropped, keys)
+
+
+def test_the_story_tells_ci_as_the_last_thing_left_right_after_the_wait():
+    c = _full_card()
+    assert "ci-last" not in [s["key"] for s in story.screens(c, "acme", "2026")]
+    c["ci_blocker"] = {"read": 50, "measured": 12, "blocked": 8, "pct": 66, "median_min": 30.0}
+    ss = story.screens(c, "acme", "2026")
+    keys = [s["key"] for s in ss]
+    assert "per-pr" not in keys, keys  # the runs-per-PR screen gave its place to this one
+    assert keys.index("ci-last") == keys.index("wait") + 1, keys
+    s = ss[keys.index("ci-last")]
+    assert "66%" in s["body"] and s["metric"] == "Merges where CI was the last thing left"
+    assert s["sub"].startswith("8 of 12 approved PRs, CI finished a median of 30") and "after the last approval" in s["sub"]
 
 
 def test_the_story_script_keeps_controls_focus_holds_counts_and_print_right():

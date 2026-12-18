@@ -61,7 +61,7 @@ def _screen(key: str, tease: str, body: str, sub: str = "", art: str = "", metri
 
 
 # Screens whose figure is one of the card's own (the others are the story's alone)
-CARD_KEYS = ("prs", "per-pr", "wait", "minutes", "runs", "day", "big-pr")
+CARD_KEYS = ("prs", "wait", "minutes", "runs", "day", "big-pr")
 
 
 def _bars(series: list, partial: set, label: bool = False) -> str:
@@ -110,13 +110,6 @@ TONES = ("light", "munsell", "black")  # the story's grounds, in turn: paper whi
 def _short(handle: Optional[str]) -> Optional[str]:
     """The repo's own name, from owner/name; None on an anonymous card."""
     return handle.split("/")[-1] if handle else None
-
-
-def _ticks(n: int) -> str:
-    """One square per run a merged PR set off, the first one outlined: the PR itself."""
-    # data-driven: --i staggers each square's pop
-    return ('<div class="ticks" aria-hidden="true">'
-            + "".join(f'<i style="--i:{i}"></i>' for i in range(n)) + '</div>')
 
 
 def _year(lit: int) -> str:
@@ -187,13 +180,6 @@ def screens(c: dict, handle: Optional[str], window_label: str, est: Optional[dic
         if op:
             prs["tag"], prs["org"] = f"@{op['login']}", True
         out.append(prs)
-        pp = (p or {}).get("per_pr")
-        if pp and pp[0] >= 1:
-            n = int(round(pp[0]))
-            out.append(_screen("per-pr", "Every PR brought company.", _fig(rend.per_pr_text(pp), most),
-                               esc(f"Every merged PR set off about {rend._count(f'{n:,}', 'workflow run')}."),
-                               _ticks(min(n, 96)) + f'<p class="cap"><span>One PR</span><span>{n:,} runs</span></p>',
-                               metric="CI runs per merged PR"))
         w = c.get("wait")
         if w:
             num, unit = rend._wait_text(w["hours"]).split(" ", 1)
@@ -205,6 +191,15 @@ def screens(c: dict, handle: Optional[str], window_label: str, est: Optional[dic
                                    "The median wait after a push, times pushes per merged PR."),
                                '<div class="pipe" aria-hidden="true"><span>push</span><b><i></i></b>'
                                '<span class="p1">green</span></div>', metric=f"{unit.capitalize()} of PR wait on CI"))
+    cb = c.get("ci_blocker")
+    if cb:
+        # the report's "last thing left" tile, told as the screen after the wait
+        wait = (f", CI finished a median of {rend.dur(cb['median_min'] * 60)} after the last approval"
+                if cb.get("median_min") is not None else "")
+        out.append(_screen("ci-last", "Approved, and still waiting.", _fig(f"{cb['pct']}%", most),
+                           esc(f"{cb['blocked']:,} of {cb['measured']:,} approved PRs{wait}."),
+                           '<div class="pipe" aria-hidden="true"><span>approved</span><b><i></i></b>'
+                           '<span class="p1">green</span></div>', metric="Merges where CI was the last thing left"))
     if m.get("minutes_total"):
         days = m["minutes_total"] / 1440
         # monthly holds averages a month: the year's jobs are the jobs a month times the months
@@ -566,13 +561,9 @@ font:600 3.4cqi/1 'Geist Mono',monospace;font-style:normal;color:var(--ink);whit
 .sbars .pkv.end{left:auto;right:0;translate:none}
 .sbars b,.sgrid b{font:500 10px/1 'Geist Mono',monospace;text-align:center;color:var(--soft)}
 .callout{display:flex;flex-direction:column;gap:.4cqh;margin:0 0 7cqh}
-.callout span,.cap,.duo span,.pipe{font:500 3.2cqi/1 'Geist Mono',monospace;letter-spacing:.12em;text-transform:uppercase}
+.callout span,.duo span,.pipe{font:500 3.2cqi/1 'Geist Mono',monospace;letter-spacing:.12em;text-transform:uppercase}
 .callout span{color:var(--soft)}
 .callout strong{font:700 8cqi/1 Afacad,sans-serif;color:var(--ink)}
-.ticks{display:grid;grid-template-columns:repeat(12,1fr);gap:1.4cqi}
-.ticks i{aspect-ratio:1;background:var(--ink)}
-.ticks i:first-child{outline:2px solid var(--ink);outline-offset:2px}
-.cap{display:flex;justify-content:space-between;margin:1.6cqh 0 0;color:var(--ink)}
 .pipe{display:flex;align-items:center;gap:3cqi;color:var(--soft)}
 .pipe b{flex:1;height:1.6cqh;background:color-mix(in srgb,var(--ink) 14%,transparent);position:relative;overflow:hidden}
 .pipe b i{position:absolute;inset:0;background:var(--acc);transform-origin:left}
@@ -659,7 +650,6 @@ color:#f4f7f8;background:transparent;border:0;box-shadow:0 0 0 1px rgb(244 247 2
 .scr.in .sart{animation:sin .7s var(--ease) both .8s}
 .scr.in .sbars .bar i{animation:sgrow .9s var(--ease) both;animation-delay:calc(.9s + var(--i) * 45ms)}
 .scr.in .sbars .pkv{animation:sin .5s var(--ease) both 1.6s}
-.scr.in .ticks i{animation:pop .25s cubic-bezier(.25,1,.5,1) both;animation-delay:calc(.9s + var(--i) * 18ms)}
 .scr.in .pipe b i{animation:grow 1.4s cubic-bezier(.25,1,.5,1) both 1s}
 .scr.in .yr .wipe,.scr.in .sgrid .wipe{animation:wipe 1.6s cubic-bezier(.25,1,.5,1) both .9s}
 .scr.in .sgrid .mo,.scr.in .sweek li{animation:sin .5s var(--ease) both;animation-delay:calc(.9s + var(--i) * 50ms)}
@@ -708,7 +698,6 @@ html.video.v45 .sgrid .g i{width:calc((100cqi - 200px) / 48)}
 html.video.v45 .slot{max-width:min(100%,calc((100cqh - 290px) * .75))}
 html.video .scr.in .sbars .bar i{animation-duration:.6s;animation-delay:calc(.5s + var(--i) * 30ms)}
 html.video .scr.in .sbars .pkv{animation-delay:1.1s}
-html.video .scr.in .ticks i{animation-delay:calc(.5s + var(--i) * 12ms)}
 html.video .scr.in .pipe b i{animation-duration:.9s;animation-delay:.6s}
 html.video .scr.in .yr .wipe,html.video .scr.in .sgrid .wipe{animation-duration:1s;animation-delay:.6s}
 html.video .scr.in .sgrid .mo,html.video .scr.in .sweek li,html.video .scr.in .sweek li.on{animation-delay:calc(.6s + var(--i) * 30ms)}

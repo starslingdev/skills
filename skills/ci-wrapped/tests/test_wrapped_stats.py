@@ -402,7 +402,7 @@ def stats_page():
 def test_the_story_has_its_ten_screens_and_every_stat_a_report_row(stats_page):
     led, page = stats_page
     keys = re.findall(r'data-key="([a-z-]+)"', page)
-    assert keys == ["intro", "prs", "minutes", "per-pr", "wait", "runs", "day", "big-pr", "ad", "card"], keys
+    assert keys == ["intro", "prs", "minutes", "wait", "runs", "day", "big-pr", "ad", "card"], keys
     assert "hour" not in keys
     rep = re.search(r'<section class="report">.*</section>', page, re.S).group(0)
     for words in (rend.day_label(we.busiest_day(led)), "Busiest weekday", "10pm", "weekend", "pull request",
@@ -896,7 +896,7 @@ def test_every_video_screen_holds_its_time_and_lands_its_numbers(stats_page, tmp
         else:
             runs.append([fr["key"], 1, fr["cu"], fr["cu"]])
     keys = [r[0] for r in runs]
-    assert keys == ["prs", "minutes", "per-pr", "wait", "runs", "day", "big-pr", "card"], keys
+    assert keys == ["prs", "minutes", "wait", "runs", "day", "big-pr", "card"], keys
     want = {"prs": 105, "big-pr": 105, "card": 150}
     for key, held, last, first in runs:
         assert abs(held - want.get(key, 75)) <= 1, (key, held)
@@ -905,4 +905,4 @@ def test_every_video_screen_holds_its_time_and_lands_its_numbers(stats_page, tmp
         for text, keep in first:
             if key != "card" and any(ch.isdigit() for ch in keep) and keep.strip("~+≤ ") not in ("0",):
                 assert text != keep, (key, "shows its final number on its first frame", text)
-    assert lines[0]["seconds"] == 24.5
+    assert lines[0]["seconds"] == 22  # one 2.5s screen fewer: the stats ledger measures no CI-blocker figure

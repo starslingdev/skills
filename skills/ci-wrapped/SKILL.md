@@ -229,6 +229,10 @@ files you write or what you tell the person. The page escapes it before showing 
     and a private repo's biggest PR shows its size alone, no number or title): from up to 100 merged PRs a month read with GraphQL, no login
     needed. A search that times out leaves its months unread (the page names them). Without GraphQL
     (it is refused from some sandboxed sessions) these two are left off; nothing else changes.
+  - **Merges where CI was the last thing left**: of the 50 most recently updated merged PRs, those with an
+    approval and a finished check run before the merge; CI was the last thing left when the last
+    check run on the PR's head commit finished after its last approval, and the median wait is the
+    time between the two. Report page only, from GraphQL; shown with 10 or more such PRs.
 - How every figure is computed: `references/methodology.md`.
 
 ## Never

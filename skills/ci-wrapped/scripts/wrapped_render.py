@@ -1099,6 +1099,17 @@ def _moments_section(c: dict) -> str:
         notes.append(f"<b>PR open to merge and the biggest PR</b>: from {ps['read']:,} merged PRs read with GitHub "
                      f"search, {pr_months_note(ps)}, so the median is not only the last month's. The biggest "
                      "PR is the one with the most lines added and deleted among those read.")
+    cb = c.get("ci_blocker")
+    if cb:
+        wait = (f" · a median of {dur(cb['median_min'] * 60)} after the last approval"
+                if cb.get("median_min") is not None else "")
+        tiles.append(_stat(f"{cb['pct']}%", "Merges where CI was the last thing left",
+                           f"{cb['blocked']:,} of {cb['measured']:,} approved PRs{wait}"))
+        notes.append(f"<b>CI as the last thing left</b>: of {cb['read']:,} recently updated merged PRs, the "
+                     f"{cb['measured']:,} with an approval and a finished check run before the merge. CI was the "
+                     "last thing left when the last check run on the PR's head commit finished after its last "
+                     "approval; the wait is the time between the two. A PR merged without an approval is "
+                     "not counted.")
     if not tiles:
         return ""
     return ('<h2>Moments from the year</h2><div class="rstats">' + "".join(tiles) + "</div>"
@@ -1425,8 +1436,10 @@ td:nth-child(n+2){font-family:'Geist Mono',monospace;font-size:13px}
 .kv td{text-align:right}
 .small,.method{font-size:13px;color:var(--dim)}
 /* the year's moments: a number, its metric's name right under it in large type, then a detail line */
-.rstats{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:1px;margin:18px 0;
+.rstats{display:grid;grid-template-columns:1fr;gap:1px;margin:18px 0;
 background:var(--line);box-shadow:0 0 0 1px var(--line)}
+@media(min-width:640px){.rstats{grid-template-columns:repeat(3,1fr)}
+.rstats>:last-child:nth-child(3n+1){grid-column:1/-1}.rstats>:last-child:nth-child(3n+2){grid-column:span 2}}
 .rstat{display:flex;flex-direction:column;padding:16px 16px 14px;background:var(--bg)}
 .rnum{font:700 clamp(34px,4.4vw,44px)/.95 Afacad,sans-serif;letter-spacing:-.015em;color:var(--ink);white-space:nowrap}
 .rnum .mk{font-style:normal;font-size:.55em;vertical-align:.5em;margin:0 .04em;color:var(--teal)}
