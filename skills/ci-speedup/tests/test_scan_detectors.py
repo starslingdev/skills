@@ -10731,3 +10731,175 @@ def test_bun_shards_cut_by_recorded_timings_stay_quiet(tmp_path, command):
                     yaml.safe_dump({"on": "pull_request", "jobs": {"test": job}}))
     found = [f for f in _scan(tmp_path)["findings"] if f["pattern"] == "OPT25"]
     assert found == [], found
+
+
+@pytest.mark.parametrize(("event", "interval", "disabled", "fires"), [
+    ("pull_request", "10s", "", True),
+    ("pull_request", "5000ms", "", True),
+    ("pull_request", "4999ms", "", False),
+    ("pull_request", "1s", "", False),
+    ("pull_request", "${{ vars.HEALTH_INTERVAL }}", "", False),
+    ("pull_request", "10s", " --no-healthcheck", False),
+    ("push", "10s", "", False),
+])
+def test_opt17_detects_literal_service_poll_intervals(tmp_path, event, interval, disabled, fires):
+    _write_workflow(tmp_path, "ci.yml", f"""
+on: {event}
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgres:16
+        options: --health-cmd "pg_isready" --health-interval={interval}{disabled}
+    steps:
+      - run: make test
+""")
+    hits = [f for f in _scan(tmp_path)["findings"] if f["pattern"] == "OPT17"]
+    assert bool(hits) is fires, "expected OPT17 for the slow service health interval"
+    if fires:
+        assert hits[0]["opt17_health_interval"]["source"] == "actions"
+
+
+@pytest.mark.parametrize(("interval", "flags", "disabled", "fires"), [
+    ("10s", "--wait", "", True),
+    ("1s", "--wait", "", False),
+    ("1m30s", "--wait", "", True),
+    ("10s", "-d", "", False),
+    ("10s", "--wait", "      disable: true\n", False),
+    ("10s", "--wait", "NONE", False),
+])
+def test_opt17_reads_the_healthcheck_used_by_compose_wait(
+        tmp_path, interval, flags, disabled, fires):
+    probe = "[NONE]" if disabled == "NONE" else '["CMD", "pg_isready"]'
+    disabled = "" if disabled == "NONE" else disabled
+    (tmp_path / "compose.yaml").write_text(f"""
+services:
+  db:
+    image: postgres:16
+    healthcheck:
+      test: {probe}
+      interval: {interval}
+{disabled}
+  unrelated:
+    image: redis
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 20s
+""")
+    _write_workflow(tmp_path, "ci.yml", f"""
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: docker compose up {flags} db
+""")
+    hits = [f for f in _scan(tmp_path)["findings"] if f["pattern"] == "OPT17"]
+    assert bool(hits) is fires, "expected OPT17 for the selected Compose healthcheck"
+    if fires:
+        assert hits[0]["opt17_health_interval"]["source"] == "compose"
+
+
+@pytest.mark.parametrize("prelude", [
+    "cd integration",
+    "pushd integration",
+    "cd integration && make prepare",
+])
+def test_opt17_compose_wait_after_a_directory_change_stays_quiet(tmp_path, prelude):
+    # The step leaves the working directory before `up --wait`, so the root
+    # compose.yaml (10s) is not the file Compose reads; integration/compose.yaml
+    # (1s) is. Reading the root file would flag an interval the job never uses.
+    for where, interval in ((tmp_path, "10s"), (tmp_path / "integration", "1s")):
+        where.mkdir(exist_ok=True)
+        (where / "compose.yaml").write_text(f"""
+services:
+  db:
+    image: postgres:16
+    healthcheck:
+      test: ["CMD", "pg_isready"]
+      interval: {interval}
+""")
+    _write_workflow(tmp_path, "ci.yml", f"""
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          {prelude}
+          docker compose up --wait db
+""")
+    hits = [f for f in _scan(tmp_path)["findings"] if f["pattern"] == "OPT17"]
+    assert hits == [], "OPT17 read a Compose file the step had already left"
+
+
+def test_opt17_interval_without_a_probe_command_stays_quiet(tmp_path):
+    # postgres and redis ship no image HEALTHCHECK. An interval with no
+    # probe command schedules nothing, so there is no slow probe to report.
+    (tmp_path / "compose.yaml").write_text("""
+services:
+  db:
+    image: postgres:16
+    healthcheck:
+      interval: 10s
+""")
+    _write_workflow(tmp_path, "ci.yml", """
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      cache:
+        image: redis:7
+        options: --health-interval 10s --health-retries 5
+    steps:
+      - run: docker compose up --wait db
+""")
+    hits = [f for f in _scan(tmp_path)["findings"] if f["pattern"] == "OPT17"]
+    assert hits == [], "OPT17 reported a health interval with no probe command"
+
+
+@pytest.mark.parametrize("variant", [
+    "control", "compose-file-env", "dotenv", "override-file", "profiled-service",
+    "repeated-interval",
+])
+def test_opt17_withholds_compose_and_service_inputs_it_cannot_resolve(tmp_path, variant):
+    # Each variant leaves Compose or Docker free to use a value the file does
+    # not show, so only the control may fire.
+    profiles = "    profiles: [db]\n" if variant == "profiled-service" else ""
+    (tmp_path / "compose.yaml").write_text(f"""
+services:
+  db:
+    image: postgres:16
+{profiles}    healthcheck:
+      test: ["CMD", "pg_isready"]
+      interval: 10s
+""")
+    if variant == "dotenv":
+        (tmp_path / ".env").write_text("COMPOSE_FILE=other.yaml\n")
+    if variant == "override-file":
+        (tmp_path / "compose.override.yaml").write_text(
+            "services:\n  db:\n    healthcheck:\n      interval: 1s\n")
+    env = ("    env:\n      COMPOSE_FILE: other.yaml\n"
+           if variant == "compose-file-env" else "")
+    second = " --health-interval 1s" if variant == "repeated-interval" else ""
+    _write_workflow(tmp_path, "ci.yml", f"""
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+{env}    services:
+      cache:
+        image: redis:7
+        options: --health-cmd "redis-cli ping" --health-interval 10s{second}
+    steps:
+      - run: docker compose up --wait
+""")
+    hits = [f for f in _scan(tmp_path)["findings"] if f["pattern"] == "OPT17"]
+    sources = sorted(f["opt17_health_interval"]["source"] for f in hits)
+    expected = {
+        "control": ["actions", "compose"],
+        "repeated-interval": ["compose"],
+    }.get(variant, ["actions"])
+    assert sources == expected, f"OPT17 used an input it cannot resolve: {variant}"
