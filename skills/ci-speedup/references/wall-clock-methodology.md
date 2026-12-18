@@ -83,6 +83,21 @@ wall-clock  ≈  entry-gate  +  max(parallel jobs)  +  joiner  +  scheduling ove
 
 ### Define these terms in the report's Methodology section
 
+The **required-check ladder** compares up to three checks by median finish
+time on the same complete PR sample. Each time is relative to the earliest
+required check start on that PR. The table gives the gap to the previous
+check and the share of this sample on which each check finished last,
+including ties. Checks outside the required dependency graph appear in a
+separate line when they typically finish after the last required check on the
+same PRs. They stay outside the merge-wait projection.
+
+When the existing joint-scenario evidence establishes independent concurrent
+checks, an individual change can take at most the median finish gap from the
+current last required check to its successor. The report gives the raw
+estimate separately and retains any tighter existing bound. This is a
+single-check comparison. Serial dependencies, incomplete required cohorts or
+changes that move multiple jobs need their existing sizing models.
+
 | Term | Definition |
 | --- | --- |
 | **Long pole** | The slowest parallel job in a run. **It rotates run-to-run** — sample several runs and show which job is last in each (it is rarely the same one every time). |

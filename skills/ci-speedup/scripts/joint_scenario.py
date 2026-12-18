@@ -72,6 +72,10 @@ CONCURRENCY_TOLERANCE_S = 5.0
 #: precision so a block is never crowned on a difference the reader cannot see.
 DISPLAY_DECIMALS = 0
 
+REQUIRED_LADDER_MAX_CHECKS = 3
+REQUIRED_LADDER_TIE_MIN_S = 10
+REQUIRED_LADDER_TIE_FRACTION = 0.10
+
 #: Fields that are already-capped or already-aggregated savings stamps. None of
 #: them is a per-observation local duration reduction, so none may be declared
 #: as an effect's `reduction_basis`.
@@ -263,6 +267,35 @@ def median(values: Iterable[float]) -> float:
     """Plain median. Exported so callers and tests share one definition and
     nobody re-derives a 'median' that is really a mean or a p50 of a p50."""
     return float(statistics.median(list(values)))
+
+
+def required_finish_ladder(
+    finishes: Iterable[Mapping[str, float]], required: set[str], optional: set[str],
+) -> dict[str, Any] | None:
+    """Compare checks on the same complete PR sample from one config era."""
+    sample = [row for row in finishes if required <= row.keys()]
+    if not required or not sample:
+        return None
+    medians = {name: round(median(row[name] for row in sample), 1) for name in required}
+    last = [max(row[name] for name in required) for row in sample]
+    ordered = sorted(medians, key=lambda name: (-medians[name], name))
+    checks = []
+    for index, name in enumerate(ordered[:REQUIRED_LADDER_MAX_CHECKS]):
+        checks.append({
+            "check": name, "median_finish_s": medians[name],
+            "gap_s": (round(medians[ordered[index - 1]] - medians[name], 1)
+                      if index else None),
+            "last_n": sum(row[name] == end for row, end in zip(sample, last)),
+        })
+    late = []
+    for name in sorted(optional):
+        differences = [row[name] - end for row, end in zip(sample, last) if name in row]
+        if differences and (gap := round(median(differences), 1)) > 0:
+            late.append({"check": name, "median_after_required_s": gap, "observed_n": len(differences)})
+    tied = len(checks) >= 2 and checks[1]["gap_s"] < max(
+        REQUIRED_LADDER_TIE_MIN_S, checks[0]["median_finish_s"] * REQUIRED_LADDER_TIE_FRACTION)
+    return {"checks": checks, "sample_n": len(sample), "tied": tied,
+            "late_optional": sorted(late, key=lambda row: (-row["median_after_required_s"], row["check"]))}
 
 
 def _display(value: float) -> float:

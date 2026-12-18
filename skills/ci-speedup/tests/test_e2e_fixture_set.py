@@ -5731,3 +5731,54 @@ def test_test_schema_snapshot_reads_the_sql_where_it_runs(
             "task_runner": {"tool": "nx"}}
     fact = _schema_dedicated(monkeypatch, tmp_path, leaf)
     assert fact is not None and fact["snapshot_input"] == expected
+
+
+def test_required_check_ladder_ties_cap_savings_and_exclude_optional_tail(
+        monkeypatch, tmp_path):
+    fixture = _bimodal_gate_fixture(tmp_path, durations=[104] * 8)
+    workflow = fixture / "workflows" / "ci.yml"
+    workflow.write_text(workflow.read_text().replace(
+        "      - run: npm test",
+        "      - run: docker compose up -d db\n      - run: sleep 30\n      - run: npm test")
+        + """  optional-tail:
+    runs-on: ubuntu-latest
+    steps:
+      - run: npm run integration
+""")
+    path = fixture / "responses.json"
+    recorded = json.loads(path.read_text())
+    for index, run in enumerate(recorded["workflows"][0]["runs"]):
+        run["run_attempt"] = 1
+        started = datetime.fromisoformat(run["created_at"])
+        sibling_end = (started + timedelta(seconds=100)).isoformat()
+        optional_end = (started + timedelta(seconds=180)).isoformat()
+        run["updated_at"] = optional_end
+        gate, sibling = recorded["jobs"][str(run["id"])]
+        sibling["completed_at"] = sibling_end
+        sibling["steps"][0]["completed_at"] = sibling_end
+        records = recorded["checks"][run["head_sha"]]
+        records[1]["completed_at"] = sibling_end
+        records.append(dict(records[1], name="optional-tail", completed_at=optional_end))
+        recorded["jobs"][str(run["id"])].append(dict(
+            sibling, id=9000 + index, name="optional-tail", completed_at=optional_end,
+            steps=[dict(sibling["steps"][0], completed_at=optional_end)]))
+    path.write_text(json.dumps(recorded))
+    out = tmp_path / "ladder-run"
+    out.mkdir()
+    doc, report, checks = run_fixture(fixture, monkeypatch, out)
+    assert "tied poles" in report, "the required checks finish four seconds apart"
+    assert doc["pr_critical_path"]["critical_path_check"] == "gate"
+    assert [line for line in report.splitlines() if "Non-required checks that end after the required set" in line
+            and "optional-tail" in line], "show the slow optional check outside the merge gate"
+    assert not any("optional-tail" in line and "Long pole" in line for line in report.splitlines())
+    [finding] = [f for f in doc["findings"] if f["pattern"] == "OPT17"]
+    assert finding["required_check_saving"]["cap_s"] == 4
+    assert 0 < finding["wall_clock_p50_s"] <= 4
+    assert "Raw step saving" in report and "Realizable merge-wait saving" in report
+    assert [check for check in checks if not check.skipped and not check.ok] == []
+    findings_path = out / fixture.name / "findings.json"
+    mutant = report.replace("Realizable merge-wait saving: 4.0s",
+                            "Realizable merge-wait saving: 5.0s")
+    assert mutant != report
+    rejected = vr.check_required_check_ladder(mutant, findings_path)
+    assert not rejected.ok, "accepted a realizable saving above the four-second cap"
