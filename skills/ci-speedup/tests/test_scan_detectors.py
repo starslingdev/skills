@@ -10858,3 +10858,48 @@ jobs:
 """)
     hits = [f for f in _scan(tmp_path)["findings"] if f["pattern"] == "OPT17"]
     assert hits == [], "OPT17 reported a health interval with no probe command"
+
+
+@pytest.mark.parametrize("variant", [
+    "control", "compose-file-env", "dotenv", "override-file", "profiled-service",
+    "repeated-interval",
+])
+def test_opt17_withholds_compose_and_service_inputs_it_cannot_resolve(tmp_path, variant):
+    # Each variant leaves Compose or Docker free to use a value the file does
+    # not show, so only the control may fire.
+    profiles = "    profiles: [db]\n" if variant == "profiled-service" else ""
+    (tmp_path / "compose.yaml").write_text(f"""
+services:
+  db:
+    image: postgres:16
+{profiles}    healthcheck:
+      test: ["CMD", "pg_isready"]
+      interval: 10s
+""")
+    if variant == "dotenv":
+        (tmp_path / ".env").write_text("COMPOSE_FILE=other.yaml\n")
+    if variant == "override-file":
+        (tmp_path / "compose.override.yaml").write_text(
+            "services:\n  db:\n    healthcheck:\n      interval: 1s\n")
+    env = ("    env:\n      COMPOSE_FILE: other.yaml\n"
+           if variant == "compose-file-env" else "")
+    second = " --health-interval 1s" if variant == "repeated-interval" else ""
+    _write_workflow(tmp_path, "ci.yml", f"""
+on: pull_request
+jobs:
+  test:
+    runs-on: ubuntu-latest
+{env}    services:
+      cache:
+        image: redis:7
+        options: --health-cmd "redis-cli ping" --health-interval 10s{second}
+    steps:
+      - run: docker compose up --wait
+""")
+    hits = [f for f in _scan(tmp_path)["findings"] if f["pattern"] == "OPT17"]
+    sources = sorted(f["opt17_health_interval"]["source"] for f in hits)
+    expected = {
+        "control": ["actions", "compose"],
+        "repeated-interval": ["compose"],
+    }.get(variant, ["actions"])
+    assert sources == expected, f"OPT17 used an input it cannot resolve: {variant}"
