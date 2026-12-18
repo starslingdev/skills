@@ -166,8 +166,9 @@ files you write or what you tell the person. The page escapes it before showing 
   `owner/name REPO`. When GraphQL does not answer, or the owner's counts are the repo's own, the card and the
   screen count the repo and the title stays the repo. An anonymous card counts the repo. CI runs per PR is pull-request runs over merged PRs; past the cap it is marked `~`, from
   the share of sampled runs a pull request started. Runner minutes a month are marked `~`: scaled
-  from the sampled runs' job timings, shown only when the samples cover at least 80% of runs. The agent share is a floor:
-  PRs authored by a coding agent's GitHub App or carrying the Claude Code footer, each counted once.
+  from the sampled runs' job timings, shown only when the samples cover at least 80% of runs. The agent share counts
+  PRs authored by a coding agent's GitHub App, on a branch an agent names (`codex/`, `cursor/`,
+  `copilot/`), or carrying the Claude Code footer, each counted once.
 - The card's power level is a fixed band on the window's merged PRs: Launchpad (under 50),
   Liftoff (50+), Orbit (150+), Supersonic (400+), Hyperdrive (1,000+), Warp Speed (2,500+),
   Lightspeed (6,000+), Hyperspace (12,000+), Singularity (20,000+). It is a band on the count, never a rank: do not describe it as a
