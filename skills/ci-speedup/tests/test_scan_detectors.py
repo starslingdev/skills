@@ -10773,3 +10773,17 @@ jobs:
     assert "not measured" in finding["runner_min_unsized_reason"]
     assert finding.get("runner_min_saving") is None
     assert not finding.get("wall_clock_p50_s")
+
+
+@pytest.mark.parametrize("condition", ["false", "${{ false }}"])
+def test_opt88_bun_skips_a_disabled_step(tmp_path, condition):
+    _write_workflow(tmp_path, "ci.yml", f"""
+on: pull_request
+jobs:
+  tests:
+    runs-on: ubuntu-latest-4-cores
+    steps:
+      - if: {condition}
+        run: bun test
+""")
+    assert _finding(_scan(tmp_path), "OPT88") is None
