@@ -1430,8 +1430,10 @@ td:nth-child(n+2){font-family:'Geist Mono',monospace;font-size:13px}
 .kv td{text-align:right}
 .small,.method{font-size:13px;color:var(--dim)}
 /* the year's moments: a number, its metric's name right under it in large type, then a detail line */
-.rstats{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:1px;margin:18px 0;
+.rstats{display:grid;grid-template-columns:1fr;gap:1px;margin:18px 0;
 background:var(--line);box-shadow:0 0 0 1px var(--line)}
+@media(min-width:640px){.rstats{grid-template-columns:repeat(3,1fr)}
+.rstats>:last-child:nth-child(3n+1){grid-column:1/-1}.rstats>:last-child:nth-child(3n+2){grid-column:span 2}}
 .rstat{display:flex;flex-direction:column;padding:16px 16px 14px;background:var(--bg)}
 .rnum{font:700 clamp(34px,4.4vw,44px)/.95 Afacad,sans-serif;letter-spacing:-.015em;color:var(--ink);white-space:nowrap}
 .rnum .mk{font-style:normal;font-size:.55em;vertical-align:.5em;margin:0 .04em;color:var(--teal)}
