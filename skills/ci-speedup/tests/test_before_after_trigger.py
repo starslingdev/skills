@@ -946,3 +946,55 @@ def test_default_branch_sampling_maps_squash_merge_and_stops_at_a_gap():
     })
     cohorts = client.default_branch_cohorts("o/r", "fix", 3)
     assert [cohort["head_sha"] for cohort in cohorts] == ["merge"]
+
+
+def test_default_branch_only_cache_defers_topic_runs_and_reuses_post_merge_window(tmp_path):
+    class CacheSeedClient(FakeClient):
+        merged = False
+
+        def merged_on_default_branch(self, repo, head):
+            return self.merged and head == "fix"
+
+        def completed_cohort(self, repo, head, branch=None):
+            raise AssertionError("a topic cohort cannot warm a default-branch cache")
+
+        def default_branch_cohorts(self, repo, after_head, limit):
+            assert after_head == "fix"
+            assert limit == 3
+            return [_cohort(f"merge-{n}", f"merge-{n}") for n in (1, 2, 3)]
+
+    client = CacheSeedClient()
+    first = _invoke(tmp_path, client, default_branch_cache=True)
+    assert first["status"] == "unverifiable-before-merge"
+    assert first["verdict"] is None
+    assert "--verify-default-branch-cache" in first["resume_command"]
+    assert "unverifiable before merge" in " ".join(
+        event[1] for event in client.events if isinstance(event, tuple))
+    assert client.reruns == 0
+    client.merged = True
+    client.head = None  # A deleted topic branch still has its saved anchor.
+    result = _invoke(tmp_path, client, default_branch_cache=True)
+    assert result["status"] == "complete"
+    assert result["sample_count"] == 3
+    assert client.reruns == 0
+
+
+def test_default_branch_cache_merge_receipt_requires_exact_head_and_target():
+    class ReceiptClient(GhVerificationClient):
+        def __init__(self, data):
+            self.data = data
+
+        def _api(self, endpoint, *, method="GET"):
+            assert method == "GET"
+            if endpoint == "repos/o/r":
+                return {"default_branch": "main"}
+            assert endpoint == "repos/o/r/commits/fix/pulls"
+            return self.data
+
+    receipt = {"merged_at": "2026-11-08T00:00:00Z", "merge_commit_sha": "merged",
+               "head": {"sha": "fix"}, "base": {"ref": "main"}}
+    assert ReceiptClient([receipt]).merged_on_default_branch("o/r", "fix") is True
+    for change in ({"head": {"sha": "previous"}}, {"base": {"ref": "release"}},
+                   {"merged_at": None}):
+        assert ReceiptClient([receipt | change]).merged_on_default_branch("o/r", "fix") is False
+    assert ReceiptClient(None).merged_on_default_branch("o/r", "fix") is None

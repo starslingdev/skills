@@ -6,8 +6,10 @@ import json
 import math
 import os
 import re
+import shlex
 import statistics
 import subprocess
+import sys
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -236,6 +238,7 @@ def advance_verification(
     context_path: Any,
     changed_files: list[str],
     cache_sensitive: bool = False,
+    default_branch_cache: bool = False,
     environ: dict[str, str] | None = None,
     emit: Any = print,
 ) -> dict[str, Any]:
@@ -258,6 +261,7 @@ def advance_verification(
     if target_runs == 0:
         return {"status": "disabled", "verdict": None}
 
+    cache_sensitive = cache_sensitive or default_branch_cache
     context_file = Path(context_path)
     baseline_path = Path(baseline_artifact)
     try:
@@ -294,6 +298,8 @@ def advance_verification(
         "target_runs": target_runs,
         "variance_pct": variance_pct,
     }
+    if default_branch_cache:
+        static_binding["default_branch_cache"] = True
     static_matches = all(saved_binding.get(key) == value
                          for key, value in static_binding.items())
     is_default = getattr(client, "is_default_branch", None)
@@ -407,7 +413,7 @@ def advance_verification(
                        "discarded_moved_head": False})
 
     initial = saved.get("initial") if same_binding else None
-    if not isinstance(initial, dict):
+    if not default_branch_cache and not isinstance(initial, dict):
         initial = client.completed_cohort(repo, head, branch)
     samples = (list(saved.get("samples") or []) if same_binding else [])
     if not samples and isinstance(initial, dict):
@@ -433,7 +439,30 @@ def advance_verification(
         context.update(log_budget_receipt())
         write_context(context)
 
-    if initial is None:
+    if default_branch_cache and not on_default_branch:
+        merged = client.merged_on_default_branch(repo, head)
+        if merged is not True:
+            persist()
+            command = shlex.join([
+                sys.executable, str(Path(__file__).with_name("run.py")), "--root", ".",
+                "--repo", repo, "--out", str(baseline_path.resolve()),
+                "--verify-branch", branch, "--verify-context", str(context_file.resolve()),
+                "--verify-default-branch-cache",
+                *(arg for path in changed_files for arg in ("--verify-changed-file", path)),
+            ])
+            if merged is False:
+                emit("This cache is unverifiable before merge. Verify it with the post-merge window.")
+            else:
+                emit("Could not confirm a merge into the default branch. Verification needs "
+                     "the post-merge window.")
+            emit("Resume after merge: " + command)
+            return finish({
+                "status": "unverifiable-before-merge" if merged is False else "merge-unconfirmed",
+                "head_sha": head, "sample_count": 0, "verdict": None,
+                "resume_command": command,
+            })
+
+    if initial is None and not default_branch_cache:
         persist()
         return finish({"status": "waiting-for-first-cohort", "head_sha": head,
                        "verdict": None})
@@ -968,6 +997,22 @@ class GhVerificationClient:
         return self._cohort(repo, head, runs,
                             identity=f"{head}:rerun:{attempt}",
                             expected_workflows=expected)
+
+    def merged_on_default_branch(self, repo: str, head: str) -> bool | None:
+        info = self._api(f"repos/{repo}")
+        branch = info.get("default_branch") if isinstance(info, dict) else None
+        if not branch:
+            return None
+        pulls = self._api(f"repos/{repo}/commits/{quote(head, safe='')}/pulls")
+        if not isinstance(pulls, list):
+            return None
+        return any(
+            isinstance(pull, dict) and pull.get("merged_at")
+            and (pull.get("base") or {}).get("ref") == branch
+            and (pull.get("head") or {}).get("sha") == head
+            and pull.get("merge_commit_sha")
+            for pull in pulls
+        )
 
     def default_branch_cohorts(self, repo: str, after_head: str,
                                limit: int) -> list[dict[str, Any]]:

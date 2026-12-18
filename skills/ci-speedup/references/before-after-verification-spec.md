@@ -378,6 +378,22 @@ Phase 7 becomes eligible when all of the following hold:
 During an ongoing authorized fix session, continue automatically when those facts
 become available — that is Decision 4's automatic behavior, with the cost line.
 
+### Caches that can only be seeded on the default branch
+
+When the change introduces or relies on a cache whose key or save runs only
+on the default branch, use `--verify-default-branch-cache` in phase 7. Use the
+cache-seeding analysis (OPT96) to locate the related save and restore paths,
+and confirm the land-only condition in the changed workflow before setting
+the flag. A proposed save path or an unreadable condition is insufficient
+proof that the change uses such a cache.
+
+The verifier binds the branch head and, until it can see that exact head merged
+into the default branch, reports that the cache cannot be verified. It prints
+the command to resume with the same baseline and context. The deferred path submits no reruns or dispatches and adds no runner minutes. The context retains the head if the topic branch is deleted after
+merge. After merge the existing three-distinct-default-push path supplies
+the observations. Until then, any estimate remains projected; #611 will give
+such rows a distinct presentation in its PR waterfall.
+
 ### Resume after the session ends
 
 If the session ends before verification completes, a **later invocation can
