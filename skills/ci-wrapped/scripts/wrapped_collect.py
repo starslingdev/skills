@@ -86,7 +86,7 @@ GQL_SUITES = ("query($ids: [ID!]!) { rateLimit { cost remaining } nodes(ids: $id
               + _CHECK_RUNS.format(after="") + " } } }")
 GQL_SUITE_PAGE = ("query($id: ID!, $after: String!) { rateLimit { cost remaining } node(id: $id) { id "
                   "... on CheckSuite { " + _CHECK_RUNS.format(after=", after: $after") + " } } }")
-PR_RESERVE = 31           # 12 monthly merged-PR + 12 opened-PR searches + 7 agent-signal searches (REST; GraphQL: 1)
+PR_RESERVE = 34           # 12 monthly merged-PR + 12 opened-PR searches + 10 agent-signal searches (REST; GraphQL: 1)
 REPOS_PER_SEARCH = 20     # repo: qualifiers per search query (they OR together)
 # Agent signals, each confirmed on real merged PRs (2026-12-15): the GitHub App
 # logins coding agents open PRs as, and the footer Claude Code writes into a PR
@@ -94,13 +94,17 @@ REPOS_PER_SEARCH = 20     # repo: qualifiers per search query (they OR together)
 # older claude.ai/code link). GitHub search drops the emoji and the link when it
 # matches a phrase (checked 2026-12-15: adding any part of the link to the phrase
 # matches none of the PRs that carry the footer), so the search is the footer's
-# words, and a PR body that quotes them in prose also counts. Codex opens PRs as the person who asked, with no fixed marker, so it is
-# not counted. The two searches are disjoint (the body search excludes these
-# authors), so their counts add.
+# words, and a PR body that quotes them in prose also counts. Codex, and Cursor and
+# Copilot when they open PRs under the person's account, name their branches with a
+# fixed prefix (`codex/`, `cursor/`, `copilot/`), the signal PR Arena counts them by;
+# a person who names a branch that way by hand is counted as the agent. The searches
+# are disjoint (each branch search excludes the app authors, the footer search
+# excludes the app authors and the branch prefixes), so their counts add.
 AGENT_APPS = ("copilot-swe-agent", "devin-ai-integration", "cursor", "claude", "google-labs-jules", "codegen-sh")
 AGENT_BODY = "Generated with Claude Code"
+AGENT_BRANCHES = ("codex/", "cursor/", "copilot/")
 AGENT_NAMES = {"copilot-swe-agent": "GitHub Copilot", "devin-ai-integration": "Devin", "cursor": "Cursor",
-               "claude": "Claude Code", "google-labs-jules": "Jules", "codegen-sh": "Codegen",
+               "codex/": "Codex", "cursor/": "Cursor", "copilot/": "GitHub Copilot", "claude": "Claude Code", "google-labs-jules": "Jules", "codegen-sh": "Codegen",
                "body": "Claude Code"}  # the GitHub App and the CLI's PR footer are both Claude Code
 MONTH_READS = 3            # a capped month's own read and its two halves, before any window
 SAMPLE_SHARE = 0.4         # of the allocation, held back from the card phase
@@ -907,13 +911,17 @@ class Collector:
         answers, else one REST search each."""
         scopes = self._pr_scopes()
         prs = self.ledger.setdefault("prs", {})
-        prs.update(scopes=scopes, months={}, opened_months={}, signals={"apps": list(AGENT_APPS), "body": AGENT_BODY})
+        prs.update(scopes=scopes, months={}, opened_months={}, signals={"apps": list(AGENT_APPS), "branches": list(AGENT_BRANCHES),
+                                                                           "body": AGENT_BODY})
         months = months_in(self.window)
         rng = f"merged:{wc.iso(self.window['start'])}..{wc.iso(self.window['end'])}"
-        # one search per signal, all disjoint (by author; the footer search excludes
-        # every agent author), so they rank the agents and add up to the total
+        # one search per signal, all disjoint (by author, then by branch prefix, then the
+        # footer with both excluded), so they rank the agents and add up to the total
         not_authors = " ".join(f"-author:app/{a}" for a in AGENT_APPS)
-        signals = [(a, f"author:app/{a}") for a in AGENT_APPS] + [("body", f'in:body "{AGENT_BODY}" {not_authors}')]
+        not_heads = " ".join(f"-head:{b}" for b in AGENT_BRANCHES)
+        signals = ([(a, f"author:app/{a}") for a in AGENT_APPS]
+                   + [(b, f"head:{b} {not_authors}") for b in AGENT_BRANCHES]
+                   + [("body", f'in:body "{AGENT_BODY}" {not_authors} {not_heads}')])
         groups = {}  # (kind, key) -> [query per scope]
         for key, ms, me in months:
             span = f"{wc.iso(ms)}..{wc.iso(me)}"

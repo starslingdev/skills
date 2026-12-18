@@ -964,8 +964,10 @@ def _prs_section(ledger: dict, c: dict) -> str:
             a = p["agents"]
             sig = ledger.get("prs", {}).get("signals") or {}
             apps = ", ".join(f"app/{x}" for x in sig.get("apps", []))
+            heads = ", ".join(sig.get("branches", []))
+            on_branch = f", on a branch named {esc(heads)}\u2026" if heads else ""
             out.append(f'<p>{_agent_pct(a)} of merged PRs ({esc(wc.display(a["count"]))}) were opened with a '
-                       f'coding agent: opened by one of {esc(apps)}, or carrying Claude Code\'s '
+                       f'coding agent: opened by one of {esc(apps)}{on_branch}, or carrying Claude Code\'s '
                        f'\u201c{esc(sig.get("body", ""))}\u201d footer. An agent that opens PRs under a '
                        "person's account without a marker is counted as a person.</p>")
             if a.get("top"):
@@ -1369,7 +1371,8 @@ def _method(ledger: dict, est: Optional[dict] = None, mask: Optional[dict] = Non
                      + ("; one or more named repos could not be searched, so PRs are left off the card."
                         if p.get("unsearchable") else ".")
                      + " Agent PRs: authored by a coding agent's GitHub App (Copilot, Devin, Cursor, Claude, "
-                     "Jules, Codegen) or carrying the Claude Code footer; each PR counted once, a floor.")
+                     "Jules, Codegen), on a branch an agent names (codex/, cursor/, copilot/), or carrying "
+                     "the Claude Code footer; each PR counted once.")
     return "<h2>Method and sources</h2><ul class=\"method\">" + "".join(f"<li>{i}</li>" for i in items if i) + "</ul>"
 
 

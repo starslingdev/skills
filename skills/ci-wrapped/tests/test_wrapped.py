@@ -829,10 +829,10 @@ def test_night_runs_make_the_night_shift():
 
 
 # ------------------------------------------------------- merged pull requests ---
-def _prs(n, start, days, author="someone", body="", seed=1):
+def _prs(n, start, days, author="someone", body="", seed=1, head=""):
     rng = random.Random(seed)
-    return [{"merged": start + timedelta(seconds=rng.randrange(days * 86400)), "author": author, "body": body}
-            for _ in range(n)]
+    return [{"merged": start + timedelta(seconds=rng.randrange(days * 86400)), "author": author, "body": body,
+             "head": head} for _ in range(n)]
 
 
 def _pr_fake():
@@ -858,8 +858,23 @@ def test_merged_prs_are_counted_per_month_and_agents_once():
     assert p["per_pr"] == (1000 / 505, wc.FLOOR)  # a floor over an exact count stays a floor
     assert rend.per_pr_text(p["per_pr"]) == "1.9+"  # rounded down, one decimal under 10
     searches = [u for u in fake.calls if u.startswith("search/")]
-    assert len(searches) == col.PR_RESERVE  # 12 merged + 12 opened months + 7 agent searches, one org: scope
+    assert len(searches) == col.PR_RESERVE  # 12 merged + 12 opened months + 10 agent searches, one org: scope
 
+
+
+def test_codex_prs_count_by_their_branch_prefix_once():
+    """Codex opens PRs under the person's account; its codex/ branch is the signal.
+    A codex/ PR that also carries the Claude Code footer counts once, as Codex."""
+    fake = _pr_fake()
+    jan = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    fake.repos["web"]["prs"] += (_prs(30, jan, 300, head="codex/fix-it", seed=7)
+                                 + _prs(3, jan, 300, head="codex/x", body="Generated with Claude Code", seed=8))
+    c = wg.Client(budget=400, runner=fake, progress=lambda s: None)
+    C = col.Collector(c, fake.account, WINDOW)
+    led = C.run(F.one_repo(C), col.plan_card_share(c.remaining()))
+    assert led["prs"]["agents"]["value"] == 138  # 105 as before + 33 on a codex/ branch
+    assert led["prs"]["by_agent"]["Codex"]["value"] == 33
+    assert led["prs"]["by_agent"]["Claude Code"]["value"] == 105
 
 def _opened_fake():
     """_pr_fake plus 80 PRs opened in the window and never merged, and 20 opened
