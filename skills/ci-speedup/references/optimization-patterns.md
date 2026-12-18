@@ -2408,6 +2408,55 @@ Public examples cut a detached-seed matrix under `-race` from 558.58 s to 297.99
 
 **Real-world example (mastra golden 2026-04-09)**: 37 `page.waitForTimeout()` calls across `packages/playground/e2e/tests/` totaling 65,500ms per full run. On E2E kitchen-sink (2,368 runs/mo × 65.5s/run) this is 2,585 min/mo. Initial detection required grepping `page.waitForTimeout` in the `packages/playground/e2e/` scope — looking only at `stores/*.test.ts` misses it entirely.
 
+#### Measured test timer cadence
+
+A test can wait on production heartbeats, leases or polling intervals
+without a sleep call in its own source. The drilled test step can expose
+this shape in a completed pytest duration table, Bun's native per-test
+output, or a Jest/Vitest JSON result printed in the log. Each comparison
+uses one invocation and one resolvable test file. At least three distinct
+test calls must align within 50 ms of integer multiples of the same
+observed cadence of at least one second, including one full interval
+and a longer multiple. Setup and teardown rows, replayed results, and
+unreadable paths do not supply that evidence.
+
+Use pytest 9.2.0 `--durations=0`, Bun 1.5.0's standard test reporter,
+Jest 30.5.2 `--json`, or Vitest 5.1.2 `--reporter=json` to capture the
+timings. Bun's ordinary reporter already prints per-test elapsed time.
+Those results measure elapsed time. They do not identify CPU time or
+prove which code waited. If the timing results are written to a JSON file,
+print that result in the captured test step to make it available to the
+audit. See the [pytest duration report](https://docs.pytest.org/en/stable/how-to/usage.html#profiling-test-execution-duration),
+[Bun reporters](https://bun.com/docs/test/reporters), [Jest CLI](https://jestjs.io/docs/cli#--json),
+and [Vitest JSON reporter](https://vitest.dev/guide/reporters#json-reporter).
+
+Inspect the named test file and its direct imports for interval, lease,
+timeout and poll constants of the observed size, including the equivalent
+in milliseconds. Treat matching source as a lead. Confirm the wait with
+a profile or a controlled timing comparison. Inject the clock or cadence
+for the affected tests, retaining the production default and deadline
+assertions. Reset test clock state after each test. No saving is credited
+before the proposed change is measured (#603).
+
+```json report-defaults-contract
+{
+  "opt19-timer-cadence-minimums": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt19_test_timer_cadence.py:MIN_MATCHED_TESTS": 3,
+      "detectors/opt19_test_timer_cadence.py:MIN_CADENCE_S": 1,
+      "detectors/opt19_test_timer_cadence.py:CADENCE_TOLERANCE_S": 0.05
+    }
+  },
+  "opt19-timer-cadence-display-cap": {
+    "decision": "rendered-row-caps",
+    "sources": {
+      "detectors/opt19_test_timer_cadence.py:_MAX_TESTS_SHOWN": 8
+    }
+  }
+}
+```
+
 ---
 
 ---

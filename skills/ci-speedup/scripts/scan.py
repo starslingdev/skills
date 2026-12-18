@@ -8813,7 +8813,7 @@ _DETECTORS = registered_mapping((
 # The pre-registry catalog, including declarative and manual rows. Remove an
 # old id when it is migrated. New ids are owned by their own module.
 _LEGACY_PATTERN_IDS = frozenset(
-    f"OPT{number}" for number in range(1, 115) if number not in (10, 13, 23, 67, 92, 95, 99))  # report-defaults: internal
+    f"OPT{number}" for number in range(1, 115) if number not in (10, 13, 19, 23, 67, 92, 95, 99))  # report-defaults: internal
 
 
 def validate_pattern_ownership(catalog_ids: set[str],
