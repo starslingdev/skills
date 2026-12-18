@@ -10898,3 +10898,30 @@ def test_opt78_all_skipped_run_keeps_its_startup_measurement():
         "======================== 2 skipped in 62.02s (0:01:02) =========================")
     leaf = bp._parse_log(log)
     assert leaf is not None and leaf["fix_key"] == "pytest-startup-collection", leaf
+
+
+def test_opt17_health_interval_is_never_cut_by_the_also_noticed_cap():
+    # An uncredited health-interval observation has no bill saving, so it ranks
+    # last. Past the cap it would fall into the "+N more" tail and its captured
+    # wait would never reach the reader.
+    many = [{"id": f"h{i}", "pattern": f"OPT{i + 1}", "title": f"Hygiene {i}",
+             "severity": "LOW", "workflow_file": ".github/workflows/ci.yml",
+             "line": 10 + i, "affected_jobs": [f"job{i}"], "evidence": "measured",
+             "runner_min_saving": 100.0 - i, "wall_clock_p50_s": 0.0}
+            for i in range(bp._ALSO_NOTICED_CAP + 1)]
+    health = {"id": "opt17-health", "pattern": "OPT17",
+              "title": "Service readiness may wait for a slow health probe",
+              "severity": "MEDIUM", "workflow_file": ".github/workflows/ci.yml",
+              "line": 5, "affected_jobs": ["test"],
+              "evidence": "The GitHub Actions service health probe is scheduled every 10s.",
+              "opt17_health_interval": {"source": "actions", "service": "db",
+                                        "interval_s": 10.0},
+              "wall_clock_p50_s": None, "runner_min_saving": None, "tier": 2,
+              "realization": "none",
+              "runner_min_unsized_reason": "a shorter health interval was not benchmarked",
+              "size_note": "runner-minute saving: unsized "
+                           "(a shorter health interval was not benchmarked)"}
+    lines, _n, _ = bp._also_noticed_block(many + [health], "u")
+    text = "\n".join(lines)
+    assert "health probe is scheduled every 10s" in text, text[-800:]
+    assert "more hygiene pattern(s)" in text

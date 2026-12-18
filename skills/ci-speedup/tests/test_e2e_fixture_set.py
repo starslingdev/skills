@@ -5793,6 +5793,7 @@ def test_service_health_interval_is_uncredited_on_the_real_pipeline(
     assert fact.get("example_ceiling_s") == ceiling
     assert finding["wall_clock_p50_s"] is None
     assert finding["runner_min_saving"] is None
+    assert finding.get("sizing_basis") not in {"measured", "modeled"}
     assert "shorter health interval was not benchmarked" in report
     assert [check for check in checks if not check.skipped and not check.ok] == []
     if ceiling is not None:
@@ -5826,3 +5827,24 @@ def test_opt17_readiness_wait_reads_the_final_second_of_the_step(healthy_at, exp
     observed = cr._opt17_readiness_wait(log, "db", start, finish)
     assert observed == (pytest.approx(expected) if expected is not None else None), (
         "a wait that ends inside the step's final whole second went unconfirmed")
+
+
+def _opt17_wait_log(lines):
+    return "\n".join(f"2026-01-01T{when}Z {text}" for when, text in lines)
+
+
+def test_opt17_readiness_wait_starts_at_the_first_pending_line_inside_the_step():
+    start = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+    finish = datetime(2026, 1, 1, 12, 0, 20, tzinfo=timezone.utc)
+    pending = "db service is starting, waiting 2 seconds before checking again."
+    log = _opt17_wait_log([
+        ("12:00:01.0000000", "##[group]Waiting for all services to be ready"),
+        ("12:00:01.0000000", pending),
+        ("12:00:04.0000000", pending),
+        ("12:00:11.0000000", "db service is healthy."),
+        ("12:00:11.0000000", "##[endgroup]"),
+    ])
+    assert cr._opt17_readiness_wait(log, "db", start, finish) == pytest.approx(10.0)
+    # The same group opened before the step began belongs to an earlier span.
+    later = start + timedelta(seconds=2)
+    assert cr._opt17_readiness_wait(log, "db", later, finish) is None
