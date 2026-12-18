@@ -195,6 +195,12 @@ PR_PAGE = 100
 PR_PART = 50
 PR_TRIES = 3
 PR_STATS_FAILS = 6         # failed requests in all before the PR reads stop
+# Whether CI was the last thing a merge waited on: the BLOCKER_PRS most recently merged
+# PRs of the window, BLOCKER_PART a GraphQL request, each with its last approval and the
+# finish times of the check runs on its head commit. GraphQL points only, no budget call.
+BLOCKER_PRS = 50
+BLOCKER_PART = 25
+BLOCKER_REQUESTS = 4       # requests at most, retries included
 # A repo's runs come from sling only when sling's count for the check month is
 # within max(COVERAGE_ABS runs, COVERAGE_REL of GitHub's count). The two sources
 # legitimately differ by a few runs: a run GitHub lists that never started a job
@@ -282,6 +288,19 @@ def months_in(window: dict) -> list:
         cur = nxt
     return out
 
+
+def _blocker_times(n: dict) -> list:
+    """[last approval, last check run finished, merged], each before the merge or None:
+    a review or a check run that came after the merge is not what the merge waited on."""
+    merged = n["mergedAt"]
+    approvals = [r.get("submittedAt") for r in ((n.get("reviews") or {}).get("nodes") or [])
+                 if isinstance(r, dict) and r.get("submittedAt") and r["submittedAt"] <= merged]
+    done = [cr.get("completedAt")
+            for c in ((n.get("commits") or {}).get("nodes") or []) if isinstance(c, dict)
+            for su in ((((c.get("commit") or {}).get("checkSuites")) or {}).get("nodes") or []) if isinstance(su, dict)
+            for cr in ((su.get("checkRuns") or {}).get("nodes") or [])
+            if isinstance(cr, dict) and cr.get("completedAt") and cr["completedAt"] <= merged]
+    return [max(approvals) if approvals else None, max(done) if done else None, merged]
 
 class Collector:
     def __init__(self, client, account: str, window: dict,
@@ -2147,6 +2166,44 @@ class Collector:
         self.progress(f"counted {len(kept)} days for the week's shape ({self.c.spent} calls so far)")
 
     # --- phase 2d: PR open-to-merge times and sizes (GraphQL only) -----------
+    def ci_blocker(self) -> None:
+        """For the BLOCKER_PRS most recently merged PRs of the window: when each merged, its
+        last approval before the merge, and when the last check run on its head commit
+        finished before the merge. Only those three times are kept: never a title, number,
+        author or check name. Without GraphQL, or when no request answers, nothing is kept."""
+        if not self.c.gql_available():
+            return
+        scopes = (self.ledger.get("prs") or {}).get("scopes") or self._pr_scopes()
+        if not scopes:
+            return
+        rng = f"merged:{wc.iso(self.window['start'])}..{wc.iso(self.window['end'])}"
+        query = ("query($q: String!, $after: String) { rateLimit { cost remaining } "
+                 f"s0: search(query: $q, type: ISSUE, first: {BLOCKER_PART}, after: $after) {{ "
+                 "pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { mergedAt "
+                 "reviews(states: APPROVED, last: 1) { nodes { submittedAt } } "
+                 "commits(last: 1) { nodes { commit { checkSuites(first: 20) { nodes { "
+                 "checkRuns(first: 50, filterBy: {status: COMPLETED}) { nodes { completedAt } } } } } } } } } } }")
+        got, asked = [], 0
+        for sc in scopes:
+            after = None
+            while len(got) < BLOCKER_PRS and asked < BLOCKER_REQUESTS and self.c.gql_available():
+                asked += 1
+                res = self.c.gql(query, {"q": f"is:pr is:merged {sc} {rng} sort:updated-desc",
+                                         **({"after": after} if after else {})}, cache=True, soft=True)
+                body = res.body if res is not None and isinstance(res.body, dict) else {}
+                part = (body.get("data") or {}).get("s0") if isinstance(body.get("data"), dict) else None
+                if not isinstance(part, dict) or not isinstance(part.get("nodes"), list):
+                    continue
+                for n in part["nodes"]:
+                    if isinstance(n, dict) and n.get("mergedAt"):
+                        got.append(_blocker_times(n))
+                page = part.get("pageInfo") or {}
+                if not page.get("hasNextPage") or not page.get("endCursor") or not part["nodes"]:
+                    break
+                after = page["endCursor"]
+        if got:
+            self.ledger["ci_blocker"] = {"prs": got[:BLOCKER_PRS], "requests": asked}
+
     def pr_stats(self) -> None:
         """Merged PRs' open and merge times and lines changed, from GraphQL search:
         for every month (and search scope), the PR_PAGE most recently merged, PR_PART
@@ -2404,6 +2461,7 @@ class Collector:
         self.sling_figures()
         self.merged_prs()
         self.pr_stats()
+        self.ci_blocker()
         self.avatar()
         self.samples()
         self.sling_jobs_minutes()

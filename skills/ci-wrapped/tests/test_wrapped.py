@@ -1269,6 +1269,33 @@ def test_report_prints_an_exact_pr_total_whole_and_says_which_runs_per_pr():
     assert "today" not in rend.re_tags(page)
 
 
+
+def _blocker_fake():
+    """12 approved PRs: 8 whose CI finished 30 minutes after the approval (CI was the last
+    thing left), 4 approved 10 minutes after CI went green; 3 merged with no approval."""
+    jan = datetime(2026, 3, 1, tzinfo=timezone.utc)
+    prs = []
+    for i in range(15):
+        merged = jan + timedelta(days=i, hours=2)
+        approved = None if i >= 12 else merged - timedelta(hours=1)
+        ci_done = merged - timedelta(minutes=30) if i < 8 else merged - timedelta(hours=1, minutes=10)
+        prs.append({"merged": merged, "author": "someone", "body": "", "approved": approved,
+                    "checks": [ci_done - timedelta(minutes=5), ci_done, merged + timedelta(hours=3)]})
+    return F.FakeGitHub(repos={"web": {"runs": F.make_runs(600, 11), "prs": prs}})
+
+
+def test_ci_is_the_last_thing_left_when_it_finishes_after_the_last_approval():
+    fake = _blocker_fake()
+    c = wg.Client(budget=400, runner=fake, graphql=fake.graphql, progress=lambda s: None)
+    C = col.Collector(c, fake.account, WINDOW)
+    led = C.run(F.one_repo(C), col.plan_card_share(c.remaining()))
+    b = we.ci_blocker(led)
+    # a check run finished after the merge is not what the merge waited on
+    assert (b["read"], b["measured"], b["blocked"], b["pct"]) == (15, 12, 8, 66)
+    assert b["median_min"] == 30
+    page = rend.render_page(led, MONTHS, 12)
+    assert "CI was the last thing left" in page and "8 of 12 approved PRs" in page
+
 def test_wait_reads_in_minutes_under_an_hour():
     assert rend._wait_text(0.33) == "20 minutes" and rend._wait_text(2.25) == "2.2 hours"
 

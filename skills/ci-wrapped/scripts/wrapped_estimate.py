@@ -400,6 +400,24 @@ def pr_stats(ledger: dict) -> Optional[dict]:
                         "repo": big[5], "title": ps.get("biggest_title")}}
 
 
+def ci_blocker(ledger: dict) -> Optional[dict]:
+    """How often CI was the last thing a merge waited on, over the recently merged PRs
+    read (`ci_blocker` in the collector): of the PRs with an approval and a finished check
+    run before the merge, those whose CI finished after the last approval, and the median
+    minutes from that approval to CI finishing. None under PR_STATS_MIN such PRs."""
+    prs = (ledger.get("ci_blocker") or {}).get("prs") or []
+    measured, waits = 0, []
+    for appr, done, _merged in prs:
+        a, d = _ts(appr) if appr else None, _ts(done) if done else None
+        if a and d:
+            measured += 1
+            if d > a:
+                waits.append((d - a).total_seconds() / 60)
+    if measured < PR_STATS_MIN:
+        return None
+    return {"read": len(prs), "measured": measured, "blocked": len(waits),
+            "pct": 100 * len(waits) // measured, "median_min": _median(waits) if waits else None}
+
 def busiest_day(ledger: dict) -> Optional[dict]:
     """The busiest day the collector counted exactly: its date, its runs, how many
     days were counted exactly and how many were candidates, its zone and scope."""
@@ -795,7 +813,7 @@ def card(ledger: dict, months: list, anonymous: bool = False, tz=None) -> dict:
             "level": power_level(prs),
             "clock": clk, "week": wk, "starts": st, "busy": is_busy,
             "longest_job": lj, "anonymous": anonymous,
-            "speeds": sp, "pr_stats": ps, "busiest_day": busiest_day(ledger),
+            "speeds": sp, "pr_stats": ps, "ci_blocker": ci_blocker(ledger), "busiest_day": busiest_day(ledger),
             "strip": strip, "partial": partial_months(ledger, months), "busiest": busiest, "best": best}
 
 

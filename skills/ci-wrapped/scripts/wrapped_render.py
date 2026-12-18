@@ -1097,6 +1097,17 @@ def _moments_section(c: dict) -> str:
         notes.append(f"<b>PR open to merge and the biggest PR</b>: from {ps['read']:,} merged PRs read with GitHub "
                      f"search, {pr_months_note(ps)}, so the median is not only the last month's. The biggest "
                      "PR is the one with the most lines added and deleted among those read.")
+    cb = c.get("ci_blocker")
+    if cb:
+        wait = (f" · a median of {dur(cb['median_min'] * 60)} after the last approval"
+                if cb.get("median_min") is not None else "")
+        tiles.append(_stat(f"{cb['pct']}%", "Merges where CI was the last thing left",
+                           f"{cb['blocked']:,} of {cb['measured']:,} approved PRs{wait}"))
+        notes.append(f"<b>CI as the last thing left</b>: of the {cb['read']:,} most recently merged PRs, the "
+                     f"{cb['measured']:,} with an approval and a finished check run before the merge. CI was the "
+                     "last thing left when the last check run on the PR's head commit finished after its last "
+                     "approval; the wait is the time between the two. A PR merged without an approval is "
+                     "not counted.")
     if not tiles:
         return ""
     return ('<h2>Moments from the year</h2><div class="rstats">' + "".join(tiles) + "</div>"

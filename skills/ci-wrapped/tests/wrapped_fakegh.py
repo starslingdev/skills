@@ -41,6 +41,10 @@ def make_runs(n, seed, *, start=T0, days=340, labels=("ubuntu-latest",), job_sec
     return runs
 
 
+def _z(t):
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 class FakeGitHub:
     def __init__(self, account="acme", kind="org", repos=None, bill=None, remaining=5000, plan="team",
                  login="someone", avatar_url=None, history_start=None):
@@ -164,7 +168,11 @@ class FakeGitHub:
                 data[alias]["nodes"] = [
                     {"number": i + 1, "createdAt": pr.get("created", pr["merged"]).strftime("%Y-%m-%dT%H:%M:%SZ"),
                      "mergedAt": pr["merged"].strftime("%Y-%m-%dT%H:%M:%SZ"), "additions": pr.get("additions", 10),
-                     "deletions": pr.get("deletions", 2), "repository": {"nameWithOwner": full}}
+                     "deletions": pr.get("deletions", 2), "repository": {"nameWithOwner": full},
+                     # the last approval and the head commit's finished check runs, when the PR has them
+                     "reviews": {"nodes": [{"submittedAt": _z(pr["approved"])}] if pr.get("approved") else []},
+                     "commits": {"nodes": [{"commit": {"checkSuites": {"nodes": [{"checkRuns": {"nodes": [
+                         {"completedAt": _z(t)} for t in pr.get("checks") or []]}}]}}}]}}
                     for i, (full, pr) in enumerate(hits)]
         for alias, ov, nv in re.findall(r"(\w+):\s*repository\(owner:\s*\$(\w+),\s*name:\s*\$(\w+)\)", query):
             ok = variables[ov] == self.account and variables[nv] in self.repos

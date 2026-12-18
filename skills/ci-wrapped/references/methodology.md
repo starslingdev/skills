@@ -281,6 +281,15 @@ busiest day, when its panel fits. Exact counts are printed whole; every estimate
   "…") appears on the story's biggest-PR screen only: never on the card, and not with
   `--anonymous`. A private repo's biggest PR shows its size only: neither its number nor its title. The ledger keeps that one title, no other. Without GraphQL (no client, an error, or a refusal such as sandboxed sessions
   get) both are left off: no REST fallback, and GraphQL is not asked again in that run.
+- CI as the last thing left before a merge: GraphQL search for the window's merged PRs, most
+  recently updated first, 50 at most (two requests of 25, four at most with retries), each with
+  its last approving review and the finish times of the completed check runs on its head commit.
+  A review or a check run after the merge is dropped. Of the PRs with both an approval and a
+  check run before the merge, CI was the last thing left when the latest check run finished after
+  the latest approval; the share is those PRs over that count, and the wait is the median minutes
+  from that approval to that finish. The ledger keeps only the three times per PR. Under 10 such
+  PRs, or without GraphQL, the figure is left off. A PR merged without an approval is not counted:
+  there is no approval to wait on.
 
 ## Merged and opened PRs (the card)
 
