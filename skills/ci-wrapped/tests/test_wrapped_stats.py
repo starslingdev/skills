@@ -904,4 +904,4 @@ def test_every_video_screen_holds_its_time_and_lands_its_numbers(stats_page, tmp
         for text, keep in first:
             if key != "card" and any(ch.isdigit() for ch in keep) and keep.strip("~+≤ ") not in ("0",):
                 assert text != keep, (key, "shows its final number on its first frame", text)
-    assert lines[0]["seconds"] == 24.5
+    assert lines[0]["seconds"] == 22  # one 2.5s screen fewer: the stats ledger measures no CI-blocker figure
