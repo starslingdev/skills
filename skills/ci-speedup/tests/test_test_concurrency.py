@@ -2,7 +2,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
+import re
+
+import pytest
 
 import blocking_path as bp
 import scan
@@ -592,3 +596,87 @@ def test_opt88_documents_common_idle_core_defaults_without_sizing() -> None:
     assert "seconds" not in table.lower()
     assert not any(token.endswith("s") and token[:-1].isdigit()
                    for token in table.replace("|", " ").split())
+
+
+def test_bun_workspace_log_exposes_a_cascade_without_credit():
+    def log(second_start):
+        return "\n".join([
+            "2026-11-06T00:00:00.000Z ##[group]Run bun run --filter '*' test",
+            "2026-11-06T00:00:00.000Z bun run --filter '*' test",
+            "2026-11-06T00:00:00.000Z ##[endgroup]",
+            "2026-11-06T00:00:01.000Z @pkg/a test: bun test v1.4.5 (cafefeed)",
+            "2026-11-06T00:00:20.000Z @pkg/a test: Exited with code 0",
+            f"2026-11-06T00:00:{second_start}.000Z @pkg/b test: bun test v1.4.5 (cafefeed)",
+            "2026-11-06T00:00:42.000Z @pkg/b test: Exited with code 0",
+        ])
+
+    leaf = bp._parse_log(log("21"))
+    assert leaf is not None, "expected Bun workspace queueing from the captured log"
+    assert leaf["fix_key"] == "bun-workspace-queue"
+    assert leaf["magnitude"] is None
+    assert leaf["uncredited"] is True
+    constraints = bp._fix_meta_for_leaf(leaf)["constraints"]
+    assert "share state, files, ports or external keys" in constraints
+    assert not re.search(r"#\d", constraints), constraints
+    assert bp._parse_log(log("10")) is None
+
+
+_BUN_FILES = ("src/a.test.ts", "src/b.test.ts", "src/c.test.ts")
+_BUN_TIMED = "bun test --parallel=3 --timings=t.json --update-timings"
+
+
+def _bun_timed_sessions(*, command=_BUN_TIMED, banner="3x PARALLEL", ran=None,
+                        fail=0, record=None):
+    """OPT115's Bun sessions for one captured GitHub Actions step."""
+    from detectors.opt115_dominant_test_file import _sessions
+
+    if record is None:
+        record = dict(zip(_BUN_FILES, (480000, 120000, 60000)))
+    lines = [f"##[group]Run {command}", command, "cat t.json",
+             "shell: /usr/bin/bash -e {0}", "##[endgroup]",
+             f"bun test v1.4.5 (cafefeed) {banner}".strip(), ""]
+    for name in _BUN_FILES:
+        lines += [f"##[group]{name}:", "(pass) case [1.00ms]", "", "##[endgroup]", ""]
+    lines += [f" {len(_BUN_FILES) - fail} pass", f" {fail} fail",
+              ran or f"Ran {len(_BUN_FILES)} tests across {len(_BUN_FILES)} files. [510.00s]",
+              *json.dumps({"version": 1, "files": record}, indent=2).splitlines()]
+    return [times for _header, _workers, times, _complete in _sessions(lines)]
+
+
+def test_bun_timed_session_reads_every_current_file():
+    assert _bun_timed_sessions() == [
+        {"src/a.test.ts": 480.0, "src/b.test.ts": 120.0, "src/c.test.ts": 60.0}]
+
+
+@pytest.mark.parametrize("case", [
+    {"record": {"src/a.test.ts": 480000, "src/b.test.ts": 120000}},
+    {"fail": 1},
+    {"command": "bun test --parallel=3 --timings=t.json"},
+    {"ran": "Ran 4 tests across 4 files. [510.00s]"},
+    {"banner": ""},
+], ids=["timing-json-lacks-a-current-file", "a-failed-run", "no-update-timings",
+        "summary-file-count-disagrees", "no-parallel-banner"])
+def test_bun_timed_session_withholds_an_unproven_capture(case):
+    assert _bun_timed_sessions(**case) == []
+
+
+def _bun_workspace_log(*, command="bun run --filter '*' test", exit_a=0):
+    return "\n".join([
+        f"2026-11-06T00:00:00.000Z ##[group]Run {command}",
+        f"2026-11-06T00:00:00.000Z {command}",
+        "2026-11-06T00:00:00.000Z ##[endgroup]",
+        "2026-11-06T00:00:01.000Z @pkg/a test: bun test v1.4.5 (cafefeed)",
+        f"2026-11-06T00:00:20.000Z @pkg/a test: Exited with code {exit_a}",
+        "2026-11-06T00:00:21.000Z @pkg/b test: bun test v1.4.5 (cafefeed)",
+        "2026-11-06T00:00:42.000Z @pkg/b test: Exited with code 0",
+    ])
+
+
+def test_bun_workspace_leaf_needs_every_package_to_pass():
+    assert bp._bun_workspace_queue_leaf(_bun_workspace_log()) is not None
+    assert bp._bun_workspace_queue_leaf(_bun_workspace_log(exit_a=1)) is None
+
+
+def test_bun_workspace_leaf_needs_the_serial_workspace_command():
+    assert bp._bun_workspace_queue_leaf(
+        _bun_workspace_log(command="bun run --parallel --filter '*' test")) is None
