@@ -12752,6 +12752,40 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                  else f"{len(found)} OPT84 finding(s), {len(cards)} card(s) checked")
 
 
+def check_opt124_release_build_targets_uncredited(report: str,
+                                                  findings_path: Path | None) -> Check:
+    """Every OPT124 finding credits nothing and states why.
+
+    OPT124 is a static workflow read: it proves adjacent per-target build
+    invocations, never how long one combined invocation takes, so a wall-clock
+    or runner-minute figure on it is a number nothing measured."""
+    name = "adjacent per-target build findings are uncredited and state why"
+    data, err = _load_findings_doc(findings_path)
+    if err:
+        return Check(name, True, err, skipped=True)
+    found = [f for f in _as_list(_as_dict(data).get("findings"))
+             if isinstance(f, dict) and str(f.get("pattern") or "") == "OPT124"]
+    if not found:
+        return Check(name, True, "no adjacent per-target build findings")
+    bad: list[str] = []
+    for f in found:
+        fid = str(f.get("id") or "?")
+        wc = _num(f.get("wall_clock_p50_s"))
+        if wc is not None and wc > 0:
+            bad.append(f"{fid}: OPT124 carries wall_clock_p50_s {wc}")
+        if f.get("runner_min_saving") is not None:
+            bad.append(f"{fid}: OPT124 carries runner_min_saving "
+                       f"{f.get('runner_min_saving')!r}")
+        if f.get("sizing_basis") != "uncredited":
+            bad.append(f"{fid}: OPT124 sizing_basis {f.get('sizing_basis')!r}, "
+                       "not 'uncredited'")
+        if not str(f.get("runner_min_unsized_reason") or "").strip():
+            bad.append(f"{fid}: OPT124 has no runner_min_unsized_reason")
+    if bad:
+        return Check(name, False, "; ".join(bad))
+    return Check(name, True, f"{len(found)} OPT124 finding(s) credit nothing")
+
+
 def check_opt82_type_aware_lint_uncredited(report: str,
                                            findings_path: Path | None) -> Check:
     """Every OPT82 finding is UNCREDITED and names its rules, and every OPT82
@@ -19874,6 +19908,7 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_tier2_measured_basis(report, findings_path),
         check_opt79_uncredited_rows_rederived(report, findings_path),
         check_opt82_type_aware_lint_uncredited(report, findings_path),
+        check_opt124_release_build_targets_uncredited(report, findings_path),
         check_opt83_parallel_steps(report, findings_path),
         check_opt84_tool_swap(report, findings_path),
         check_opt79_findings_rederived(report, findings_path),

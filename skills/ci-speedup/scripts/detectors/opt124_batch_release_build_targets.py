@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import posixpath
 import re
 import shlex
 
@@ -12,6 +13,7 @@ _CARGO_FLAGS = {"--release", "--locked", "--frozen", "--offline", "--no-default-
 _GO_FLAGS = {"-trimpath", "-race", "-buildvcs=false", "-buildvcs=true", "-mod=readonly"}  # report-defaults: internal
 _DOTNET_FLAGS = {"--no-restore", "--no-incremental", "--nologo"}  # report-defaults: internal
 _CMD_CHAIN = re.compile(r"\s*&&\s*")  # report-defaults: internal
+_UNMEASURED = "no paired build measured the same targets in one invocation"  # report-defaults: internal
 
 
 @dataclass(frozen=True)
@@ -90,14 +92,51 @@ def _build(command):
     return parser(words[2:]) if parser is not None else None
 
 
-def _commands(steps):
+def _run_defaults(*scopes):
+    """Return the effective `defaults.run` (working-directory, shell) for a job."""
+    cwd, shell = ".", ""
+    for scope in scopes:
+        run = ((scope.get("defaults") or {}) if isinstance(scope, dict) else {})
+        run = run.get("run") if isinstance(run, dict) else None
+        if isinstance(run, dict):
+            cwd = run.get("working-directory", cwd)
+            shell = run.get("shell", shell)
+    return cwd, shell
+
+
+def _known_non_windows(doc, spec):
+    """True only when the job provably builds for a non-Windows Go target.
+
+    A directory `-o` writes each package's default name, which gains `.exe`
+    for Windows, so the batched command would rename the original outputs.
+    """
+    labels = spec.get("runs-on")
+    labels = [labels] if isinstance(labels, str) else labels
+    if (not isinstance(labels, list) or not labels
+            or not all(isinstance(label, str) and "${{" not in label
+                       and "windows" not in label.lower() for label in labels)):
+        return False
+    for scope in (doc, spec):
+        env = scope.get("env") if isinstance(scope, dict) else None
+        if env is None:
+            continue
+        if not isinstance(env, dict):
+            return False
+        goos = env.get("GOOS")
+        if goos is not None and (not isinstance(goos, str) or not _LITERAL.fullmatch(goos)
+                                 or goos == "windows"):
+            return False
+    return True
+
+
+def _commands(steps, default_cwd=".", default_shell=""):
     for step in steps:
         if not isinstance(step, dict) or set(step).difference({"run", "name", "working-directory", "shell"}):
             yield None
             continue
         command = step.get("run")
-        cwd = step.get("working-directory", ".")
-        shell = step.get("shell", "")
+        cwd = step.get("working-directory", default_cwd)
+        shell = step.get("shell", default_shell)
         if (not isinstance(command, str) or not isinstance(cwd, str)
                 or not _literal_repo_path(cwd) or shell not in ("", "bash", "sh")):
             yield None
@@ -108,27 +147,34 @@ def _commands(steps):
             yield None
             continue
         for build in builds:
-            yield command.splitlines()[0].strip(), cwd, shell, build
+            yield command.splitlines()[0].strip(), posixpath.normpath(cwd), shell, build
 
 
 def detect(doc, raw):
     from scan import Hit, _jobs_from_doc, _line_of_in_job
 
     for job, spec in _jobs_from_doc(doc).items():
+        if not isinstance(spec, dict):
+            continue
+        go_ok = _known_non_windows(doc, spec)
         candidate = []
-        for entry in [*_commands(spec.get("steps") or []), None]:
+        for entry in [*_commands(spec.get("steps") or [], *_run_defaults(doc, spec)), None]:
             if entry is None or (candidate and (
                 entry[1:3] != candidate[-1][1:3]
                 or entry[3].tool != candidate[-1][3].tool
                 or entry[3].shared != candidate[-1][3].shared
             )):
                 targets = [item[3].target for item in candidate]
-                if len(targets) >= 2 and len(set(targets)) == len(targets):
+                go = bool(candidate) and candidate[0][3].tool == "go"
+                # Targets must be distinct; Go's directory output also needs each
+                # package's default name to be distinct.
+                names = [target.rsplit("/", 1)[-1] for target in targets] if go else targets
+                if len(targets) >= 2 and len(set(names)) == len(names) and (go_ok or not go):
                     first, _, _, build = candidate[0]
                     evidence = (f"{len(targets)} adjacent {build.tool} builds have the same "
                                 "options and different literal targets. Test one invocation "
                                 "with the same outputs and failure checks.")
-                    reason = "no paired build measured the same targets in one invocation"
+                    reason = _UNMEASURED
                     yield Hit(
                         line=_line_of_in_job(raw, job, first), affected_jobs=[job],
                         evidence=evidence, match_text=build.tool,
@@ -141,4 +187,16 @@ def detect(doc, raw):
                 candidate.append(entry)
 
 
-PATTERN = Pattern(id="OPT124", kind="static", detect=detect)
+def _size(finding, _critical_path, _volume):
+    """Credit nothing: the static scan never times the batched build."""
+    reason = finding.get("runner_min_unsized_reason") or _UNMEASURED
+    finding["wall_clock_p50_s"] = None
+    finding["runner_min_saving"] = None
+    finding["tier"] = 2
+    finding["realization"] = "none"
+    finding["sizing_basis"] = "uncredited"
+    finding["runner_min_unsized_reason"] = reason
+    finding["size_note"] = f"uncredited: {reason}"
+
+
+PATTERN = Pattern(id="OPT124", kind="static", detect=detect, sizing=_size)
