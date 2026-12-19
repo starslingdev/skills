@@ -17873,11 +17873,15 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
     # denominator and therefore cannot crown one.
     pole_log_durations: dict[int, float] = {}
     detector_step_notes: dict[int, dict[str, Any]] = {}
+    lint_rule_notes: dict[int, dict[str, Any]] = {}
     for entry in (doc.get("data_bundle") or {}).get("logs") or []:
         _p = _pole_for_entry(poles, entry)
         _d = _num(entry.get("duration_s"))
         if _p is not None and (entry.get("detector_withheld_leaf") or entry.get("detector_step_observation")):
             detector_step_notes[id(_p)] = entry
+        if _p is not None and (entry.get("detector_lint_rule_observation")
+                               or entry.get("detector_lint_rule_profile_missing")):
+            lint_rule_notes[id(_p)] = entry
         if _p is not None and _d is not None and _d > 0:
             pole_log_durations[id(_p)] = _d
     # (log_text, leaf, offcat_leaf) for every rendered pole, derived ONCE. The map reads the
@@ -18742,6 +18746,16 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                 out.append("")
         out += _shard_floor_report_lines(p)
         out += detector_note_lines
+        _lint_rule = lint_rule_notes.get(id(p), {})
+        if _lint_rule.get("detector_lint_rule_observation"):
+            for finding in all_findings:
+                if (finding.get("pattern") == "OPT123"
+                        and finding.get("workflow_file") == _lint_rule.get("workflow_file")
+                        and _lint_rule.get("job") in (finding.get("affected_jobs") or [])):
+                    out += ["**Catalog observation - OPT123**", "",
+                            _flatten_cell(finding["evidence"]),
+                            f"**Catalog fix recipe:** {_catalog_anchor(catalog_url, [finding])}", ""]
+                    break
         if _agg:
             # AGGREGATION GATE (issue #1): the section ENDS at the honest pointer. No
             # per-step drill and no "capture timing, then optimize this step" agent prompt
@@ -18949,19 +18963,31 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         # Prompt: an LLM-authored, log-tailored one when the gap was filled; otherwise
         # the matched-cause prompt, or the generic dominant-step prompt.
         if analysis and str(analysis.get("prompt", "")).strip():
-            out += [_llm_agent_prompt(analysis["prompt"], p), ""]
+            prompt = _llm_agent_prompt(analysis["prompt"], p)
         else:
             _prompt_pole = dict(p)
             _volume = _as_dict(doc.get("per_workflow_monthly_volume")).get(
                 str(p.get("workflow_file") or ""))
             if isinstance(_volume, int) and not isinstance(_volume, bool):
                 _prompt_pole["workflow_runs_30d"] = _volume
-            out += [_build_agent_prompt(
+            prompt = _build_agent_prompt(
                 leaf, _prompt_pole, floor_pool, run_url, repo, doc.get("commit_sha"),
                 wf_gate.get(str(p.get("workflow_file", "")), 0), npop, timeline,
                 structural=structural, data_driven=data_driven, cs=cs,
                 cross_run_rendered=cross_run_rendered, opt79=opt79_pole,
-                opt82=opt82_pole), ""]
+                opt82=opt82_pole)
+        if (_lint_rule.get("detector_lint_rule_profile_missing")
+                and not _lint_rule.get("detector_lint_rule_observation")):
+            before_end, fence, after_end = prompt.rpartition("\n```")
+            if fence:
+                hint = ("Use Oxlint --debug timings on the existing invocation to collect "
+                        "rule work. Use a one-thread diagnostic run for a step-time comparison."
+                        if _lint_rule["detector_lint_rule_profile_missing"] == "oxlint" else
+                        "Set TIMING=1 on the existing ESLint invocation to collect rule timings.")
+                prompt = (before_end + "\n- " + hint
+                          + " Keep the file set and enabled rules. Remeasure the step before "
+                          "claiming a saving." + fence + after_end)
+        out += [prompt, ""]
         # A leaf demoted off-category (issue #16) is kept as a labelled secondary
         # observation below the prompt — never a silent drop of a real (if minority) finding.
         if offcat_leaf is not None:
