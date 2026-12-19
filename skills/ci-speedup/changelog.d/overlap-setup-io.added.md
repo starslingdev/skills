@@ -1,0 +1,1 @@
+- **2026-12-18** — Flag unguarded Rust and APT downloads and show the measured ceiling for overlapping setup I/O with an independent install (#624).
