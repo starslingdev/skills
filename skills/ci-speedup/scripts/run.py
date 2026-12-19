@@ -438,7 +438,21 @@ def _main(argv: list[str] | None, cleanup: list) -> int:
     parser.add_argument(
         "--verify-cache-sensitive", action="store_true",
         help="Use three distinct default-branch pushes instead of warm reruns.")
+    parser.add_argument(
+        "--verify-waterfall", type=Path,
+        help="Emit a PR waterfall after verification with these JSON window options.")
     args = parser.parse_args(argv)
+    waterfall = None
+    if args.verify_waterfall:
+        from pr_waterfall import waterfall_options
+
+        if not args.verify_branch:
+            parser.error("--verify-waterfall requires --verify-branch")
+        try:
+            waterfall = json.loads(args.verify_waterfall.read_text(encoding="utf-8"))
+            waterfall_options(waterfall)
+        except (OSError, ValueError) as exc:
+            parser.error(f"--verify-waterfall: {exc}")
     if args.min_sample_days is not None and args.min_sample_days < 1:
         parser.error("--min-sample-days must be a positive integer")
     if not math.isfinite(args.minute_budget) or args.minute_budget < 0:
@@ -574,6 +588,7 @@ def _main(argv: list[str] | None, cleanup: list) -> int:
             context_path=context_path,
             changed_files=list(args.verify_changed_file),
             cache_sensitive=bool(args.verify_cache_sensitive),
+            **({"waterfall": waterfall} if waterfall is not None else {}),
         )
         if account_weekly is not None:
             result["account_weekly"] = account_weekly
