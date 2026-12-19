@@ -64,6 +64,7 @@ def _timed_rules(body: list[str], tool: str) -> list[tuple[str, float]] | None:
 def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
     from blocking_path import _clean_log, _log_step_sections, _test_result_replay_share
     from collect_runs import _new_finding
+    from .opt115_dominant_test_file import _timeline_names
     from .opt118_dom_environment import _read
 
     if context.log_dir is None:
@@ -85,8 +86,10 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
             if (not (linter := _LINTER.match(command)) or _INELIGIBLE.search(command)
                     or sum(group[0] == command for group in groups) != 1):
                 continue
+            names = _timeline_names(context.workflows.get(entry.get("workflow_file")),
+                                    str(entry.get("job") or ""), command)
             captured = [row["dur_s"] for row in source["steps"]
-                        if row.get("name") == f"Run {command}" and row.get("dur_s")]
+                        if row.get("name") in names and row.get("dur_s")]
             if len(captured) != 1:
                 continue
             elapsed = captured[0]

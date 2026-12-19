@@ -29,6 +29,8 @@ measurement of the proposed change is required, tracked in #603.
 
 **Fix recipe:** First set `TIMING=1` on the existing ESLint invocation with the
 same config, files and enabled rules. Oxlint v1.98.0 offers `--debug timings`.
+Add `--format default` on GitHub Actions, where Oxlint otherwise selects its
+`github` formatter, and that formatter prints no timing table.
 Use a single-thread diagnostic for a step-time comparison and remeasure the
 unchanged CI invocation after making a change to the rule. Profile which inputs make the rule
 expensive. Narrow the rule's file scope only where the same lint policy
@@ -39,7 +41,8 @@ the complete lint step.
 **Evidence:** ESLint v10.17.0 documents the [rule timings and their denominator](https://eslint.org/docs/latest/extend/custom-rules#profile-rule-performance).
 
 Oxlint v1.98.0 prints the rule name, elapsed rule-work milliseconds, relative
-share, call count and source in its `--debug timings` table. The source
+share, call count and source in its `--debug timings` table, under its default
+formatter only. The source
 column identifies native, type-aware and JavaScript plugin rules.
 
 **Relations:** OPT82 covers type-aware lint graph overhead. OPT84 covers
