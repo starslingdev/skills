@@ -79,6 +79,7 @@
       "headline leads with the observed wall when the chain sum diverges from the makespan",
       "headline merge-wait is never above the measured makespan p50",
       "headline reconciles a non-universal slowest check with the population floor",
+      "job-split prompts preserve required checks",
       "minority slow tails on merge-blocking checks are re-derived",
       "no drilled pole measures a pre-change config era without the era disclosure",
       "no drilled pole's job is also framed as an 'Also noticed' minor-cleanup finding",

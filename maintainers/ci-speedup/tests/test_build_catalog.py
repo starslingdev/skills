@@ -240,3 +240,32 @@ def test_catalog_growth_does_not_rewrite_prose(tmp_path):
     assert "### OPT999" in (skill / "references" / "optimization-patterns.md").read_text()
     assert {p: p.read_bytes() for p in docs} == before
     assert _check(root).returncode == 0
+
+
+_FILE_LINK = re.compile(r"\]\((?![a-z][a-z0-9+.-]*:|#)([^)\s#]+)(?:#[^)\s]*)?\)")
+
+
+def _links_missing_from(text: str, base: Path) -> list[str]:
+    """Relative file links in `text` that do not resolve from `base`."""
+    return [m.group(1) for m in _FILE_LINK.finditer(text)
+            if not (base / m.group(1)).exists()]
+
+
+def test_link_resolver_flags_a_link_that_only_one_folder_resolves(tmp_path):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "doc.md").write_text("x", encoding="utf-8")
+    text = "See [it](../doc.md#a), [web](https://example.invalid/x) and [here](#b)."
+    assert _links_missing_from(text, tmp_path / "sub") == []
+    assert _links_missing_from(text, tmp_path) == ["../doc.md"]
+
+
+def test_pattern_file_links_resolve_in_the_pattern_folder_and_the_compiled_catalog():
+    # Each pattern file is copied verbatim into references/optimization-patterns.md,
+    # one folder up, so a relative file link must land from both places.
+    broken = []
+    for path in sorted(bc.PATTERNS.glob("opt*.md")):
+        text = path.read_text(encoding="utf-8")
+        for base in (bc.PATTERNS, bc.COMPILED.parent):
+            broken += [f"{path.name}: {link} (from {base.name}/)"
+                       for link in _links_missing_from(text, base)]
+    assert not broken, broken

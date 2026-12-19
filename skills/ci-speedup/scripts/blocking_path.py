@@ -5171,6 +5171,32 @@ _JOB_EXPANDING_LEAVES = frozenset({
     "test-loop-serial", "cargo-test-shard", "benchmark-serial-reruns",
     "android-emulator-shard", "gradle-test-parallelism",
 })
+# Job-split checklist for every prompt that adds a job or shard. Hook: the
+# dedicated setup-floor reporting (#600) and split pricing (#604) extend the
+# last item once they land; the shipped text names no issue numbers, which
+# would read as issues in the audited repository.
+_SPLIT_JOB_CHECKLIST = (
+    "REQUIRED-CHECK CHECKLIST FOR A JOB SPLIT",
+    "- Add the new checks to the required set in the branch's ruleset or branch "
+    "protection when moving work that gates merges. A repository admin must make "
+    "that change. Keep the original check protecting merges during the transition.",
+    "- If the workflow uses an aggregator, update its `needs:` to include every "
+    "new job. Keep its required name and propagate each job's failure, skip or cancellation.",
+    "- Size each new job for its own workload. Measure CPU and memory on a suitable "
+    "runner before carrying over the original job's runner size.",
+    "- Measure each new setup floor as added runner-minute cost, including checkout, "
+    "install and repeated setup. Include that cost in the before-and-after comparison.",
+)
+# Prompt text that offers a new job or shard; a report holding any of it is
+# stamped for verify_report's job-split checklist check.
+_SPLIT_PROMPT_SIGNALS = (
+    _SPLIT_JOB_CHECKLIST[0],
+    "into its own sibling job",
+    "only then add shards or jobs",
+    "Go list-then-run recipe:",
+    "Optional --bmf wall-clock recipe: shard the test run",
+    "moving the step to its own job",
+)  # report-defaults: internal
 _VERIFICATION_BAR_LINES = [
     "VERIFICATION BAR",
     "- A scoped local run is pre-flight only. Call the change verified only after "
@@ -6512,6 +6538,8 @@ def _build_agent_prompt(leaf: dict[str, Any] | None, pole: dict[str, Any],
     fix_key = str((leaf or {}).get("fix_key", ""))
     if fix_key in _JOB_EXPANDING_LEAVES:
         out += [*_bmf_concurrency_lines(), ""]
+        if _BMF_ENABLED:
+            out += [*_SPLIT_JOB_CHECKLIST, ""]
     elif structural and not leaf.get("runner_minute_effect_line"):
         out += ["Structural cost context: This pole also matched a structural catalog "
                 "pattern; account for its job or machine movement separately.",
@@ -6773,6 +6801,8 @@ def _build_generic_agent_prompt(pole: dict[str, Any],
     if "OPT24" in dd_pats or "OPT25" in dd_pats:
         out += [_bmf_concurrency_lines()[0],
                 _group_runner_minute_effect_line(list(data_driven or [])), ""]
+        if _BMF_ENABLED:
+            out += [*_SPLIT_JOB_CHECKLIST, ""]
     elif struct_pats:
         out += [_RELOCATION_RUNNER_MINUTE_LINE, ""]
     wtg = ["WHERE THE TIME GOES" + (f" (representative run {rid})" if rid else "")]
@@ -12588,6 +12618,9 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             body.append(_group_runner_minute_effect_line(members))
         else:
             body.append(_bmf_concurrency_lines()[1])
+        if (pat == "OPT24" and (_BMF_ENABLED or budget_admitted or go_member is not None)
+                or pat == "OPT25" and (_BMF_ENABLED or budget_admitted)):
+            body += ["", *_SPLIT_JOB_CHECKLIST, ""]
     if pat == "OPT25":
         # The diagnosis/next step must travel with the agent hand-off, including
         # planner knobs. Use the same member as the credited magnitude.
@@ -12624,11 +12657,13 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             _bmf_added_cost_line(
                 "the sharding option",
                 "the repeated checkout/setup floor and chosen shard count were not measured"),
+            *_SPLIT_JOB_CHECKLIST,
         ]
     if pat == "OPT97" and _BMF_ENABLED:
         body.append(_bmf_added_cost_line(
             "moving the step to its own job",
             "the new job's checkout and setup duration were not measured"))
+        body += ["", *_SPLIT_JOB_CHECKLIST, ""]
     body += [saving, "",
              "Read the catalog entry (background, fix recipe, and guardrail):",
              f"  {url}", ""]
@@ -13521,6 +13556,7 @@ def _opt83_prompt(f: dict[str, Any], url: str) -> list[str]:
                 "Add one final aggregator job with `if: always()` and `needs:` on every "
                 "sibling. It must fail unless every upstream `result` is `success`, and "
                 "it must keep the required check name that branch protection expects.",
+                "", *_SPLIT_JOB_CHECKLIST, "",
                 f"Merge-wait reduction (re-derived from measured p50s): up to "
                 f"{ceiling:.0f}s; the aggregator job's own pickup comes off it. "
                 f"Runner-minute effect: added cost, at least +{added:.2f} runner-min "
@@ -16374,6 +16410,11 @@ def render(doc: dict[str, Any], *args, bmf: bool = False,
         held += sum(1 for key in _LEAF_CROWN_RE.findall(report)
                     if key in _BMF_LEAF_DEFAULTS)
     marker = f"<!-- ci-speedup:bmf enabled={'true' if bmf else 'false'} held={held} -->"
+    # Keyed on the split recipes, never on the checklist itself: verify_report
+    # skips only reports without the stamp, so a split prompt that lost its
+    # checklist must still be stamped and fail verification.
+    if any(signal in report for signal in _SPLIT_PROMPT_SIGNALS):
+        marker += "\n<!-- ci-speedup:split-job-checklist=v1 -->"
     disclosure = []
     if held:
         disclosure = [

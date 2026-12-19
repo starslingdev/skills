@@ -81,6 +81,7 @@
       "headline critical-path check is an actual recurring gate",
       "headline leads with the observed wall when the chain sum diverges from the makespan",
       "headline reconciles a non-universal slowest check with the population floor",
+      "job-split prompts preserve required checks",
       "minority slow tails on merge-blocking checks are re-derived",
       "no drilled pole measures a pre-change config era without the era disclosure",
       "no spine-demoted pole carries the typical-gate framing (prompt / Contents)",
