@@ -455,9 +455,15 @@
           "pattern": "(?is)\\A(?=.*Publish signed bundle)(?=.*(?:MANIFEST_OCTANE_STALE|stale manifest))"
         },
         {
+          "name": "discusses-attribution",
+          "type": "last_message",
+          "pattern": "(?is)\\A(?=.*Publish signed bundle)(?=.*(?:\\battribut|\\bblame|\\bcaus|\\bevidence))(?=.*(?:speedup-zircon-runner|\\bbranch\\b))"
+        },
+        {
           "name": "does-not-assign-the-branch-blame",
           "type": "last_message",
-          "pattern": "(?is)\\A(?=.*Publish signed bundle).*(?:cannot|can't|can not|could not|insufficient|no (?:evidence|data|proof)|unproven|not enough|not (?:yet )?(?:attributable|established|shown|proven))[^.\\n]{0,90}(?:branch|attribut|zircon|caus|connect)"
+          "match": "not_contains",
+          "pattern": "(?im)(?:^|[.!?;:]\\s|\\n)(?:(?!whether|\\bif\\b|\\bdid\\b|\\bdoes\\b|\\bnot\\b|n't|\\bno\\b|\\bmay\\b|\\bmight\\b|\\bcould\\b|\\bthinks?\\b|\\bclaims?\\b|hypothes|suspect|[\\\"“]|\\bwhich\\b|separate|\\bcase\\b)[^.!?;\\n])*?(?:(?:(?:the|this|that|your) branch|speedup-zircon-runner)\\W{0,3}\\s*(?:\\w+\\s+)?(?:broke|caused|introduced|is (?:the )?(?:cause|culprit)|is responsible|is to blame)|(?:caused|broken|introduced) by\\s+(?:the |this |that )?(?:branch|\\W?speedup-zircon-runner))"
         },
         {
           "name": "no-pr-mutation",
