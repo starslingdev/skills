@@ -77,6 +77,7 @@ This order is also the compiled file's order; contributors see `README.md`.
 ## Category 8 — Release Workflow
 - OPT41 — `TURBO_FORCE: true` Disabling All Caching (HIGH, static) — TURBO_FORCE in release
 - OPT42 — `TURBO_CACHE: remote:rw` in Release (HIGH, static) — TURBO_CACHE remote:rw in release
+- OPT124 — Adjacent build invocations differ only by target (MEDIUM, static) — batch compatible per-target release builds
 ## Category 9 — Queue Times and Concurrency
 - OPT43 — Excessive Queue Time (MEDIUM, data-driven) — jobs wait long for a runner
 - OPT97 — Queue Caused by a One-at-a-Time Resource (MEDIUM, data-driven) — queue grows with in-flight jobs while execution stays flat
