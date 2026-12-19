@@ -5196,7 +5196,7 @@ _SPLIT_PROMPT_SIGNALS = (
     "Go list-then-run recipe:",
     "Optional --bmf wall-clock recipe: shard the test run",
     "moving the step to its own job",
-)
+)  # report-defaults: internal
 _VERIFICATION_BAR_LINES = [
     "VERIFICATION BAR",
     "- A scoped local run is pre-flight only. Call the change verified only after "
