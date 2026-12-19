@@ -1,0 +1,1 @@
+- **2026-12-18** — Defer default-branch-only cache verification until merge and print a command to resume with the post-merge runs (#628).

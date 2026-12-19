@@ -318,7 +318,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
 
 7. **Verify the speedup after an authorized push.** Start only after the user authorized the commit and push, the remote branch resolves to an exact head SHA, and that head's first complete CI cohort finished.
    Re-run `run.py` with `--verify-branch <branch>` and one `--verify-changed-file <path>` per changed file; it resumes beside the scratch findings, counts the first cohort as sample one, prints wall-clock and runner-minute cost before rerunning, reuses completed samples, and discards samples when the head moves.
-   For cache configuration, key, or image-layer changes, add `--verify-cache-sensitive`: warm reruns are invalid, so it waits for three distinct consecutive default-branch pushes. `CI_SPEEDUP_VERIFY_RUNS=0` disables the phase and verdict.
+   For cache configuration, key, or image-layer changes, add `--verify-cache-sensitive`: warm reruns are invalid, so it waits for three distinct consecutive default-branch pushes. If the cache can only be written or seeded from the default branch, use `--verify-default-branch-cache` to defer verification until merge. `CI_SPEEDUP_VERIFY_RUNS=0` disables the phase and verdict.
    Reruns start CI on the user's branch but never change repository contents, create branches, commit, or push.
    Full rules, including the optional `--account-weekly-series` account export: [before/after verification](references/before-after-verification-spec.md).
 
