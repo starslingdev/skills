@@ -27,8 +27,8 @@ _MAX_TESTS_SHOWN = 8
 _TITLE = "Test durations align with a repeating interval"  # report-defaults: internal
 _COMMAND = re.compile(r"\b(pytest|bun\s+test|jest|vitest)\b")  # report-defaults: internal
 # Under GITHUB_ACTIONS Bun wraps each file in `::group::<file>:`, which the job log
-# renders as `##[group]<file>:`.
-_BUN_FILE = re.compile(r"^(?:##\[group\])?(\S+\.(?:ts|tsx|js|jsx|mts|mjs|cts|cjs)):$")  # report-defaults: internal
+# renders as `##[group]<file>:` (`\x23` keeps the marker comment readable).
+_BUN_FILE = re.compile(r"^(?:\x23\x23\[group\])?(\S+\.(?:ts|tsx|js|jsx|mts|mjs|cts|cjs)):$")  # report-defaults: internal
 _CHANGES_DIRECTORY = re.compile(r"(?:^|[;&|(]\s*)(?:cd|pushd)(?:\s|$)")  # report-defaults: internal
 _BUN_RESULT = re.compile(r"^\(pass\)\s+(.+?)\s+\[(\d+(?:\.\d+)?)(ms|s)\]$")  # report-defaults: internal
 _BUN_END = re.compile(r"^Ran \d+ tests? across \d+ files?\.")  # report-defaults: internal
