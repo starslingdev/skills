@@ -26,7 +26,10 @@ _MAX_JSON_BLOCKS = 16  # report-defaults: internal
 _MAX_TESTS_SHOWN = 8
 _TITLE = "Test durations align with a repeating interval"  # report-defaults: internal
 _COMMAND = re.compile(r"\b(pytest|bun\s+test|jest|vitest)\b")  # report-defaults: internal
-_BUN_FILE = re.compile(r"^(\S+\.(?:ts|tsx|js|jsx|mts|mjs|cts|cjs)):$")  # report-defaults: internal
+# Under GITHUB_ACTIONS Bun wraps each file in `::group::<file>:`, which the job log
+# renders as `##[group]<file>:`.
+_BUN_FILE = re.compile(r"^(?:##\[group\])?(\S+\.(?:ts|tsx|js|jsx|mts|mjs|cts|cjs)):$")  # report-defaults: internal
+_CHANGES_DIRECTORY = re.compile(r"(?:^|[;&|(]\s*)(?:cd|pushd)(?:\s|$)")  # report-defaults: internal
 _BUN_RESULT = re.compile(r"^\(pass\)\s+(.+?)\s+\[(\d+(?:\.\d+)?)(ms|s)\]$")  # report-defaults: internal
 _BUN_END = re.compile(r"^Ran \d+ tests? across \d+ files?\.")  # report-defaults: internal
 _JS_IMPORT = re.compile(r"""(?:\bfrom\s+|\b(?:import|require)\s*\(\s*)['"](\.[^'"\n]+)['"]""")  # report-defaults: internal
@@ -245,17 +248,35 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
             continue
         lines = [line.strip() for line in _clean_log(raw)]
         best = None
-        for command, first, last in _log_step_sections(lines):
-            runner = _COMMAND.search(command)
-            if runner is None or not (cwd := _declared_cwd(context, entry, command)):
+        sections = _log_step_sections(lines)
+        starts = [first for command, first, last in sections]
+        for command, first, last in sections:
+            # A step's own output can open log groups (Bun does, per file), so the
+            # step runs to the next step header, not to the next group.
+            last = next((start for start in starts if start > first), len(lines))
+            echoed = lines[first + 1:last]
+            end = next((index for index, line in enumerate(echoed)
+                        if line.startswith(("shell: ", "##[endgroup]"))), 0)
+            script = echoed[:end] or [command]
+            runners = {" ".join(match[1].split()) for line in script
+                       for match in _COMMAND.finditer(line)}
+            # A script that changes directory reports test paths from somewhere
+            # the step's declared directory does not name.
+            if not runners or any(_CHANGES_DIRECTORY.search(line) for line in script):
+                continue
+            cwd = (_declared_cwd(context, entry, command) if len(script) == 1
+                   else _declared_cwd(context, entry, command, script))
+            if cwd is None:
                 continue
             body = lines[first + 1:last]
-            name = " ".join(runner[1].split())
-            parser = _pytest_sets if name == "pytest" else _bun_sets if name == "bun test" else _json_sets
-            for rows in parser(body):
-                for cluster in _clusters(rows, root, cwd):
-                    if best is None or (len(cluster[2]), cluster[1]) > (len(best[2]), best[1]):
-                        best = cluster
+            parsers = dict.fromkeys(
+                _pytest_sets if name == "pytest" else _bun_sets if name == "bun test" else _json_sets
+                for name in sorted(runners))
+            for parser in parsers:
+                for rows in parser(body):
+                    for cluster in _clusters(rows, root, cwd):
+                        if best is None or (len(cluster[2]), cluster[1]) > (len(best[2]), best[1]):
+                            best = cluster
         if best is None:
             continue
         test, cadence, matched = best
