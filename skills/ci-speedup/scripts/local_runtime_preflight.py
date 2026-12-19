@@ -7,6 +7,11 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+
+# `-I` drops the script directory from sys.path; the step walker lives beside us.
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 _BINARIES = {
     "node": ("node", "--version"),
@@ -18,7 +23,8 @@ _BINARIES = {
     "npm": ("npm", "--version"),
     "yarn": ("yarn", "--version"),
 }
-_ALIASES = {"node": {"node", "nodejs"}, "rustc": {"rust", "rustc"}}
+# asdf plugin names in `.tool-versions` (asdf-golang installs as `golang`).
+_ALIASES = {"node": {"node", "nodejs"}, "rustc": {"rust", "rustc"}, "go": {"go", "golang"}}
 _ACTIONS = {
     "node": ("actions/setup-node", "node-version"),
     "bun": ("oven-sh/setup-bun", "bun-version"),
@@ -27,9 +33,16 @@ _ACTIONS = {
     "go": ("actions/setup-go", "go-version"),
     "pnpm": ("pnpm/action-setup", "version"),
 }
+# One-version files each runtime's version manager (and its setup-* action's
+# `*-version-file` input) reads from the checkout root.
+_DIRECT = {
+    "node": (".nvmrc", ".node-version"),
+    "bun": (".bun-version",),
+    "python": (".python-version",),
+    "go": (".go-version",),
+}
 _PIN = re.compile(r"v?(\d+(?:\.\d+){0,2}(?:-[A-Za-z0-9.]+)?)(?:\+[A-Za-z0-9.]+)?\Z")
 _VERSION = re.compile(r"(?:^|\s)(?:v|go)?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?)(?=\s|$)")
-_USES = re.compile(r"^(\s*)-\s*uses:\s*['\"]?([^\s'\"]+)['\"]?\s*$")
 
 
 def _read(root, relative):
@@ -43,31 +56,85 @@ def _read(root, relative):
     return path.read_text(encoding="utf-8")
 
 
-def _workflow_pins(text, runtime):
-    if runtime not in _ACTIONS:
-        return []
-    action, field = _ACTIONS[runtime]
-    entry = None
+def _tool_versions(text, runtime):
     values = []
     for line in text.splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        if match := _USES.fullmatch(line):
-            name, _, ref = match[2].partition("@")
-            entry = len(match[1]) if name == action else None
-            if entry is not None and runtime == "rustc" and _PIN.fullmatch(ref):
-                values.append(ref)
-            continue
-        indent = len(line) - len(line.lstrip())
-        if entry is not None and indent <= entry:
-            entry = None
-        if entry is not None:
-            key, _, value = line.strip().partition(":")
-            if key == field:
-                values.append(value.split(" #", 1)[0].strip().strip("'\""))
-            elif key in (field + "-file", "with") and value.strip():
-                values.append("")
+        words = line.split("#", 1)[0].split()
+        if words and words[0] in _ALIASES.get(runtime, {runtime}):
+            values.append(words[1] if len(words) == 2 else "")
     return values
+
+
+def _file_pins(name, text, runtime):
+    """The versions one version file records, read the way its tool reads it."""
+    base = Path(name).name
+    if base == ".tool-versions":
+        return _tool_versions(text, runtime)
+    if runtime == "rustc" and base in ("rust-toolchain", "rust-toolchain.toml"):
+        # The legacy `rust-toolchain` may hold TOML or a bare toolchain name.
+        if base.endswith(".toml") or "[" in text:
+            return [_rust_channel(text)]
+        return [text.strip()]
+    if base in _DIRECT.get(runtime, ()):
+        return [text.split("#", 1)[0].strip()]
+    return [""]
+
+
+def _workflow_pins(root, text, runtime):
+    """Literal setup-action inputs for `runtime` in one workflow file.
+
+    Steps are read with the skill's one step walker, so a `- name:` before
+    `uses:`, a trailing comment, or a step inside a `parallel:` group is read
+    like any other step. A `*-version-file` input is followed to the named file.
+    """
+    if runtime not in _ACTIONS:
+        return []
+    import yaml  # PyYAML is a stated requirement of the skill (SKILL.md)
+    from workflow_steps import job_walk
+
+    try:
+        document = yaml.safe_load(text)
+    except yaml.YAMLError:
+        raise ValueError("the selected workflow is not valid YAML") from None
+    jobs = document.get("jobs") if isinstance(document, dict) else None
+    if not isinstance(jobs, dict):
+        raise ValueError("the selected workflow has no readable jobs")
+    action, field = _ACTIONS[runtime]
+    pins = []
+    for job in jobs.values():
+        walk = job_walk(job)
+        if walk.malformed_groups:
+            raise ValueError("the selected workflow has steps that could not be read")
+        for step in walk.steps():
+            uses = step.get("uses")
+            name, _, ref = uses.partition("@") if isinstance(uses, str) else ("", "", "")
+            if name != action:
+                continue
+            if runtime == "rustc" and _PIN.fullmatch(ref):
+                pins.append(("setup action ref", ref))
+            inputs = step.get("with")
+            if inputs is None:
+                continue
+            if not isinstance(inputs, dict):
+                pins.append(("setup action input", ""))
+                continue
+            if field in inputs:
+                value = inputs[field]
+                # GitHub reads an unquoted `3.10` as the number 3.1, as YAML does.
+                literal = (isinstance(value, (str, int, float))
+                           and not isinstance(value, bool))
+                pins.append(("setup action input", str(value).strip() if literal else ""))
+            elif field + "-file" in inputs:
+                path = inputs[field + "-file"]
+                if not isinstance(path, str) or "${{" in path or not path.strip():
+                    pins.append(("setup action input", ""))
+                    continue
+                source = _read(root, path.strip())
+                if source is None:
+                    raise ValueError("a setup action names a version file that is missing")
+                location = Path(path.strip()).as_posix()
+                pins.extend((location, value) for value in _file_pins(location, source, runtime))
+    return pins
 
 
 def _rust_channel(text):
@@ -86,25 +153,26 @@ def _rust_channel(text):
 
 def read_pins(root, runtime, workflow=None):
     pins = []
-    direct = {"node": ".nvmrc", "bun": ".bun-version"}
-    if runtime in direct and (value := _read(root, direct[runtime])) is not None:
-        pins.append((direct[runtime], value.split("#", 1)[0].strip()))
-    if runtime == "rustc" and (source := _read(root, "rust-toolchain.toml")) is not None:
-        pins.append(("rust-toolchain.toml", _rust_channel(source)))
+    for name in _DIRECT.get(runtime, ()):
+        if (value := _read(root, name)) is not None:
+            pins.extend((name, pin) for pin in _file_pins(name, value, runtime))
+    if runtime == "rustc":
+        # rustup: when both files exist in one directory, `rust-toolchain` is used.
+        for name in ("rust-toolchain", "rust-toolchain.toml"):
+            if (source := _read(root, name)) is not None:
+                pins.extend((name, pin) for pin in _file_pins(name, source, runtime))
+                break
     if runtime in {"bun", "npm", "pnpm", "yarn"} and (source := _read(root, "package.json")):
         package_manager = json.loads(source).get("packageManager", "")
         if isinstance(package_manager, str) and package_manager.startswith(runtime + "@"):
             pins.append(("package.json", package_manager.split("@", 1)[1]))
     if text := _read(root, ".tool-versions"):
-        for line in text.splitlines():
-            words = line.split("#", 1)[0].split()
-            if words and words[0] in _ALIASES.get(runtime, {runtime}):
-                pins.append((".tool-versions", words[1] if len(words) == 2 else ""))
+        pins.extend((".tool-versions", pin) for pin in _tool_versions(text, runtime))
     if workflow:
         text = _read(root, workflow)
         if text is None:
             raise ValueError("the selected workflow is unavailable")
-        pins.extend(("setup action input", value) for value in _workflow_pins(text, runtime))
+        pins.extend(_workflow_pins(root, text, runtime))
 
     normalized = []
     for location, value in pins:
@@ -154,7 +222,7 @@ def main():
     args = parser.parse_args()
     try:
         version = verify(args.root.resolve(), args.runtime, args.workflow)
-    except (json.JSONDecodeError, OSError, AttributeError):
+    except (json.JSONDecodeError, OSError, AttributeError, ImportError):
         parser.exit(1, "Local timing stopped: the runtime version sources could not be read.\n")
     except ValueError as problem:
         parser.exit(1, f"Local timing stopped: {problem}. "
