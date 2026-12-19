@@ -79,9 +79,10 @@ prompt carries this rule so the agent applies it without re-deriving it.
 
 ## Checklist for a job split
 
-Use this checklist when a structural change moves required work to a new job
-or shard. It applies when the report admits job expansion with the
-runner-minute budget or the user requests the wall-clock options.
+Use this checklist whenever a prompt offers to move required work to a new job
+or shard. The report's existing holdback rules still decide when that option
+is offered: under `--bmf`, once the runner-minute budget admits it, or for the
+Go list-then-run sharding recipe.
 
 1. Have a repository admin add the new checks to the required set in the
    applicable ruleset or branch protection. Keep the old check protecting
