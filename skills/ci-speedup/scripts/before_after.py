@@ -439,29 +439,6 @@ def advance_verification(
         context.update(log_budget_receipt())
         write_context(context)
 
-    if default_branch_cache and not on_default_branch:
-        merged = client.merged_on_default_branch(repo, head)
-        if merged is not True:
-            persist()
-            command = shlex.join([
-                sys.executable, str(Path(__file__).with_name("run.py")), "--root", ".",
-                "--repo", repo, "--out", str(baseline_path.resolve()),
-                "--verify-branch", branch, "--verify-context", str(context_file.resolve()),
-                "--verify-default-branch-cache",
-                *(arg for path in changed_files for arg in ("--verify-changed-file", path)),
-            ])
-            if merged is False:
-                emit("This cache is unverifiable before merge. Verify it with the post-merge window.")
-            else:
-                emit("Could not confirm a merge into the default branch. Verification needs "
-                     "the post-merge window.")
-            emit("Resume after merge: " + command)
-            return finish({
-                "status": "unverifiable-before-merge" if merged is False else "merge-unconfirmed",
-                "head_sha": head, "sample_count": 0, "verdict": None,
-                "resume_command": command,
-            })
-
     if initial is None and not default_branch_cache:
         persist()
         return finish({"status": "waiting-for-first-cohort", "head_sha": head,
@@ -501,6 +478,33 @@ def advance_verification(
                        "baseline_lane": baseline_lane,
                        "sample_count": len(samples), "verdict": None,
                        "discarded_moved_head": moved})
+
+    if default_branch_cache and not on_default_branch:
+        merged = client.merged_on_default_branch(repo, head)
+        if merged is not True:
+            persist()
+            # The bound settings come from the environment, and the resume runs
+            # in a later shell: carry them, or the saved session will not rebind.
+            command = shlex.join([
+                "env", f"CI_SPEEDUP_VERIFY_RUNS={target_runs}",
+                f"CI_SPEEDUP_VERIFY_VARIANCE_PCT={variance_pct!r}",
+                sys.executable, str(Path(__file__).with_name("run.py")), "--root", ".",
+                "--repo", repo, "--out", str(baseline_path.resolve()),
+                "--verify-branch", branch, "--verify-context", str(context_file.resolve()),
+                "--verify-default-branch-cache",
+                *(arg for path in changed_files for arg in ("--verify-changed-file", path)),
+            ])
+            if merged is False:
+                emit("This cache is unverifiable before merge. Verify it with the post-merge window.")
+            else:
+                emit("Could not confirm a merge into the default branch. Verification needs "
+                     "the post-merge window.")
+            emit("Resume after merge: " + command)
+            return finish({
+                "status": "unverifiable-before-merge" if merged is False else "merge-unconfirmed",
+                "head_sha": head, "sample_count": 0, "verdict": None,
+                "resume_command": command,
+            })
 
     distinct_push_sampling = bool(cache_sensitive or on_default_branch)
     if distinct_push_sampling:

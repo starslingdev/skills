@@ -389,7 +389,11 @@ proof that the change uses such a cache.
 
 The verifier binds the branch head and, until it can see that exact head merged
 into the default branch, reports that the cache cannot be verified. It prints
-the command to resume with the same baseline and context. The deferred path submits no reruns or dispatches and adds no runner minutes. The context retains the head if the topic branch is deleted after
+the command to resume with the same baseline, context, and
+`CI_SPEEDUP_VERIFY_RUNS` / `CI_SPEEDUP_VERIFY_VARIANCE_PCT` values the session is
+bound to. If the audit has no push-lane
+baseline, it reports `baseline-unavailable` at once instead of deferring, because
+no post-merge window could be compared against it. The deferred path submits no reruns or dispatches and adds no runner minutes. The context retains the head if the topic branch is deleted after
 merge. After merge the existing three-distinct-default-push path supplies
 the observations. Until then, any estimate remains projected; #611 will give
 such rows a distinct presentation in its PR waterfall.
