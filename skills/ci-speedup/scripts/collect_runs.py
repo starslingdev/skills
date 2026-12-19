@@ -40774,6 +40774,12 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                 _ladder_jobs.clear()
                 break
             _ladder_jobs[mapped] = check
+    _solo_caps: dict[str, float] = {}
+    if _ladder_jobs:
+        # The renderer caps the headline win and each pole's ceiling with the
+        # same numbers the findings below are capped with.
+        _solo_caps = joint.required_solo_caps(_ladder, req_names)
+        findings_doc["pr_critical_path"]["required_check_ladder"]["solo_caps"] = _solo_caps
 
     def _ladder_target(finding: dict[str, Any]) -> str | None:
         affected = finding.get("affected_jobs") or []
@@ -41144,7 +41150,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         _target = _ladder_target(_finding)
         if _target:
             _first, _second = _ladder["checks"][:2]
-            _cap = _second["gap_s"] if _target == _first["check"] else 0.0
+            _cap = _solo_caps[_target]
             _model = _SIZING.get(_finding.get("pattern")) or {}
             _raw = _finding.get("wall_clock_uncapped_p50_s", _saving)
             if _model.get("model") == "direct":

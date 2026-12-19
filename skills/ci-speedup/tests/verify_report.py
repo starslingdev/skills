@@ -17666,6 +17666,25 @@ def check_required_check_ladder(report: str, findings_path: Path | None) -> Chec
     has_late = "**Non-required checks that end after the required set:**" in report
     if late != ladder.get("late_optional") or bool(late) != has_late:
         return Check(name, False, "late non-required check disclosure disagrees with PRs")
+    joint = _as_dict(data.get("joint_scenario_inputs"))
+    solo = (joint.get("topology") == "independent_concurrent"
+            and set(_as_list(joint.get("check_names"))) == required and len(ordered) > 1)
+    caps = ({check: (round(ends[ordered[0]] - ends[ordered[1]], 1) if check == ordered[0]
+                     else 0.0) for check in sorted(required)} if solo else {})
+    if ladder.get("solo_caps", {}) != caps:
+        return Check(name, False, "single-check caps disagree with the independent finish times")
+    by_name = {_cmp_name(check): cap for check, cap in caps.items()}
+    ceilings = [(check, clock) for clock, check in _CEILING_HEADLINE_RE.findall(report)]
+    ceilings += [(check, clock) for _, check, body in _pole_header_sections(report)
+                 for clock in re.findall(
+                     r"What a change here can buy \(wall-clock\):\*\*\s*up to\s*\*\*~"
+                     r"([0-9hms :]+?)\*\*", body)]
+    for check, clock in ceilings:
+        cap = by_name.get(_cmp_name(check))
+        seconds = _parse_clock_to_s(clock)
+        if cap is not None and seconds is not None and seconds > cap + 0.5:
+            return Check(name, False, f"`{check}` claims ~{clock}, above its {cap:.1f}s "
+                         "required-check cap")
     pattern = re.compile(
         r"Raw step saving estimate: (\d+(?:\.\d+)?)s\. "
         r"Realizable merge-wait saving: (\d+(?:\.\d+)?)s\. .*? "
@@ -17673,7 +17692,6 @@ def check_required_check_ladder(report: str, findings_path: Path | None) -> Chec
     rendered = [(fid, float(raw), float(saved), float(cap))
                 for raw, saved, cap, fid in pattern.findall(report)]
     wanted = []
-    joint = _as_dict(data.get("joint_scenario_inputs"))
     bmf = _VR_BMF_MARKER_RE.search(report)
     budget = _VR_MINUTE_BUDGET_RE.search(report)
     admitted = {id(finding) for finding, _, _ in _vr_budget_admissions(
@@ -17685,12 +17703,9 @@ def check_required_check_ladder(report: str, findings_path: Path | None) -> Chec
         raw = _num(stamp.get("raw_step_s"))
         saved = _num(finding.get("wall_clock_p50_s"))
         check = stamp.get("check")
-        cap = round(ends[ordered[0]] - ends[ordered[1]], 1) if (
-            len(ordered) > 1 and check == ordered[0]) else 0.0
+        cap = caps.get(check)
         next_check = ordered[1] if len(ordered) > 1 and check == ordered[0] else ordered[0]
-        if (joint.get("topology") != "independent_concurrent"
-                or set(_as_list(joint.get("check_names"))) != required
-                or len(ordered) < 2 or check not in ends or stamp.get("next_check") != next_check
+        if (not solo or cap is None or stamp.get("next_check") != next_check
                 or raw is None or saved is None or not 0 <= saved <= min(raw, cap)
                 or stamp.get("cap_s") != cap):
             return Check(name, False, "a finding exceeds its realizable required-check cap")

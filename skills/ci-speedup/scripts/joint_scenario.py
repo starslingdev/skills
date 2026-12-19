@@ -298,6 +298,20 @@ def required_finish_ladder(
             "late_optional": sorted(late, key=lambda row: (-row["median_after_required_s"], row["check"]))}
 
 
+def required_solo_caps(ladder: Mapping[str, Any], required: Iterable[str]) -> dict[str, float]:
+    """The merge-wait cap for speeding exactly one independent required check.
+
+    The last check to finish can save at most the median finish gap to the
+    next one. Every other required check finishes before the last one at the
+    median, so speeding it alone saves nothing there."""
+    checks = list(ladder.get("checks") or [])
+    if len(checks) < 2:
+        return {}
+    first, second = checks[0], checks[1]
+    return {name: (float(second["gap_s"]) if name == first["check"] else 0.0)
+            for name in sorted(required)}
+
+
 def _display(value: float) -> float:
     return round(float(value), DISPLAY_DECIMALS)
 

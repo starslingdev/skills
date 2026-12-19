@@ -94,7 +94,9 @@ same PRs. They stay outside the merge-wait projection.
 When the existing joint-scenario evidence establishes independent concurrent
 checks, an individual change can take at most the median finish gap from the
 current last required check to its successor. The report gives the raw
-estimate separately and retains any tighter existing bound. This is a
+estimate separately and retains any tighter existing bound. The same cap
+bounds the headline's biggest single win and each long pole's "What a change
+here can buy" ceiling. This is a
 single-check comparison. Serial dependencies, incomplete required cohorts or
 changes that move multiple jobs need their existing sizing models.
 

@@ -973,7 +973,8 @@ def _floor_note(pole: dict[str, Any],
     exact_floor = pole.get("_per_pr_floor")
     if (isinstance(exact_floor, dict) and pole_p > 0
             and exact_floor.get("completion_known") is True):
-        exact_max = max(_num(exact_floor.get("max_saving_s")) or 0.0, 0.0)
+        exact_max = _required_ladder_capped(
+            pole, max(_num(exact_floor.get("max_saving_s")) or 0.0, 0.0))
         has_unknown = int(exact_floor.get("unknown_n") or 0) > 0
         # An aggregate sibling can be slower while this pole still gates a
         # subset of sampled PRs. Preserve that measured split instead of
@@ -1046,7 +1047,9 @@ def _floor_note(pole: dict[str, Any],
             f"chain wait; {cap_via} caps it there, below which further savings are "
             "runner-minutes, not wall-clock."
             + _recoverable_reconciliation(win, _tw) + floor_line, ""]
-    addr_leg = max(pole_p - binding_s, 0.0)
+    addr_leg = _required_ladder_capped(pole, max(pole_p - binding_s, 0.0))
+    if addr_leg <= 0:
+        return []
     split_note = _per_pr_split_note(addr_leg)
     # If the BINDING floor is a check with no workflow file (managed/external) sitting ABOVE the
     # highest file-backed floor we could name, the gate does NOT drop to that file check — it
@@ -1480,8 +1483,21 @@ def _check_step_collision(pole: dict[str, Any],
     return "", ""
 
 
+def _required_ladder_capped(pole: dict[str, Any], saving_s: float) -> float:
+    """`saving_s` capped by the required-check ladder's single-check limit, which
+    render() stashes on the pole when the required checks are independent."""
+    cap = _num(pole.get("_required_ladder_cap"))
+    return saving_s if cap is None else max(min(saving_s, cap), 0.0)
+
+
 def _pole_addressable(pole: dict[str, Any],
                       candidates: list[dict[str, Any]]) -> float:
+    """The required-check ladder caps `_pole_addressable_uncapped`, like `_floor_note`."""
+    return _required_ladder_capped(pole, _pole_addressable_uncapped(pole, candidates))
+
+
+def _pole_addressable_uncapped(pole: dict[str, Any],
+                               candidates: list[dict[str, Any]]) -> float:
     """The biggest WALL-CLOCK win the executive-summary headline credits to fixing this
     pole, in seconds. The headline names ONE check ("the slowest fixable check"), so the
     figure is the CONSERVATIVE single-check floor — the headroom down to the actual
@@ -17029,6 +17045,8 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         cooccur, gating_n = _pole_cooccurrence(cp, str(p.get("check", "")))
         p["_cooccur"], p["_gating_n"] = cooccur, gating_n
         p["_per_pr_floor"] = _pole_per_pr_floor(cp, str(p.get("check", "")))
+        p["_required_ladder_cap"] = ((cp.get("required_check_ladder") or {}).get(
+            "solo_caps") or {}).get(str(p.get("check", "")))
         _pn = str(p.get("check", ""))
         _pwf = str(p.get("workflow_file") or "")
         _matrix_names = {

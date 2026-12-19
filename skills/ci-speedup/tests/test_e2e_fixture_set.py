@@ -5733,14 +5733,19 @@ def test_test_schema_snapshot_reads_the_sql_where_it_runs(
     assert fact is not None and fact["snapshot_input"] == expected
 
 
-def test_required_check_ladder_ties_cap_savings_and_exclude_optional_tail(
-        monkeypatch, tmp_path):
+def _required_ladder_fixture(tmp_path, *, sibling_start: int = 0,
+                             sibling_ends: tuple[int, ...] = (100,),
+                             gate_needs_next: bool = False):
+    """Eight PRs: required `gate` (104s, with a 30s sleep) and required `next`,
+    plus a non-required `optional-tail` that always ends last at 180s."""
     fixture = _bimodal_gate_fixture(tmp_path, durations=[104] * 8)
     workflow = fixture / "workflows" / "ci.yml"
-    workflow.write_text(workflow.read_text().replace(
+    text = workflow.read_text().replace(
         "      - run: npm test",
         "      - run: docker compose up -d db\n      - run: sleep 30\n      - run: npm test")
-        + """  optional-tail:
+    if gate_needs_next:
+        text = text.replace("  gate:\n", "  gate:\n    needs: next\n")
+    workflow.write_text(text + """  optional-tail:
     runs-on: ubuntu-latest
     steps:
       - run: npm run integration
@@ -5750,22 +5755,40 @@ def test_required_check_ladder_ties_cap_savings_and_exclude_optional_tail(
     for index, run in enumerate(recorded["workflows"][0]["runs"]):
         run["run_attempt"] = 1
         started = datetime.fromisoformat(run["created_at"])
-        sibling_end = (started + timedelta(seconds=100)).isoformat()
+        sibling_begin = (started + timedelta(seconds=sibling_start)).isoformat()
+        sibling_end = (started + timedelta(
+            seconds=sibling_ends[index % len(sibling_ends)])).isoformat()
         optional_end = (started + timedelta(seconds=180)).isoformat()
         run["updated_at"] = optional_end
         gate, sibling = recorded["jobs"][str(run["id"])]
+        sibling["started_at"] = sibling["steps"][0]["started_at"] = sibling_begin
         sibling["completed_at"] = sibling_end
         sibling["steps"][0]["completed_at"] = sibling_end
         records = recorded["checks"][run["head_sha"]]
+        records[1]["started_at"] = sibling_begin
         records[1]["completed_at"] = sibling_end
-        records.append(dict(records[1], name="optional-tail", completed_at=optional_end))
+        records.append(dict(records[1], name="optional-tail", started_at=run["created_at"],
+                            completed_at=optional_end))
         recorded["jobs"][str(run["id"])].append(dict(
-            sibling, id=9000 + index, name="optional-tail", completed_at=optional_end,
-            steps=[dict(sibling["steps"][0], completed_at=optional_end)]))
+            sibling, id=9000 + index, name="optional-tail", started_at=run["created_at"],
+            completed_at=optional_end,
+            steps=[dict(sibling["steps"][0], started_at=run["created_at"],
+                        completed_at=optional_end)]))
     path.write_text(json.dumps(recorded))
+    return fixture
+
+
+def _run_required_ladder(monkeypatch, tmp_path, **kwargs):
+    fixture = _required_ladder_fixture(tmp_path, **kwargs)
     out = tmp_path / "ladder-run"
     out.mkdir()
     doc, report, checks = run_fixture(fixture, monkeypatch, out)
+    return doc, report, checks, out / fixture.name / "findings.json"
+
+
+def test_required_check_ladder_ties_cap_savings_and_exclude_optional_tail(
+        monkeypatch, tmp_path):
+    doc, report, checks, findings_path = _run_required_ladder(monkeypatch, tmp_path)
     assert "tied poles" in report, "the required checks finish four seconds apart"
     assert doc["pr_critical_path"]["critical_path_check"] == "gate"
     assert [line for line in report.splitlines() if "Non-required checks that end after the required set" in line
@@ -5776,9 +5799,31 @@ def test_required_check_ladder_ties_cap_savings_and_exclude_optional_tail(
     assert 0 < finding["wall_clock_p50_s"] <= 4
     assert "Raw step saving" in report and "Realizable merge-wait saving" in report
     assert [check for check in checks if not check.skipped and not check.ok] == []
-    findings_path = out / fixture.name / "findings.json"
     mutant = report.replace("Realizable merge-wait saving: 4.0s",
                             "Realizable merge-wait saving: 5.0s")
     assert mutant != report
     rejected = vr.check_required_check_ladder(mutant, findings_path)
     assert not rejected.ok, "accepted a realizable saving above the four-second cap"
+
+
+def test_required_check_ladder_caps_the_headline_and_pole_ceiling(monkeypatch, tmp_path):
+    # `next` starts 4s later and runs 98s, so job durations leave 6s of headroom
+    # while the finish times leave only 2s.
+    doc, report, checks, findings_path = _run_required_ladder(
+        monkeypatch, tmp_path, sibling_start=4, sibling_ends=(102,))
+    ladder = doc["pr_critical_path"]["required_check_ladder"]
+    assert [row["gap_s"] for row in ladder["checks"]] == [None, 2.0]
+    assert "biggest single measured win is **~2s** off the slowest fixable check" in report
+    assert ladder["solo_caps"] == {"gate": 2.0, "next": 0.0}
+    ceilings = re.findall(r"What a change here can buy \(wall-clock\):\*\* up to \*\*~(\d+)s\*\*",
+                          report)
+    assert ceilings and all(int(value) <= 2 for value in ceilings), ceilings
+    assert [check for check in checks if not check.skipped and not check.ok] == []
+    for mutant in (
+            report.replace("biggest single measured win is **~2s**",
+                           "biggest single measured win is **~6s**"),
+            report.replace("What a change here can buy (wall-clock):** up to **~2s**",
+                           "What a change here can buy (wall-clock):** up to **~6s**")):
+        assert mutant != report
+        assert not vr.check_required_check_ladder(mutant, findings_path).ok
+
