@@ -41155,6 +41155,20 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             _raw = _finding.get("wall_clock_uncapped_p50_s", _saving)
             if _model.get("model") == "direct":
                 _raw = max(_raw, float(_model.get("default_s") or 0))
+            if _cap < _saving:
+                _next = (_second["check"] if _target == _first["check"]
+                         else _first["check"])
+                _reason = (f"required-check ladder: `{_next}` finishes {_cap:.1f}s before "
+                           f"`{_target}` at the median"
+                           if _target == _first["check"] else
+                           f"required-check ladder: `{_target}` finishes before `{_next}` "
+                           "at the median, so speeding it alone saves no merge wait")
+                _finding.setdefault("wall_clock_uncapped_p50_s", round(float(_saving), 1))
+                _finding.setdefault("wall_clock_derivation", []).append({
+                    "bound": "required-check-ladder", "from_s": round(float(_saving), 1),
+                    "to_s": round(_cap, 1), "reason": _reason})
+                _finding["size_note"] = "; ".join(
+                    part for part in (str(_finding.get("size_note") or ""), _reason) if part)
             _finding["wall_clock_p50_s"] = round(min(_saving, _cap), 1)
             _finding["required_check_saving"] = {
                 "check": _target, "next_check": (_second["check"] if _target == _first["check"]

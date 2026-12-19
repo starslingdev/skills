@@ -5827,3 +5827,13 @@ def test_required_check_ladder_caps_the_headline_and_pole_ceiling(monkeypatch, t
         assert mutant != report
         assert not vr.check_required_check_ladder(mutant, findings_path).ok
 
+
+def test_required_check_cap_is_recorded_in_the_finding_derivation(monkeypatch, tmp_path):
+    doc, _, _, _ = _run_required_ladder(
+        monkeypatch, tmp_path, sibling_start=4, sibling_ends=(102,))
+    [finding] = [f for f in doc["findings"] if f["pattern"] == "OPT75"
+                 and f["affected_jobs"] == ["gate"]]
+    assert finding["wall_clock_p50_s"] == 2.0
+    last = finding["wall_clock_derivation"][-1]
+    assert (last["bound"], last["to_s"]) == ("required-check-ladder", 2.0), last
+    assert "`next` finishes 2.0s before `gate`" in finding["size_note"]
