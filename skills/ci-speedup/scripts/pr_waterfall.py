@@ -95,7 +95,7 @@ def _before(candidates, branch, cutoff, limit):
 
 
 def _intervals(cohort, checks, *, cutoff, before):
-    jobs = cohort["jobs"]
+    jobs = [job for job in cohort["jobs"] if isinstance(job, dict)]
     start_times = [_timestamp(job.get("created_at")) for job in jobs]
     if any(moment is None for moment in start_times):
         return None

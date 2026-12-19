@@ -141,3 +141,12 @@ def test_check_labels_cannot_break_out_of_the_fence(tmp_path):
     output = _render(tmp_path, payload).decode()
     assert len([line for line in output.splitlines() if line.startswith("```")]) == 2
     assert "--- END UNTRUSTED LOG CONTENT" not in output
+
+
+def test_non_object_job_entries_are_ignored_like_the_verdict_engine(tmp_path):
+    # before_after._prepare skips non-object job rows; the renderer must read the
+    # same cohort the same way rather than crash on the stray entry.
+    payload = _payload()
+    payload["after"][0]["jobs"].append("not a job")
+    output = _render(tmp_path, payload).decode()
+    assert "After: phase-7 runs; N=1; runs 122-122" in output
