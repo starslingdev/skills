@@ -26,6 +26,13 @@ no fill); do NOT substring-grep "no catalog pattern matched" to self-check — t
 phrase also appears in the **filled** `🤖 LLM root-cause analysis` label (a false
 positive). Trust the gate; confirm each gap pole shows that analysis.
 
+Unexplained-duration rows report measured secondary-step timing, a hypothesis
+and an experiment to test it. The gate accepts only the renderer's own
+hypothesis and experiment wording, rejects causal language in those rows
+until an experiment can support the claim, and re-derives each printed
+seconds and share from a required pole's stamped step decomposition. A step label is untrusted
+repository data and does not count as a causal statement.
+
 ## 5a. Every gating pole, fully drilled, symmetric
 
 The
