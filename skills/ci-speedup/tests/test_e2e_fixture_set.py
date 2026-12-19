@@ -5837,3 +5837,20 @@ def test_required_check_cap_is_recorded_in_the_finding_derivation(monkeypatch, t
     last = finding["wall_clock_derivation"][-1]
     assert (last["bound"], last["to_s"]) == ("required-check-ladder", 2.0), last
     assert "`next` finishes 2.0s before `gate`" in finding["size_note"]
+
+
+def test_required_check_ladder_verifier_compares_the_printed_cells(monkeypatch, tmp_path):
+    _, report, _, findings_path = _run_required_ladder(monkeypatch, tmp_path)
+    assert vr.check_required_check_ladder(report, findings_path).ok
+    for old, new in (
+            ("| `gate` | 104.0s |", "| `gate` | 105.0s |"),
+            ("| `next` | 100.0s | 4.0s |", "| `next` | 100.0s | 3.0s |"),
+            ("| `gate` | 104.0s | - | 100% |", "| `gate` | 104.0s | - | 90% |"),
+            ("| `next` |", "| `lint` |"),
+            ("on 8 PR(s) that ran every required check", "on 9 PR(s) that ran every required check"),
+            ("`next` finishes just 4.0s before", "`next` finishes just 1.0s before"),
+            ("`optional-tail` (+76.0s, 8 PRs)", "`optional-tail` (+16.0s, 8 PRs)"),
+            ("`optional-tail` (+76.0s, 8 PRs)", "`docs` (+76.0s, 8 PRs)")):
+        mutant = report.replace(old, new)
+        assert mutant != report, old
+        assert not vr.check_required_check_ladder(mutant, findings_path).ok, new

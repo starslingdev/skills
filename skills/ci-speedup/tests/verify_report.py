@@ -17611,6 +17611,59 @@ _VR_REQUIRED_LADDER_TIE_MIN_S = 10
 _VR_REQUIRED_LADDER_TIE_FRACTION = 0.10
 
 
+_VR_LADDER_SAMPLE_RE = re.compile(
+    r"Measured from the first required check's start on (\d+) PR\(s\) that ran every "
+    r"required check\.")
+_VR_LADDER_TIE_RE = re.compile(
+    r"\*\*Near-tied poles\.\*\* (.+?) finishes just (\d+\.\d)s before the first check")
+_VR_LADDER_LATE_RE = re.compile(
+    r"^\*\*Non-required checks that end after the required set:\*\* (.*?)"
+    r"(?: and (\d+) more)?\.$", re.M)
+_VR_LADDER_LATE_ITEM_RE = re.compile(r"(.+?) \(\+(\d+\.\d)s, (\d+) PRs\)(?:, |$)")
+
+
+def _vr_ladder_name(cell: str) -> str:
+    cell = cell.strip().replace("&#124;", "|")
+    if len(cell) >= 2 and cell[0] == "`" and cell[-1] == "`":
+        cell = cell[1:-1]
+    return _cmp_name(cell)
+
+
+def _vr_ladder_printed(report: str) -> tuple[Any, ...]:
+    """(sample count, table rows, tie sentence) as the report prints them."""
+    block = report.split("**Required checks by median finish time**", 1)[1]
+    block = block.split("\n\n**", 3)
+    table = next((part for part in block if "| Required check |" in part), "")
+    rows = []
+    for line in table.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split(" | ")]
+        if len(cells) != 4 or cells[0] in {"Required check", "---"} or set(cells[0]) <= {"-", ":"}:
+            continue
+        rows.append((_vr_ladder_name(cells[0]), cells[1], cells[2].replace("—", "-"),
+                     cells[3]))
+    sample = _VR_LADDER_SAMPLE_RE.search(report)
+    tie = _VR_LADDER_TIE_RE.search(report)
+    return (int(sample[1]) if sample else None, rows,
+            (_vr_ladder_name(tie[1]), tie[2]) if tie else None)
+
+
+def _vr_ladder_expected(checks: list[dict[str, Any]], count: int, tied: bool) -> tuple[Any, ...]:
+    rows = [(_cmp_name(row["check"]), f'{row["median_finish_s"]:.1f}s',
+             f'{row["gap_s"]:.1f}s' if row["gap_s"] is not None else "-",
+             f'{row["last_n"] / count:.0%}') for row in checks]
+    tie = (_cmp_name(checks[1]["check"]), f'{checks[1]["gap_s"]:.1f}') if tied else None
+    return count, rows, tie
+
+
+def _vr_late_printed(report: str) -> tuple[list[tuple[str, str, int]], int]:
+    match = _VR_LADDER_LATE_RE.search(report)
+    if match is None:
+        return [], 0
+    items = [(_vr_ladder_name(item[1]), item[2], int(item[3]))
+             for item in _VR_LADDER_LATE_ITEM_RE.finditer(match[1])]
+    return items, int(match[2] or 0)
+
+
 def check_required_check_ladder(report: str, findings_path: Path | None) -> Check:
     """Independently check median finish order and each printed single-check cap."""
     name = "required-check ladder and realizable savings re-derive from matched PRs"
@@ -17657,6 +17710,8 @@ def check_required_check_ladder(report: str, findings_path: Path | None) -> Chec
         return Check(name, False, "required-check tie disclosure disagrees with finish times")
     if "**Required checks by median finish time**" not in report:
         return Check(name, False, "matched required checks have no rendered ladder")
+    if _vr_ladder_printed(report) != _vr_ladder_expected(expected, len(rows), tied):
+        return Check(name, False, "printed ladder cells disagree with the matched PRs")
     late = []
     for check in optional:
         samples = [row[check] - end for row, end in zip(rows, max_ends) if check in row]
@@ -17666,6 +17721,10 @@ def check_required_check_ladder(report: str, findings_path: Path | None) -> Chec
     has_late = "**Non-required checks that end after the required set:**" in report
     if late != ladder.get("late_optional") or bool(late) != has_late:
         return Check(name, False, "late non-required check disclosure disagrees with PRs")
+    if has_late and _vr_late_printed(report) != (
+            [(_cmp_name(row["check"]), f'{row["median_after_required_s"]:.1f}',
+              row["observed_n"]) for row in late[:4]], max(len(late) - 4, 0)):
+        return Check(name, False, "printed late non-required checks disagree with PRs")
     joint = _as_dict(data.get("joint_scenario_inputs"))
     solo = (joint.get("topology") == "independent_concurrent"
             and set(_as_list(joint.get("check_names"))) == required and len(ordered) > 1)
