@@ -56,7 +56,7 @@ def _opportunities(
 ) -> Iterable[tuple[list[str], float, float]]:
     from collect_runs import (
         _opt79_yaml_step_display, _opt80_log_records, _opt83_match_yaml_job,
-        _step_category, _step_span,
+        _step_span,
     )
 
     jobs = workflow.get("jobs")
@@ -89,12 +89,8 @@ def _opportunities(
         name = _opt79_yaml_step_display(step)
         if not name or names.count(name) != 1:
             return None
-        category = _step_category(name)
-        # Native unnamed steps may have no display category. Command
-        # classification still establishes the kind of work they ran.
-        if category not in ("setup", "install") and not (
-                category == "other" and name.startswith("Run ")):
-            return None
+        # The literal command (matched by the caller and in the log group)
+        # classifies the work; the name only locates its measured step.
         row = _by_name(measured, name)
         if row is None or row.get("conclusion") != "success":
             return None
