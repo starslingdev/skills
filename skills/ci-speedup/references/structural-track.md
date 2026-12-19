@@ -93,8 +93,7 @@ runner-minute budget or the user requests the wall-clock options.
    requirements before copying the parent job's runner size.
 4. Measure the new setup floor, including checkout, install, compilation
    and any service startup repeated by the new job. Include the extra runner
-   minutes in the comparison. The setup-floor reporting in #600 and the
-   pricing work in #604 can extend that comparison once available.
+   minutes in the comparison.
 
 ## Verification bar
 

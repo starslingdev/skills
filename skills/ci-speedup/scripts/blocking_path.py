@@ -5171,6 +5171,10 @@ _JOB_EXPANDING_LEAVES = frozenset({
     "test-loop-serial", "cargo-test-shard", "benchmark-serial-reruns",
     "android-emulator-shard", "gradle-test-parallelism",
 })
+# Job-split checklist for every prompt that adds a job or shard. Hook: the
+# dedicated setup-floor reporting (#600) and split pricing (#604) extend the
+# last item once they land; the shipped text names no issue numbers, which
+# would read as issues in the audited repository.
 _SPLIT_JOB_CHECKLIST = (
     "REQUIRED-CHECK CHECKLIST FOR A JOB SPLIT",
     "- Add the new checks to the required set in the branch's ruleset or branch "
@@ -5181,7 +5185,7 @@ _SPLIT_JOB_CHECKLIST = (
     "- Size each new job for its own workload. Measure CPU and memory on a suitable "
     "runner before carrying over the original job's runner size.",
     "- Measure each new setup floor as added runner-minute cost, including checkout, "
-    "install and repeated setup. Include that cost in the before-and-after comparison (#600).",
+    "install and repeated setup. Include that cost in the before-and-after comparison.",
 )
 _VERIFICATION_BAR_LINES = [
     "VERIFICATION BAR",

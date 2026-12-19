@@ -613,3 +613,14 @@ def test_sharding_prompt_carries_split_job_checklist(monkeypatch) -> None:
 def test_default_worker_prompt_has_no_split_job_checklist(monkeypatch) -> None:
     monkeypatch.setattr(bp, "_BMF_ENABLED", False)
     assert "Add the new checks to the required set" not in _pattern_prompt("OPT24")
+
+
+def test_split_job_checklist_cites_no_issue_numbers() -> None:
+    # The checklist ships inside the user's agent prompt and the installed
+    # reference doc, where `#600` would name an issue in the AUDITED repo.
+    import re
+    section = (Path(bp.__file__).resolve().parents[1] / "references"
+               / "structural-track.md").read_text(encoding="utf-8")
+    section = section.split("## Checklist for a job split", 1)[1].split("\n## ", 1)[0]
+    for text in (*bp._SPLIT_JOB_CHECKLIST, section):
+        assert not re.search(r"#\d+", text), text
