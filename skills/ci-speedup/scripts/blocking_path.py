@@ -5187,6 +5187,16 @@ _SPLIT_JOB_CHECKLIST = (
     "- Measure each new setup floor as added runner-minute cost, including checkout, "
     "install and repeated setup. Include that cost in the before-and-after comparison.",
 )
+# Prompt text that offers a new job or shard; a report holding any of it is
+# stamped for verify_report's job-split checklist check.
+_SPLIT_PROMPT_SIGNALS = (
+    _SPLIT_JOB_CHECKLIST[0],
+    "into its own sibling job",
+    "only then add shards or jobs",
+    "Go list-then-run recipe:",
+    "Optional --bmf wall-clock recipe: shard the test run",
+    "moving the step to its own job",
+)
 _VERIFICATION_BAR_LINES = [
     "VERIFICATION BAR",
     "- A scoped local run is pre-flight only. Call the change verified only after "
@@ -16400,7 +16410,10 @@ def render(doc: dict[str, Any], *args, bmf: bool = False,
         held += sum(1 for key in _LEAF_CROWN_RE.findall(report)
                     if key in _BMF_LEAF_DEFAULTS)
     marker = f"<!-- ci-speedup:bmf enabled={'true' if bmf else 'false'} held={held} -->"
-    if _SPLIT_JOB_CHECKLIST[0] in report:
+    # Keyed on the split recipes, never on the checklist itself: verify_report
+    # skips only reports without the stamp, so a split prompt that lost its
+    # checklist must still be stamped and fail verification.
+    if any(signal in report for signal in _SPLIT_PROMPT_SIGNALS):
         marker += "\n<!-- ci-speedup:split-job-checklist=v1 -->"
     disclosure = []
     if held:
