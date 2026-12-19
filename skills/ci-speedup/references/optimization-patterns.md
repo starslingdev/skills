@@ -2416,17 +2416,21 @@ this shape in a completed pytest duration table, Bun's native per-test
 output, or a Jest/Vitest JSON result printed in the log. Each comparison
 uses one invocation and one resolvable test file. At least three distinct
 test calls must align within 50 ms of integer multiples of the same
-observed cadence of at least one second, including one full interval
-and a longer multiple. Setup and teardown rows, replayed results, and
-unreadable paths do not supply that evidence.
+whole-second cadence of at least one second, including one full interval
+and a longer multiple. Setup and teardown rows, replayed results,
+unreadable paths and steps that change directory do not supply that
+evidence.
 
 Use pytest 9.2.0 `--durations=0`, Bun 1.5.0's standard test reporter,
 Jest 30.5.2 `--json`, or Vitest 5.1.2 `--reporter=json` to capture the
 timings. Bun's ordinary reporter already prints per-test elapsed time.
 Those results measure elapsed time. They do not identify CPU time or
-prove which code waited. If the timing results are written to a JSON file,
-print that result in the captured test step to make it available to the
-audit. See the [pytest duration report](https://docs.pytest.org/en/stable/how-to/usage.html#profiling-test-execution-duration),
+prove which code waited. Jest prints its `--json` result to standard
+output unless `--outputFile` is set. Vitest 5.1.2's JSON reporter writes
+`.vitest/json/output.json` unless `outputFile` is set, and the log shows
+only that path. When the result is in a file, print it in the same test
+step, for example with `cat .vitest/json/output.json`, so the audit can
+read it. See the [pytest duration report](https://docs.pytest.org/en/stable/how-to/usage.html#profiling-test-execution-duration),
 [Bun reporters](https://bun.com/docs/test/reporters), [Jest CLI](https://jestjs.io/docs/cli#--json),
 and [Vitest JSON reporter](https://vitest.dev/guide/reporters#json-reporter).
 
