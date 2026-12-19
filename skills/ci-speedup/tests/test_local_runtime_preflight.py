@@ -146,3 +146,92 @@ def test_the_legacy_rust_toolchain_file_wins_over_the_toml(tmp_path, monkeypatch
     _binary(tmp_path, monkeypatch, "rustc", "", output="rustc 1.85.0 (4d91de4e4 2025-02-17)")
     result = _invoke(tmp_path, "rustc")
     assert result.returncode == 0, result.stderr
+
+
+def _module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("local_runtime_preflight", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("actual, expected, compatible", [
+    ("24.1.0", "24", True),
+    ("24.1.0", "24.1", True),
+    ("240.1.0", "24", False),          # a prefix is a whole version part
+    ("24.10.0", "24.1", False),
+    ("24.1.0-rc.1", "24", False),      # a prerelease satisfies only itself
+    ("24.1.0-rc.1", "24.1.0-rc.1", True),
+])
+def test_version_compatibility(actual, expected, compatible):
+    assert _module()._compatible(actual, expected) is compatible
+
+
+def test_a_shorter_pin_listed_first_is_not_a_conflict(tmp_path, monkeypatch):
+    (tmp_path / ".nvmrc").write_text("24\n")
+    (tmp_path / ".tool-versions").write_text("nodejs 24.1.0\n")
+    _binary(tmp_path, monkeypatch, "node", "24.1.0")
+    assert _invoke(tmp_path, "node").returncode == 0
+
+
+@pytest.mark.parametrize("files, reason", [
+    ({}, "no provable"),
+    ({".tool-versions": "python 3.12.1 3.11.0\n"}, "unsupported"),
+    ({"rust-toolchain.toml": '[toolchain]\nchannel = "1.85.0"\nchannel = "1.80.0"\n'},
+     "unsupported"),
+    ({".python-version": "3" * (600 * 1024)}, "too large"),
+])
+def test_unprovable_sources_withhold(tmp_path, monkeypatch, files, reason):
+    runtime = "rustc" if "rust-toolchain.toml" in files else "python"
+    for name, text in files.items():
+        (tmp_path / name).write_text(text)
+    _binary(tmp_path, monkeypatch, runtime, "3.12.1")
+    result = _invoke(tmp_path, runtime)
+    assert result.returncode == 1
+    assert reason in result.stderr
+
+
+def test_another_package_managers_pin_is_not_read(tmp_path, monkeypatch):
+    (tmp_path / "package.json").write_text('{"packageManager": "yarn@4.0.0"}')
+    (tmp_path / ".tool-versions").write_text("pnpm 9.0.0\n")
+    _binary(tmp_path, monkeypatch, "pnpm", "9.0.0")
+    assert _invoke(tmp_path, "pnpm").returncode == 0
+
+
+def test_a_failing_binary_withholds_even_when_it_prints_a_version(tmp_path, monkeypatch):
+    (tmp_path / ".nvmrc").write_text("24.1.0\n")
+    _binary(tmp_path, monkeypatch, "node", "24.1.0")
+    executable = tmp_path / "bin" / "node"
+    executable.write_text(executable.read_text() + "exit 3\n")
+    result = _invoke(tmp_path, "node")
+    assert result.returncode == 1
+    assert "could not report" in result.stderr
+
+
+_STEP = "jobs:\n  test:\n    steps:\n      - uses: {uses}\n{rest}"
+
+
+@pytest.mark.parametrize("uses, rest, reason", [
+    ("actions/setup-node@v6", "        with:\n          node-version: true\n", "unsupported"),
+    ("actions/setup-node@v6", "        with: ${{ matrix.setup }}\n", "unsupported"),
+    ("actions/setup-node@v6", "        with:\n          node-version-file: .missing\n",
+     "missing"),
+    ("actions/setup-node@v6", "      - parallel: not-a-list\n", "could not be read"),
+])
+def test_unreadable_setup_steps_withhold(tmp_path, monkeypatch, uses, rest, reason):
+    (tmp_path / ".nvmrc").write_text("24.1.0\n")
+    (tmp_path / "ci.yml").write_text(_STEP.format(uses=uses, rest=rest))
+    _binary(tmp_path, monkeypatch, "node", "24.1.0")
+    result = _invoke(tmp_path, "node", "--workflow", "ci.yml")
+    assert result.returncode == 1, result.stdout
+    assert reason in result.stderr
+
+
+def test_a_numeric_rust_toolchain_action_ref_is_a_pin(tmp_path, monkeypatch):
+    (tmp_path / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.85.0"\n')
+    (tmp_path / "ci.yml").write_text(_STEP.format(uses="dtolnay/rust-toolchain@1.80.0", rest=""))
+    _binary(tmp_path, monkeypatch, "rustc", "1.85.0")
+    result = _invoke(tmp_path, "rustc", "--workflow", "ci.yml")
+    assert result.returncode == 1
+    assert "conflicting" in result.stderr
