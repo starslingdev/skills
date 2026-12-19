@@ -19408,6 +19408,9 @@ def check_no_bill_heading_for_unsized_saving(report: str, findings_path) -> Chec
 _VR_BMF_MARKER_RE = re.compile(
     r"<!-- ci-speedup:bmf enabled=(true|false) held=(\d+) -->")
 _VR_DEFAULT_MINUTE_BUDGET_PERCENT = 5.0
+# The marker stamps three decimals, so a value exactly halfway between two
+# stamps lands 0.0005 away plus float error; allow that error.
+_VR_BUDGET_STAMP_TOLERANCE = 0.0005 + 1e-9  # report-defaults: internal
 _VR_MINUTE_BUDGET_RE = re.compile(
     r"<!-- ci-speedup:minute-budget percent=([0-9]+(?:\.[0-9]+)?) "
     r"used=([0-9]+(?:\.[0-9]+)?) limit=([0-9]+(?:\.[0-9]+)?) "
@@ -19644,9 +19647,9 @@ def check_bmf_runner_minute_filter(report: str, findings_path) -> Check:
             budget = budget_markers[0]
             percent = float(budget.group(1))
             admitted, used, limit = _vr_budget_admissions(data, percent)
-            if abs(float(budget.group(2)) - used) > 0.0005:
+            if abs(float(budget.group(2)) - used) > _VR_BUDGET_STAMP_TOLERANCE:
                 budget_bad.append("minute-budget used total does not rederive")
-            if abs(float(budget.group(3)) - limit) > 0.0005:
+            if abs(float(budget.group(3)) - limit) > _VR_BUDGET_STAMP_TOLERANCE:
                 budget_bad.append("minute-budget limit does not rederive")
             if int(budget.group(4)) != len(admitted):
                 budget_bad.append("minute-budget admitted count does not rederive")
