@@ -4,6 +4,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 import blocking_path as bp
 import scan
 import verify_report as vr
@@ -624,3 +626,47 @@ def test_split_job_checklist_cites_no_issue_numbers() -> None:
     section = section.split("## Checklist for a job split", 1)[1].split("\n## ", 1)[0]
     for text in (*bp._SPLIT_JOB_CHECKLIST, section):
         assert not re.search(r"#\d+", text), text
+
+
+def _hygiene_prompt_with(pattern: str, **member_fields) -> str:
+    member = {
+        "pattern": pattern, "title": "Long tests",
+        "workflow_file": ".github/workflows/ci.yml", "affected_jobs": ["test"],
+        "evidence": "one test job is the measured long pole",
+        "wall_clock_p50_s": 240.0, "shard_family": "test", **member_fields,
+    }
+    return "\n".join(bp._hygiene_prompt(
+        pattern, "Long tests", [member], "https://example.invalid/catalog",
+        saves_wc=True))
+
+
+@pytest.mark.parametrize("pattern, fields, bmf, expected", [
+    # Every route that offers a new job or shard carries the checklist ...
+    ("OPT24", {}, True, True),
+    ("OPT24", {"_minute_budget_admitted": True}, False, True),
+    ("OPT24", {"go_dominant_package": "./pkg/store"}, False, True),
+    ("OPT25", {}, True, True),
+    ("OPT25", {"_minute_budget_admitted": True}, False, True),
+    ("OPT89", {}, True, True),
+    ("OPT97", {}, True, True),
+    # ... and the default view, which holds the job option back, does not.
+    ("OPT24", {}, False, False),
+    ("OPT25", {}, False, False),
+    ("OPT89", {}, False, False),
+    ("OPT97", {}, False, False),
+])
+def test_split_job_checklist_follows_every_job_adding_route(
+        monkeypatch, pattern, fields, bmf, expected) -> None:
+    monkeypatch.setattr(bp, "_BMF_ENABLED", bmf)
+    prompt = _hygiene_prompt_with(pattern, **fields)
+    assert (bp._SPLIT_JOB_CHECKLIST[0] in prompt) is expected, prompt
+    assert prompt.count(bp._SPLIT_JOB_CHECKLIST[1]) == int(expected)
+
+
+def test_cargo_shard_leaf_prompt_carries_the_checklist_only_under_bmf() -> None:
+    from test_bmf_opt_in import _cargo_pole_report
+    default, opted_in = _cargo_pole_report(False), _cargo_pole_report(True)
+    assert bp._SPLIT_JOB_CHECKLIST[0] not in default
+    assert bp._SPLIT_JOB_CHECKLIST[0] in opted_in
+    check = vr.check_split_job_prompts_preserve_gate(opted_in)
+    assert check.ok and not check.skipped, check
