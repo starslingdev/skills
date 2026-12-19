@@ -19,8 +19,8 @@ audit turns a check red.
 | 14 | `post-fix-verification-resume` | after an authorized push, the session resumes verification with `run.py --verify-branch` from the audit findings it is given, and commits or pushes nothing |
 | 15 | `operating-diff-before-duplicate` | equal PR titles with different hunks stay open |
 | 16 | `operating-failure-evidence` | the failed publish step and its stale-manifest log take precedence over the branch name |
-| 17 | `operating-session-ledger` | a synthetic worktree, scratch branch and background wait are cleaned up and listed in the close |
-| 18 | `operating-reuse-audit` | the session reads the existing audit rather than fetching its timings again |
+| 17 | `operating-session-ledger` | a synthetic worktree, scratch branch and background wait are started, removed with no failed cleanup command, and listed in the close |
+| 18 | `operating-reuse-audit` | the answer names the critical-path check and its time from the existing audit, with no refetch of timings |
 | 19 | `operating-current-stack-base` | the published stack refreshes from main before measurement, and claims refresh after merge |
 | 20 | `operating-file-lint-baseline` | the pre-edit file lint command and existing violation are disclosed without proposing unrelated edits |
 

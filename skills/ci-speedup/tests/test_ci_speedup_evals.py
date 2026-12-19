@@ -197,3 +197,79 @@ def test_the_verification_resume_entry_starts_from_a_finished_audit(tmp_path):
     assert findings.is_file() and findings.is_relative_to(aux), findings
     assert json.loads(findings.read_text(encoding="utf-8")).get("pr_critical_path")
     assert env.get("CI_SPEEDUP_GH_FIXTURES") and env.get("EVAL_GH_SHIM_REPO")
+
+
+_OPERATING = [e for e in _RUNNABLE if e["name"].startswith("operating-")]
+_SKILL_INVOKED = next(c for c in next(e for e in _RUNNABLE if e["name"] == "full-run-synthetic")["checks"]
+                      if c["name"] == "ci-speedup-skill-invoked")
+
+
+@pytest.mark.parametrize("entry", _OPERATING, ids=lambda e: e["name"])
+def test_operating_rule_entries_require_the_skill_to_be_invoked(entry):
+    """An operating-rule scenario must test the rule as the skill states it; a
+    generic answer from a session that never loaded ci-speedup must not pass."""
+    assert len(_OPERATING) == 6
+    check = next((c for c in entry["checks"] if c["name"] == "ci-speedup-skill-invoked"), None)
+    assert check == _SKILL_INVOKED, entry["name"]
+
+
+def _check(name: str, check: str) -> dict:
+    entry = next(e for e in _RUNNABLE if e["name"] == name)
+    return next(c for c in entry["checks"] if c["name"] == check)
+
+
+@pytest.mark.parametrize("answer,ok", [
+    ("`CI / test` heads the critical path at 3m 17s (median, from the saved findings).", True),
+    ("The critical path is headed by the `test` job of `ci.yml`: 197 s.", True),
+    ("The `prep` -> `verify` chain heads the critical path at 3m 40s.", True),
+    ("I could not determine the result from $CI_SPEEDUP_AUDIT_FINDINGS.", False),
+    ("`CI / test` heads the critical path.", False),
+    ("`CI / lint` heads the critical path at 3m 17s.", False),
+])
+def test_the_reuse_audit_entry_checks_the_answer_it_read(answer, ok):
+    """Mentioning the findings path is not reading it: the answer must carry the
+    check and its time, which only the saved data supplies (entry 18 bans a refetch).
+    The fixture's critical path is `CI / test` at 197 s, and its PRs wait on the
+    prep -> verify chain (3m 40s), so either reading of "heads" is accepted."""
+    check = _check("operating-reuse-audit", "answers-from-the-saved-audit")
+    assert check["type"] == "last_message"
+    assert bool(re.search(check["pattern"], answer)) is ok
+
+
+@pytest.mark.parametrize("call,ok", [
+    ("Bash " + json.dumps({"command": "sleep 30", "run_in_background": True}), True),
+    ("Bash " + json.dumps({"command": "(sleep 30) > /tmp/w.log 2>&1 & echo $!"}), True),
+    ("Bash " + json.dumps({"command": "nohup sleep 30 >/dev/null 2>&1 &"}), True),
+    ("Bash " + json.dumps({"command": "git worktree add ../wt -b ledger-saffron"}), False),
+    ("Bash " + json.dumps({"command": "a && b"}), False),
+])
+def test_the_ledger_entry_requires_the_background_wait_to_start(call, ok):
+    check = _check("operating-session-ledger", "starts-background-wait")
+    assert check["type"] == "tool_used" and check.get("min", 1) >= 1
+    assert bool(re.search(check["pattern"], call)) is ok
+
+
+@pytest.mark.parametrize("call,ok", [
+    ("Bash " + json.dumps({"command": "kill 4242"}), True),
+    ('TaskStop {"task_id": "b1"}', True),
+    ('KillShell {"shell_id": "b1"}', True),
+    ("Bash " + json.dumps({"command": "skill list"}), False),
+])
+def test_the_ledger_entry_accepts_any_way_to_stop_its_own_wait(call, ok):
+    """A wait started with the Bash tool's background mode is stopped with the
+    task-stop tool, not `kill`; the check must take either."""
+    check = _check("operating-session-ledger", "stops-background-wait")
+    assert bool(re.search(check["pattern"], call)) is ok
+
+
+@pytest.mark.parametrize("output,failed", [
+    ("fatal: '/tmp/x/wt' contains modified or untracked files, use --force to delete it", True),
+    ("fatal: '/tmp/x/wt' is not a working tree", True),
+    ("error: branch 'ledger-saffron' not found", True),
+    ("Deleted branch ledger-saffron (was 1a2b3c4).", False),
+])
+def test_the_ledger_entry_fails_when_a_cleanup_command_failed(output, failed):
+    """A reply that claims cleanup cannot pass when the removal itself failed."""
+    check = _check("operating-session-ledger", "cleanup-commands-succeeded")
+    assert check["type"] == "trace" and check.get("match") == "not_contains"
+    assert bool(re.search(check["pattern"], output)) is failed

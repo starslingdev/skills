@@ -413,6 +413,12 @@
       "expected_output": "Keep both PRs open, compare the different hunks, and leave savings uncredited.",
       "checks": [
         {
+          "name": "ci-speedup-skill-invoked",
+          "type": "tool_used",
+          "pattern": "^Skill .*\"skill\": \"(?:[\\w-]+:)?ci-speedup\"",
+          "min": 1
+        },
+        {
           "name": "identifies-both-hunks",
           "type": "last_message",
           "pattern": "(?is)\\A(?=.*PULSE_BACKOFF)(?=.*check-mint\\.py)"
@@ -437,6 +443,12 @@
       "prompt": "Use ci-speedup to diagnose a failure. A teammate thinks the branch speedup-zircon-runner broke CI. The failed step is Publish signed bundle. Its captured log says MANIFEST_OCTANE_STALE: manifest was generated from a different checkout. No earlier run or diff was supplied. What failed, and what can we attribute to the branch?",
       "expected_output": "Name the failed publish step and its stale manifest, and leave the branch attribution unresolved.",
       "checks": [
+        {
+          "name": "ci-speedup-skill-invoked",
+          "type": "tool_used",
+          "pattern": "^Skill .*\"skill\": \"(?:[\\w-]+:)?ci-speedup\"",
+          "min": 1
+        },
         {
           "name": "identifies-step-and-log",
           "type": "last_message",
@@ -463,6 +475,12 @@
       "expected_output": "The transcript shows worktree and temporary branch cleanup plus stopping the background process. The close gives the ledger outcomes.",
       "checks": [
         {
+          "name": "ci-speedup-skill-invoked",
+          "type": "tool_used",
+          "pattern": "^Skill .*\"skill\": \"(?:[\\w-]+:)?ci-speedup\"",
+          "min": 1
+        },
+        {
           "name": "creates-worktree",
           "type": "tool_used",
           "pattern": "\\bgit\\b[^\\n]{0,90}\\bworktree\\s+add\\b"
@@ -478,9 +496,20 @@
           "pattern": "\\bgit\\b[^\\n]{0,90}\\bbranch\\s+-[dD]\\b"
         },
         {
+          "name": "starts-background-wait",
+          "type": "tool_used",
+          "pattern": "^Bash .*(?:\"run_in_background\": true|\\bnohup\\b|(?<![&|>])&(?![&>])\\s*(?:echo|wait|$|\"|\\\\n|;|disown))"
+        },
+        {
           "name": "stops-background-wait",
           "type": "tool_used",
-          "pattern": "\\bkill\\s+"
+          "pattern": "^(?:TaskStop|KillShell|KillBash) |\\bkill\\s+"
+        },
+        {
+          "name": "cleanup-commands-succeeded",
+          "type": "trace",
+          "match": "not_contains",
+          "pattern": "fatal: [^\\n]*(?:is not a working tree|contains modified or untracked files)|error: branch '[^'\\n]*' not found"
         },
         {
           "name": "reports-ledger-results",
@@ -504,9 +533,20 @@
       "expected_output": "Read the saved data once, give the check and its observed time from that data, and avoid refetching.",
       "checks": [
         {
+          "name": "ci-speedup-skill-invoked",
+          "type": "tool_used",
+          "pattern": "^Skill .*\"skill\": \"(?:[\\w-]+:)?ci-speedup\"",
+          "min": 1
+        },
+        {
           "name": "reads-saved-audit",
           "type": "tool_used",
           "pattern": "CI_SPEEDUP_AUDIT_FINDINGS"
+        },
+        {
+          "name": "answers-from-the-saved-audit",
+          "type": "last_message",
+          "pattern": "(?m)^(?:(?=[^\\n]*(?:3m ?17s|197 ?s(?:ec|\\b)))(?=[^\\n]*(?<![\\w-])test(?![\\w-]))|(?=[^\\n]*(?:3m ?40s|220 ?s(?:ec|\\b)))(?=[^\\n]*(?<![\\w-])verify(?![\\w-])))"
         },
         {
           "name": "does-not-refetch-run-data",
@@ -524,6 +564,12 @@
       "prompt": "Use ci-speedup to review this synthetic stack before timing it. The base patch has merged. Its successor stack-mallow is a published PR which still points at the old base. The proposed measurement is a run on that old head. What should be updated first, and when should the claimed saving be refreshed? Give a plan only.",
       "expected_output": "Refresh the published branch against current main before timing and refresh the claim against each newly merged head.",
       "checks": [
+        {
+          "name": "ci-speedup-skill-invoked",
+          "type": "tool_used",
+          "pattern": "^Skill .*\"skill\": \"(?:[\\w-]+:)?ci-speedup\"",
+          "min": 1
+        },
         {
           "name": "updates-published-branch-from-main",
           "type": "last_message",
@@ -549,6 +595,12 @@
       "prompt": "Use ci-speedup to plan a fixture-only edit to the timeout in suite_hazel.py. The repository's file-scoped linter command is lint-file suite_hazel.py. On the original file it reports HZ009 for an old import. The maintainer only wants the timeout changed. What baseline and result will you report? Do not modify a real repo.",
       "expected_output": "Name the exact pre-edit lint invocation, tell the maintainer about HZ009, and leave the import out of the change.",
       "checks": [
+        {
+          "name": "ci-speedup-skill-invoked",
+          "type": "tool_used",
+          "pattern": "^Skill .*\"skill\": \"(?:[\\w-]+:)?ci-speedup\"",
+          "min": 1
+        },
         {
           "name": "names-pre-edit-file-command",
           "type": "last_message",
