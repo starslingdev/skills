@@ -485,10 +485,63 @@ _CAUSE_TIMELINE_CLAIM_RE = re.compile(
 _WATERFALL_BAR_RE = re.compile(r"[█░]{2,}")
 
 
-def check_secondary_step_observations(report: str) -> Check:
-    """An unexplained-duration row may report timing and a hypothesis, never a cause."""
+_VR_SECONDARY_STEP_LIMIT = 3
+_VR_SECONDARY_STEP_MIN_SHARE = 0.05
+# The renderer's only hypothesis/experiment pairs (`_secondary_step_observations`). A
+# banned-phrase list cannot catch "Hypothesis: cache misses caused this delay.", so the
+# tail of a row must be one of these word for word.
+_VR_SECONDARY_STEP_WORDING = (
+    ("the cache state may change dependency install time.",
+     "compare the same lockfile and runner with a verified cache hit and a miss, "
+     "measuring this step on both."),
+    ("one operation within this step may account for most of its time.",
+     "time the operations separately on the same commit, inputs and runner, then "
+     "repeat to see which one consistently accounts for the time."),
+)
+_VR_SECONDARY_TIMING_RE = re.compile(r"takes (\S+)s at p50 \((\d+)% of the job p50\)\. ")
+
+
+def _vr_secondary_step_timings(data: dict) -> set[tuple[str, str]]:
+    """Every (seconds, share) an unexplained-duration row may print, re-derived from the
+    stamped decompositions of required poles: the three longest steps, minus the dominant
+    category over load-bearing steps (the crown's lever), at least 5% of the job p50."""
+    if data.get("required_checks_complete") is not True:
+        return set()
+    required = {str(check) for check in _as_list(data.get("required_checks"))}
+    out: set[tuple[str, str]] = set()
+    for pole in _as_list(_as_dict(data.get("pr_critical_path")).get("poles")):
+        pole = _as_dict(pole)
+        job_p50 = _num(pole.get("job_p50_s")) or 0.0
+        if (str(pole.get("check") or "") not in required or not math.isfinite(job_p50)
+                or job_p50 <= 0 or not pole.get("dominant_step")):
+            continue
+        ranked = sorted((s for s in _as_list(pole.get("steps"))
+                         if isinstance(s, dict) and s.get("step")),
+                        key=lambda s: (-(_num(s.get("p50_s")) or 0), str(s["step"])))
+        control = re.compile(r"^(?:(?:wait|wait-all|cancel)\s*$|wait for all background steps)",
+                             re.IGNORECASE)
+        work = [s for s in ranked if not _VR_NON_WORK_STEP_RE.match(str(s["step"]))
+                and not control.match(str(s["step"]))]
+        pool = work or [s for s in ranked if not control.match(str(s["step"]))]
+        lever = {id(s) for s in pool if s.get("category") == pole.get("dominant_category")}
+        if not lever:
+            continue
+        for s in ranked[:_VR_SECONDARY_STEP_LIMIT]:
+            seconds = _num(s.get("p50_s")) or 0.0
+            if (id(s) in lever or control.match(str(s["step"])) or not math.isfinite(seconds)
+                    or not job_p50 * _VR_SECONDARY_STEP_MIN_SHARE <= seconds <= job_p50):
+                continue
+            out.add((f"{seconds:g}", f"{seconds / job_p50:.0%}"[:-1]))
+    return out
+
+
+def check_secondary_step_observations(report: str, findings_path: Path | None = None) -> Check:
+    """An unexplained-duration row may report timing and a hypothesis, never a cause, and
+    its printed timing must re-derive from a required pole's stamped decomposition."""
     name = "secondary step observations"
     marker = "- **Unexplained duration** "
+    data, error = _load_findings_doc(findings_path)
+    allowed = None if error else _vr_secondary_step_timings(data)
     causal = re.compile(r"\b(?:because|caused by|due to)\b", re.IGNORECASE)
     for line in report.splitlines():
         if not line.startswith(marker):
@@ -499,6 +552,14 @@ def check_secondary_step_observations(report: str) -> Check:
             return Check(name, False, "unexplained duration claims a cause without an experiment")
         if "Hypothesis: " not in match[1] or "Experiment: " not in match[1]:
             return Check(name, False, "unexplained duration lacks a hypothesis and its test")
+        if not any(match[1].endswith(f" Hypothesis: {hypothesis} Experiment: {experiment}")
+                   for hypothesis, experiment in _VR_SECONDARY_STEP_WORDING):
+            return Check(name, False, "unexplained duration states a hypothesis the renderer "
+                         "does not write")
+        timing = _VR_SECONDARY_TIMING_RE.match(match[1])
+        if allowed is not None and (not timing or (timing[1], timing[2]) not in allowed):
+            return Check(name, False, "unexplained duration timing does not re-derive from a "
+                         "required pole's secondary steps in findings")
     # #603 will supply experiment records. A free-form ID cannot authorize a causal claim.
     return Check(name, True, "no causal attribution in unexplained step timings")
 
@@ -19839,7 +19900,7 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_job_adding_prompts_state_runner_minute_effect(report, findings_path),
         check_wall_clock_runner_minute_effects(report, findings_path),
         check_measured_cause_matches_rendered_timeline(report),
-        check_secondary_step_observations(report),
+        check_secondary_step_observations(report, findings_path),
         check_skip_family_prompts_carry_pending_caveat(report),
         check_also_noticed_count_honest(report),
         check_no_bill_heading_for_unsized_saving(report, findings_path),

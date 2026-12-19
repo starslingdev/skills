@@ -1172,14 +1172,23 @@ def _secondary_step_observations(pole: dict[str, Any]) -> list[str]:
     ranked = sorted((step for step in _as_list(pole.get("steps"))
                      if isinstance(step, dict) and step.get("step")),
                     key=lambda step: (-(_num(step.get("p50_s")) or 0), str(step["step"])))
-    lead = next((step for step in ranked if step.get("category") == pole.get("dominant_category")),
-                None)
-    if lead is None:
+    # The dominant lever is the whole dominant CATEGORY over load-bearing steps (the
+    # crown in collect_runs skips boilerplate and control steps, and aggregates every
+    # same-category step into `<step> + N more`). Every member of it is already the
+    # drilled lever, so none is a secondary step.
+    # Raw names, exactly as the crown matches them (`_decompose_job_steps`).
+    names = {id(step): str(step["step"]) for step in ranked}
+    work = [step for step in ranked if not _NON_WORK_STEP_RE.match(names[id(step)])
+            and not _CONTROL_STEP_NAME_RE.match(names[id(step)])]
+    pool = work or [step for step in ranked if not _CONTROL_STEP_NAME_RE.match(names[id(step)])]
+    lever = {id(step) for step in pool if step.get("category") == pole.get("dominant_category")}
+    if not lever:
         return []
     rows = []
     for step in ranked[:_SECONDARY_STEP_LIMIT]:
         seconds = _num(step.get("p50_s")) or 0
-        if (step is lead or not math.isfinite(seconds)
+        if (id(step) in lever or _CONTROL_STEP_NAME_RE.match(names[id(step)])
+                or not math.isfinite(seconds)
                 or not job_p50 * _SECONDARY_STEP_MIN_SHARE <= seconds <= job_p50):
             continue
         if step.get("category") == "install":

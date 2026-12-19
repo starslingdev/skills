@@ -21,7 +21,8 @@ the scanner never fabricates a finding to fill the gap.
 
 Consider the three longest measured steps on each drilled required check. A
 secondary step whose p50 is at least 5% of the job p50 can appear as an
-unexplained-duration observation. Its timing comes from the existing job
+unexplained-duration observation. Steps in the dominant category are the
+drilled lever itself, so none of them is shown. Its timing comes from the existing job
 decomposition. The row is neither a catalog finding nor a credited saving.
 It offers a hypothesis and a controlled measurement that could distinguish
 it, such as comparing the same install on a verified cache hit and miss.

@@ -914,7 +914,9 @@ implementation lands.
     "decision": "secondary-step-observations",
     "sources": {
       "blocking_path.py:_SECONDARY_STEP_LIMIT": 3,
-      "blocking_path.py:_SECONDARY_STEP_MIN_SHARE": 0.05
+      "blocking_path.py:_SECONDARY_STEP_MIN_SHARE": 0.05,
+      "verify_report.py:_VR_SECONDARY_STEP_LIMIT": 3,
+      "verify_report.py:_VR_SECONDARY_STEP_MIN_SHARE": 0.05
     }
   },
   "raw-log-prefetch-window": {
