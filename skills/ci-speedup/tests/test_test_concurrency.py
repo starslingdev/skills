@@ -670,3 +670,25 @@ def test_cargo_shard_leaf_prompt_carries_the_checklist_only_under_bmf() -> None:
     assert bp._SPLIT_JOB_CHECKLIST[0] in opted_in
     check = vr.check_split_job_prompts_preserve_gate(opted_in)
     assert check.ok and not check.skipped, check
+
+
+_MARKER = "<!-- ci-speedup:split-job-checklist=v1 -->\n"
+
+
+def _without_checklist(prompt: str) -> str:
+    return "\n".join(line for line in prompt.splitlines()
+                     if line not in bp._SPLIT_JOB_CHECKLIST)
+
+
+def test_run_checks_reports_the_gate_check_beside_the_runner_minute_check(
+        tmp_path, monkeypatch) -> None:
+    # A split prompt with neither its checklist nor its cost line fails BOTH
+    # checks; one must not hide the other's failure behind its own name.
+    monkeypatch.setattr(bp, "_BMF_ENABLED", True)
+    prompt = _without_checklist(_hygiene_prompt_with("OPT24"))
+    prompt = "\n".join(line for line in prompt.splitlines()
+                       if not line.startswith("Runner-minute effect:"))
+    failed = {c.name for c in vr.run_checks(_MARKER + prompt, tmp_path / "r.md",
+                                            None, None) if not c.ok}
+    assert "job-split prompts preserve required checks" in failed, failed
+    assert "job-adding prompts state their runner-minute effect" in failed, failed

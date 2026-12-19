@@ -18776,9 +18776,6 @@ def check_job_adding_prompts_state_runner_minute_effect(
     their cost line is deleted, which makes the missing-line mutant fail closed.
     """
     name = "job-adding prompts state their runner-minute effect"
-    gate_check = check_split_job_prompts_preserve_gate(report)
-    if not gate_check.ok:
-        return gate_check
     blocks = re.findall(
         r"#### 🤖 Prompt for your coding agent\s*\n\s*```text\n(.*?)\n```",
         report,
@@ -19853,6 +19850,7 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_pole_anchors_resolve(report),
         check_rca_hands_off_never_prescribes(report),
         check_job_adding_prompts_state_runner_minute_effect(report, findings_path),
+        check_split_job_prompts_preserve_gate(report),
         check_wall_clock_runner_minute_effects(report, findings_path),
         check_measured_cause_matches_rendered_timeline(report),
         check_skip_family_prompts_carry_pending_caveat(report),
