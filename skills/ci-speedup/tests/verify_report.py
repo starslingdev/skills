@@ -11629,7 +11629,7 @@ def check_opt83_parallel_steps(report: str, findings_path: Path | None) -> Check
             if not sec_lo <= m.start() < sec_hi:
                 bad.append(f"{fid}: its anchor is named outside its own section")
                 break
-        flat = " ".join(body.split())
+        flat = _vr_strip_runner_cost_rule(" ".join(body.split()))
         if database:
             for text in (f"up to {want:g}s (the lesser of measured install and database time)",
                          "fail the job if the database is unhealthy",
@@ -12892,7 +12892,7 @@ def check_opt82_type_aware_lint_uncredited(report: str,
             bad.append(f"an OPT82 card's summary metric is "
                        f"{(ms.group(1).strip() if ms else '(missing)')!r}, not "
                        f"{_VR_OPT82_SUMMARY_METRIC!r} - it claims no saving")
-        for line in card.splitlines():
+        for line in _vr_strip_runner_cost_rule(card).splitlines():
             st = line.strip()
             if st.startswith("SIZING:") or st.startswith("(time ") or \
                     st.startswith("(cd "):
@@ -18246,7 +18246,7 @@ def check_opt81_runner_comparison_rederived(report: str,
             if _VR_OPT81_LOG_CHECKED not in block:
                 bad.append(f"OPT81 {fid}: the A2 card renders without its log-level "
                            "check having passed")
-            m = _vr_opt81_number_in(block)
+            m = _vr_opt81_number_in(_vr_strip_runner_cost_rule(block))
             if m:
                 bad.append(f"OPT81 {fid}: the A2 card states a number (`{m.group(0)}`)")
     return Check(name, not bad,
@@ -19478,6 +19478,23 @@ def check_no_bill_heading_for_unsized_saving(report: str, findings_path) -> Chec
 _VR_BMF_MARKER_RE = re.compile(
     r"<!-- ci-speedup:bmf enabled=(true|false) held=(\d+) -->")
 _VR_DEFAULT_MINUTE_BUDGET_PERCENT = 5.0
+# The runner-cost rule appended to every agent prompt. Its figures are the
+# report's shared budget, which check_bmf_runner_minute_filter rederives, not a
+# saving the finding claims, so the uncredited-card scans skip exactly this text.
+_VR_NUM = r"[0-9][0-9,]*(?:\.[0-9]+)?"
+_VR_RUNNER_COST_RULE_RE = re.compile(
+    r"Runner-dollar budget for this fix: apply the shared budget in the report\.\s+"
+    rf"The shared budget is {_VR_NUM}% of measured monthly "
+    rf"(?:compute: \${_VR_NUM} per month, \${_VR_NUM} of it used by the admitted findings"
+    rf"|runner minutes: \+{_VR_NUM} runner-min/mo, \+{_VR_NUM} of it used by the "
+    r"admitted findings|runner cost)\.\s+"
+    r"Estimate dollars per run before and after using billed minutes\s+and a confirmed "
+    r"runner rate\. Stop and ask the owner before shipping a change that\s+would exceed "
+    r"the shared budget or whose cost cannot be established\.")
+
+
+def _vr_strip_runner_cost_rule(text: str) -> str:
+    return _VR_RUNNER_COST_RULE_RE.sub(" ", text)
 _VR_BUDGET_RE = re.compile(
     r"<!-- ci-speedup:(minute|dollar)-budget percent=([0-9]+(?:\.[0-9]+)?) "
     r"used=([0-9]+(?:\.[0-9]+)?) limit=([0-9]+(?:\.[0-9]+)?) "
@@ -19721,6 +19738,9 @@ def check_bmf_runner_minute_filter(report: str, findings_path) -> Check:
     budget_markers = list(_VR_BUDGET_RE.finditer(report))
     admitted: list[tuple[dict, float, int]] = []
     budget_bad: list[str] = []
+    # The budget every agent prompt must state; refined below from the marker.
+    allowance_re = re.compile(r"The shared budget is [0-9]+(?:\.[0-9]+)?% of measured "
+                              r"monthly runner cost\.")
     if budget_markers:
         if len(budget_markers) != 1:
             budget_bad.append(f"expected one runner-budget marker, found {len(budget_markers)}")
@@ -19739,6 +19759,16 @@ def check_bmf_runner_minute_filter(report: str, findings_path) -> Check:
                 budget_bad.append("runner-budget limit does not rederive")
             if int(admitted_count) != len(admitted):
                 budget_bad.append("runner-budget admitted count does not rederive")
+            if axis == "dollar":
+                allowance = (f"The shared budget is {_vr_budget_number(percent)}% of measured "
+                             f"monthly compute: ${limit:.2f} per month, "
+                             f"${used:.2f} of it used by the admitted findings.")
+            else:
+                allowance = (f"The shared budget is {_vr_budget_number(percent)}% of measured "
+                             f"monthly runner minutes: +{_vr_budget_number(limit)} "
+                             f"runner-min/mo, +{_vr_budget_number(used)} of it used by "
+                             "the admitted findings.")
+            allowance_re = re.compile(re.escape(allowance))
             if axis == "dollar" and monthly_dollars is not None:
                 summary = (f"Runner-dollar budget: ${used:.2f} of ${limit:.2f} per month used "
                            f"({_vr_budget_number(percent)}% of ${float(monthly_dollars):.2f} measured monthly "
@@ -19770,6 +19800,9 @@ def check_bmf_runner_minute_filter(report: str, findings_path) -> Check:
             if not all(phrase in body for phrase in (
                     "Runner-dollar budget for this fix", "before and after", "ask the owner")):
                 budget_bad.append(f"prompt {number} has no complete runner-cost rule")
+            elif not allowance_re.search(" ".join(body.split())):
+                budget_bad.append(f"prompt {number} does not state the shared budget "
+                                  "that rederives from the report")
     admitted_ids = {id(finding) for finding, _cost, _samples in admitted}
     leaves = [key for key in _VR_LEAF_CROWN_RE.findall(report)
               if key in _VR_BMF_HELD_LEAVES]

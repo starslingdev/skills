@@ -137,6 +137,10 @@ def test_every_priced_report_handoff_states_the_cost_rule(tmp_path):
         assert "Runner-dollar budget" in prompt
         assert "before and after" in prompt
         assert "ask the owner" in prompt
+        # A prompt is pasted into a coding agent on its own, without the report
+        # header, so it must state the budget itself.
+        assert ("The shared budget is 5% of measured monthly compute: $0.30 per month, "
+                "$0.30 of it used by the admitted findings.") in prompt
     from test_opt81_faster_runner import _load_verify_report
 
     evidence = tmp_path / "findings.json"
@@ -145,6 +149,34 @@ def test_every_priced_report_handoff_states_the_cost_rule(tmp_path):
     assert guard(report, evidence).ok
     assert not guard(report.replace("Runner-dollar budget for this fix", "Check later", 1),
                      evidence).ok
+    assert not guard(report.replace("$0.30 per month, ", "$3.00 per month, ", 1), evidence).ok
+
+
+def test_a_prompt_states_the_budget_without_a_priced_basis():
+    import re
+
+    import blocking_path as bp
+    from test_bmf_opt_in import _budget_doc, _budget_finding
+
+    doc = _budget_doc([_budget_finding("existing", wall_s=120, monthly_cost=30)])
+    doc.update(runner_pricing_version=1)
+    job = {"check": "existing", "job": "existing", "p50_s": 300.0,
+           "workflow_file": ".github/workflows/ci.yml"}
+    doc["pr_critical_path"] = {
+        "sampled_pr_count": 10, "sample_target": 10, "sample_complete": True,
+        "critical_path_check": "existing", "critical_path_s": 300.0,
+        "check_present_n_pr": 10, "poles": [job],
+        "checks": [{**job, "name": "existing", "present_on": 10}],
+        "populations": [[0.1, [["existing", 300.0]]] for _ in range(10)],
+    }
+    pattern = r"^#### 🤖 Prompt for your coding agent[^\n]*\n\s*```text\n(.*?)\n```"
+    minutes = re.findall(pattern, bp.render(doc), flags=re.MULTILINE | re.DOTALL)
+    assert minutes and all(
+        "The shared budget is 5% of measured monthly runner minutes: +50 runner-min/mo, "
+        "+30 of it used by the admitted findings." in prompt for prompt in minutes)
+    shown = re.findall(pattern, bp.render(doc, bmf=True), flags=re.MULTILINE | re.DOTALL)
+    assert shown and all("The shared budget is 5% of measured monthly runner cost." in prompt
+                         for prompt in shown)
 
 
 def test_after_push_cost_flags_a_runner_move_over_budget():

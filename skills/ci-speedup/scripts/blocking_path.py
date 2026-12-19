@@ -16459,8 +16459,23 @@ def render(doc: dict[str, Any], *args, bmf: bool = False,
                 budget_lines.append(
                     f"| `{fid}` | {cost} (estimate from {row['samples']} sampled runs) |")
     if doc.get("runner_pricing_version") == 1:
+        # A prompt is pasted into a coding agent on its own, so it states the
+        # budget itself rather than pointing back at the report header.
+        if budget_lines and in_dollars:
+            allowance = (f"The shared budget is {_budget_number(minute_budget)}% of measured "
+                         f"monthly compute: ${budget_limit:.2f} per month, "
+                         f"${budget_used:.2f} of it used by the admitted findings.")
+        elif budget_lines:
+            allowance = (f"The shared budget is {_budget_number(minute_budget)}% of measured "
+                         f"monthly runner minutes: +{_budget_number(budget_limit)} "
+                         f"runner-min/mo, +{_budget_number(budget_used)} of it used by "
+                         "the admitted findings.")
+        else:
+            allowance = (f"The shared budget is {_budget_number(minute_budget)}% of measured "
+                         "monthly runner cost.")
         rule = (
             "Runner-dollar budget for this fix: apply the shared budget in the report. "
+            f"{allowance} "
             "Estimate dollars per run before and after using billed minutes "
             "and a confirmed runner rate. Stop and ask the owner before shipping a change that "
             "would exceed the shared budget or whose cost cannot be established."
