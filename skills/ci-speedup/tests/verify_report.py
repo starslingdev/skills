@@ -485,6 +485,24 @@ _CAUSE_TIMELINE_CLAIM_RE = re.compile(
 _WATERFALL_BAR_RE = re.compile(r"[█░]{2,}")
 
 
+def check_secondary_step_observations(report: str) -> Check:
+    """An unexplained-duration row may report timing and a hypothesis, never a cause."""
+    name = "secondary step observations"
+    marker = "- **Unexplained duration** "
+    causal = re.compile(r"\b(?:because|caused by|due to)\b", re.IGNORECASE)
+    for line in report.splitlines():
+        if not line.startswith(marker):
+            continue
+        # The inline code span is an untrusted step label, not an attribution.
+        match = re.fullmatch(r"`[^`]+` (.+)", line[len(marker):])
+        if not match or causal.search(match[1]):
+            return Check(name, False, "unexplained duration claims a cause without an experiment")
+        if "Hypothesis: " not in match[1] or "Experiment: " not in match[1]:
+            return Check(name, False, "unexplained duration lacks a hypothesis and its test")
+    # #603 will supply experiment records. A free-form ID cannot authorize a causal claim.
+    return Check(name, True, "no causal attribution in unexplained step timings")
+
+
 def check_measured_cause_matches_rendered_timeline(report: str) -> Check:
     """No agent prompt's MEASURED CAUSE may point at the pole's rendered timeline as
     showing the finding "as sequential steps in the timeline above" unless that pole's
@@ -19821,6 +19839,7 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_job_adding_prompts_state_runner_minute_effect(report, findings_path),
         check_wall_clock_runner_minute_effects(report, findings_path),
         check_measured_cause_matches_rendered_timeline(report),
+        check_secondary_step_observations(report),
         check_skip_family_prompts_carry_pending_caveat(report),
         check_also_noticed_count_honest(report),
         check_no_bill_heading_for_unsized_saving(report, findings_path),

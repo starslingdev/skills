@@ -871,6 +871,20 @@ them from findings or omit the hidden count.
 
 **Approval status:** awaiting owner approval.
 
+### `secondary-step-observations`
+
+**Current value:** Consider the three longest measured steps on each required
+check. Show a secondary step when its p50 is at least 5% of the measured job p50.
+
+**Report statements:** Unexplained-duration observations, with hypotheses and
+a measurement that can test each one.
+
+**Reason:** A required check can have substantial secondary work even when a different step dominates.
+
+**Proposed decision:** Keep the three-step limit and 5% floor from the issue.
+
+**Approval status:** awaiting owner approval.
+
 ## Machine-readable contract
 
 New numeric engine constants and named constants in detector modules must
@@ -896,6 +910,13 @@ implementation lands.
 
 ```json report-defaults-contract
 {
+  "secondary-step-observations": {
+    "decision": "secondary-step-observations",
+    "sources": {
+      "blocking_path.py:_SECONDARY_STEP_LIMIT": 3,
+      "blocking_path.py:_SECONDARY_STEP_MIN_SHARE": 0.05
+    }
+  },
   "raw-log-prefetch-window": {
     "decision": "raw-log-prefetch-window",
     "sources": {

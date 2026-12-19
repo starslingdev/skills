@@ -36,6 +36,7 @@ REQUIRED_DECISIONS = {
     "default-branch-batching-window",
     "ceiling-minimum-gates", "partial-majority-rule", "go-package-dominance",
     "go-fixed-wait-thresholds", "account-weekly-paired-minimum",
+    "secondary-step-observations",
     "opt25-universal-housekeeping",
     "runner-minute-budget", "raw-log-prefetch-window",
     "default-cache-budget", "opt97-dense-lookback",
