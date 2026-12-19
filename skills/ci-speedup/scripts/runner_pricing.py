@@ -8,9 +8,11 @@ from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from functools import lru_cache
 import json
 from pathlib import Path
+from typing import Optional, Tuple
 
 
-RunnerClassifier = Callable[[str], tuple[str, str, str, str] | None]
+# A runtime alias, not an annotation: `X | None` would not evaluate on Python 3.9.
+RunnerClassifier = Callable[[str], Optional[Tuple[str, str, str, str]]]
 
 
 @dataclass(frozen=True)
