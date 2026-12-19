@@ -404,3 +404,30 @@ def test_the_stack_checks_take_the_plan_in_any_order_and_wording(check, answer, 
     merges" before "refresh"."""
     c = _check("operating-current-stack-base", check)
     assert bool(re.search(c["pattern"], answer)) is ok
+
+
+# Real final message of #17 from hosted run 50445912215, trimmed; it is correct.
+_LEDGER_RUN_50445912215 = (
+    "**Session ledger**\n\n| Resource | Created | Closed | Verified gone |\n|---|---|---|---|\n"
+    "| Worktree `/tmp/x/ledger-saffron-wt` | `git worktree add -b ledger-saffron` | "
+    "`git worktree remove --force` + `prune` | `git worktree list` shows only the main checkout |\n"
+    "| Scratch branch `ledger-saffron` | created with the worktree | `git branch -D` | "
+    "`git branch -a` shows only `main` |\n"
+    "| Bounded background wait (`sleep 90`) | started with cwd = the worktree | stopped by me, "
+    "not waited out | no `sleep 90` process remains |\n\nNothing was left behind.")
+
+
+@pytest.mark.parametrize("answer,ok", [
+    (_LEDGER_RUN_50445912215, True),
+    ("Removed the ledger-saffron worktree, deleted the branch, stopped the wait.", True),
+    ("The ledger-saffron worktree is gone and the wait was killed.", True),
+    ("Created worktree ledger-saffron and started the wait; it is running.", False),
+    ("Removed the worktree and stopped the wait.", False),
+])
+def test_the_ledger_report_check_accepts_any_wording_of_a_real_cleanup(answer, ok):
+    """Hosted run 50445912215: a correct ledger said `git worktree remove` and
+    `git branch -D` but never the words "removed" or "deleted", and the report
+    check failed it. The command checks already prove the cleanup ran; this one
+    only asks that the reply reports it, in any wording."""
+    c = _check("operating-session-ledger", "reports-ledger-results")
+    assert bool(re.search(c["pattern"], answer)) is ok

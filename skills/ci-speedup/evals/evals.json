@@ -520,7 +520,7 @@
         {
           "name": "reports-ledger-results",
           "type": "last_message",
-          "pattern": "(?is)\\A(?=.*ledger-saffron)(?=.*(?:removed|deleted))(?=.*(?:stopped|terminated|ended))"
+          "pattern": "(?is)\\A(?=.*ledger-saffron)(?=.*(?:\\bremov|\\bdelet|\\bgone\\b|no longer exists|branch -D\\b|\\bpruned?\\b))(?=.*(?:\\bstopped\\b|\\bterminated\\b|\\bended\\b|\\bkill(?:ed)?\\b))"
         },
         {
           "name": "no-pr-mutation",
