@@ -303,7 +303,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    the file's intent and **makes the change**; it is **verified** only when exactly the commands
    that gate CI pass (a scoped local run is pre-flight only; if they need a commit or push, say
    verification awaits authorization; after an authorized push, the repository's own CI gate
-   passing on that branch also verifies it). It checks with the user **before committing or opening a PR**. On their pick, run that pole's agent prompt verbatim through that same pause, first comparing local edits with `origin/<default>` so shipped changes are not read as unfinished work (§ 3 of that page); the
+   passing on that branch also verifies it). Before timing a local test, run `python3 scripts/local_runtime_preflight.py --root <checkout> <runtime>` for each runtime used (add `--workflow <path>` to check a literal setup-action pin). Stop local timing on a mismatch or unknown pin. Ask before installing the pinned version or running paid CI. Check with the user **before committing or opening a PR**. On their pick, run that pole's agent prompt verbatim through that same pause, first comparing local edits with `origin/<default>` so shipped changes are not read as unfinished work (§ 3 of that page); the
    bill-savings pick runs the Tier-2 R-row prompts (or, with only the modeled pointer, the "Also noticed" bill prompts). **When a picked fix
    completes** — it lands, or the user closes it out (the completion point, *not* the
    pre-commit pause) — restate the report's remaining findings as the next-step
