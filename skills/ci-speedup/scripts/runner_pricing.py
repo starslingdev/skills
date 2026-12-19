@@ -178,6 +178,17 @@ def quote_other_added_minutes(
     jobs = {job for job in finding.get("affected_jobs") or () if isinstance(job, str)}
     if not jobs:
         return None
+    effect = finding.get("runner_minute_effect")
+    effect = effect if isinstance(effect, dict) else {}
+    sizing = finding.get("opt21_edge_sizing")
+    if (finding.get("pattern") == "OPT21" and isinstance(sizing, dict)
+            and effect.get("runner_min_per_month") is None
+            and effect.get("runner_min_per_run") is None):
+        # The edge's extra minutes run on the dependent and every job after it.
+        downstream = sizing.get("downstream_jobs")
+        if not isinstance(downstream, list) or not downstream:
+            return None
+        jobs.update(job for job in downstream if isinstance(job, str))
     rows = [row for row in (doc.get("runner_minute_spine") or {}).get("rows", [])
             if isinstance(row, dict) and row.get("workflow_file") == finding.get("workflow_file")]
     candidates = set()

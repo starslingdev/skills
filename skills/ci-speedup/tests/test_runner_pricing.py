@@ -210,3 +210,55 @@ def test_pipeline_budgets_only_observed_hosted_compute(tmp_path, monkeypatch, ho
         cwd=tmp_path, capture_output=True, text=True, check=False,
     )
     assert isolated.returncode == 0, isolated.stdout + isolated.stderr
+
+
+def _opt21_doc(downstream_label):
+    finding = {
+        "id": "edge", "pattern": "OPT21", "workflow_file": ".github/workflows/ci.yml",
+        "affected_jobs": ["test"], "wall_clock_p50_s": 60.0,
+        "opt21_edge_sizing": {"extra_runner_min_per_run": 2.0,
+                              "dependency_sampled_runs": 20,
+                              "downstream_jobs": ["deploy", "test"]},
+    }
+    rows = [
+        {"workflow_file": ".github/workflows/ci.yml", "job_name": "test",
+         "runner_label": "ubuntu-latest", "github_hosted": True},
+        {"workflow_file": ".github/workflows/ci.yml", "job_name": "deploy",
+         "runner_label": downstream_label, "github_hosted": True},
+    ]
+    doc = {"repo_visibility": "private", "runner_pricing_version": 1,
+           "runner_minute_spine": {"rows": rows}}
+    return finding, doc
+
+
+def test_opt21_downstream_minutes_are_priced_across_every_downstream_job():
+    """An OPT21 edge's extra minutes cover the dependent and every job after it,
+    so one cheap dependent's rate must not price a costlier downstream job."""
+    from runner_pricing import quote_other_added_minutes
+
+    finding, doc = _opt21_doc("macos-latest")
+    assert quote_other_added_minutes(finding, doc, 40.0) is None
+    finding, doc = _opt21_doc("ubuntu-latest")
+    assert quote_other_added_minutes(finding, doc, 40.0) == Decimal("0.240")
+    del finding["opt21_edge_sizing"]["downstream_jobs"]
+    assert quote_other_added_minutes(finding, doc, 40.0) is None
+
+
+def test_opt21_edge_stamp_names_its_downstream_jobs():
+    import collect_runs as cr
+
+    finding = {"pattern": "OPT21", "workflow_file": ".github/workflows/ci.yml",
+               "affected_jobs": ["test"], "opt21_needs": ["lint"], "evidence": ""}
+    graph = {
+        "lint": {"name": "lint", "needs": []},
+        "test": {"name": "test", "needs": ["lint"]},
+        "ship": {"name": "deploy", "needs": ["test"]},
+        "build": {"name": "build", "needs": []},
+    }
+    crit = {"job_p50": {"lint": 100.0, "test": 400.0, "deploy": 50.0, "build": 400.0}}
+    cr._cite_chain_in_opt21_evidence(
+        [finding], None, {".github/workflows/ci.yml": graph},
+        {".github/workflows/ci.yml": crit},
+        {".github/workflows/ci.yml": [[{"name": "lint", "conclusion": "failure"}]]})
+    assert finding["opt21_edge_sizing"]["downstream_jobs"] == ["deploy", "test"]
+

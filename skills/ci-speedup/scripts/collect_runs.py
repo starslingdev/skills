@@ -2583,6 +2583,11 @@ def _cite_chain_in_opt21_evidence(findings: "list[dict[str, Any]]",
                     "dependency_unmatched_runs": len(samples) - len(dep_outcomes),
                     "dependency_failure_share": round(share, 4),
                     "downstream_p50_s": round(downstream_s, 1),
+                    # The jobs those extra minutes run on, so a price applies the
+                    # rate of every one of them, not the dependent's alone.
+                    "downstream_jobs": sorted(
+                        str((graph.get(node) or {}).get("name") or node)
+                        for node in downstream),
                     "extra_runner_min_per_run": extra_minutes,
                 }
                 unmatched_note = (
