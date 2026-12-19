@@ -27,10 +27,13 @@ phrase also appears in the **filled** `🤖 LLM root-cause analysis` label (a fa
 positive). Trust the gate; confirm each gap pole shows that analysis.
 
 The required-check ladder verifier recomputes median finish order, gaps and
-last-finish counts from matched PR rows. It checks the late optional disclosure
-against the same sample. Each printed single-check saving must agree with its
-finding, fit within the raw estimate, and stay within the median finish gap
-allowed by the independent required-check sample.
+last-finish counts from matched PR rows, and compares them with the printed
+table, sample count and near-tie sentence. It checks the late optional
+disclosure, names and figures included, against the same sample. Each printed
+single-check saving must agree with its finding, fit within the raw estimate,
+and stay within the median finish gap allowed by the independent required-check
+sample. The same cap bounds the headline's biggest single win and each required
+long pole's "What a change here can buy" ceiling.
 
 ## 5a. Every gating pole, fully drilled, symmetric
 

@@ -5735,7 +5735,7 @@ def test_test_schema_snapshot_reads_the_sql_where_it_runs(
 
 def _required_ladder_fixture(tmp_path, *, sibling_start: int = 0,
                              sibling_ends: tuple[int, ...] = (100,),
-                             gate_needs_next: bool = False):
+                             gate_needs_next: bool = False, required_delay: int = 0):
     """Eight PRs: required `gate` (104s, with a 30s sleep) and required `next`,
     plus a non-required `optional-tail` that always ends last at 180s."""
     fixture = _bimodal_gate_fixture(tmp_path, durations=[104] * 8)
@@ -5750,6 +5750,8 @@ def _required_ladder_fixture(tmp_path, *, sibling_start: int = 0,
     steps:
       - run: npm run integration
 """)
+    sibling_start += required_delay
+    sibling_ends = tuple(end + required_delay for end in sibling_ends)
     path = fixture / "responses.json"
     recorded = json.loads(path.read_text())
     for index, run in enumerate(recorded["workflows"][0]["runs"]):
@@ -5761,6 +5763,15 @@ def _required_ladder_fixture(tmp_path, *, sibling_start: int = 0,
         optional_end = (started + timedelta(seconds=180)).isoformat()
         run["updated_at"] = optional_end
         gate, sibling = recorded["jobs"][str(run["id"])]
+        if required_delay:
+            # The required jobs start after the optional one; the ladder measures
+            # from the first required start.
+            gate_begin = (started + timedelta(seconds=required_delay)).isoformat()
+            gate_end = (started + timedelta(seconds=104 + required_delay)).isoformat()
+            gate["started_at"] = gate["steps"][0]["started_at"] = gate_begin
+            gate["completed_at"] = gate["steps"][0]["completed_at"] = gate_end
+            recorded["checks"][run["head_sha"]][0].update(
+                started_at=gate_begin, completed_at=gate_end)
         sibling["started_at"] = sibling["steps"][0]["started_at"] = sibling_begin
         sibling["completed_at"] = sibling_end
         sibling["steps"][0]["completed_at"] = sibling_end
@@ -5794,8 +5805,11 @@ def test_required_check_ladder_ties_cap_savings_and_exclude_optional_tail(
     assert [line for line in report.splitlines() if "Non-required checks that end after the required set" in line
             and "optional-tail" in line], "show the slow optional check outside the merge gate"
     assert not any("optional-tail" in line and "Long pole" in line for line in report.splitlines())
+    assert "Narrowed to merge-blocking checks" not in report, "named once, in the ladder"
     [finding] = [f for f in doc["findings"] if f["pattern"] == "OPT17"]
     assert finding["required_check_saving"]["cap_s"] == 4
+    # OPT17 is sized by its catalog model, so the raw figure is that model's 30s.
+    assert finding["required_check_saving"]["raw_step_s"] == 30.0
     assert 0 < finding["wall_clock_p50_s"] <= 4
     assert "Raw step saving" in report and "Realizable merge-wait saving" in report
     assert [check for check in checks if not check.skipped and not check.ok] == []
@@ -5854,3 +5868,77 @@ def test_required_check_ladder_verifier_compares_the_printed_cells(monkeypatch, 
         mutant = report.replace(old, new)
         assert mutant != report, old
         assert not vr.check_required_check_ladder(mutant, findings_path).ok, new
+
+
+def test_required_check_that_never_finishes_last_gets_no_merge_wait(monkeypatch, tmp_path):
+    # `next` starts 4s later and ends at 107s, so `gate` (104s) is never the last
+    # required check even though its job runs longer.
+    doc, report, checks, _ = _run_required_ladder(
+        monkeypatch, tmp_path, sibling_start=4, sibling_ends=(107,))
+    assert doc["pr_critical_path"]["required_check_ladder"]["solo_caps"] == {
+        "gate": 0.0, "next": 3.0}
+    for finding in doc["findings"]:
+        if finding.get("affected_jobs") == ["gate"]:
+            assert finding["wall_clock_p50_s"] == 0.0, finding["pattern"]
+            assert (finding["tier"], finding["realization"]) == (2, "none")
+            assert finding["required_check_saving"]["next_check"] == "next"
+    assert "Realizable merge-wait saving: 0.0s. `next` sets the 0.0s limit." in report
+    gate_sections = [body for _, check, body in vr._pole_header_sections(report)
+                     if check == "gate"]
+    assert gate_sections and not any(
+        "What a change here can buy (wall-clock):** up to" in body for body in gate_sections)
+    assert [check for check in checks if not check.skipped and not check.ok] == []
+
+
+def test_required_check_cap_needs_independent_required_checks(monkeypatch, tmp_path):
+    doc, report, checks, _ = _run_required_ladder(monkeypatch, tmp_path, gate_needs_next=True)
+    assert "joint_scenario_inputs" not in doc
+    assert "solo_caps" not in doc["pr_critical_path"].get("required_check_ladder", {})
+    assert not any(f.get("required_check_saving") for f in doc["findings"])
+    assert "Saving when changing one required check" not in report
+    assert [check for check in checks if not check.skipped and not check.ok] == []
+
+
+
+def test_required_check_ladder_verifier_rejects_findings_that_disagree(monkeypatch, tmp_path):
+    _, report, _, findings_path = _run_required_ladder(monkeypatch, tmp_path)
+    original = json.loads(findings_path.read_text())
+
+    def ladder(data):
+        return data["pr_critical_path"]["required_check_ladder"]
+
+    def opt17(data):
+        return next(f for f in data["findings"] if f["pattern"] == "OPT17")
+
+    edits = {
+        "last-finish count": lambda data: ladder(data)["checks"][0].update(last_n=7),
+        "tie flag": lambda data: ladder(data).update(tied=False),
+        "late optional": lambda data: ladder(data)["late_optional"][0].update(
+            median_after_required_s=70.0),
+        "single-check caps": lambda data: ladder(data)["solo_caps"].update(gate=5.0),
+        "stamped cap": lambda data: opt17(data)["required_check_saving"].update(cap_s=5.0),
+        "next check": lambda data: opt17(data)["required_check_saving"].update(
+            next_check="gate"),
+        "independence": lambda data: data["joint_scenario_inputs"].update(topology="serial"),
+    }
+    for label, edit in edits.items():
+        data = json.loads(json.dumps(original))
+        edit(data)
+        mutant = tmp_path / "mutant.json"
+        mutant.write_text(json.dumps(data))
+        assert not vr.check_required_check_ladder(report, mutant).ok, label
+    # A saving above the raw estimate fails even when the report prints the same raw.
+    data = json.loads(json.dumps(original))
+    opt17(data)["required_check_saving"]["raw_step_s"] = 3.0
+    mutant = tmp_path / "mutant.json"
+    mutant.write_text(json.dumps(data))
+    printed = report.replace("Raw step saving estimate: 30.0s", "Raw step saving estimate: 3.0s")
+    assert printed != report
+    assert not vr.check_required_check_ladder(printed, mutant).ok
+
+
+def test_required_check_ladder_measures_from_the_first_required_start(monkeypatch, tmp_path):
+    doc, _, _, _ = _run_required_ladder(monkeypatch, tmp_path, required_delay=5)
+    checks = doc["pr_critical_path"]["required_check_ladder"]["checks"]
+    assert [(row["check"], row["median_finish_s"]) for row in checks] == [
+        ("gate", 104.0), ("next", 100.0)]
