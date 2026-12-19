@@ -831,7 +831,8 @@ bounds.
 ### `runner-minute-budget`
 
 **Current value:** the default report may add up to 5% of the repository's
-measured monthly runner minutes across all admitted wall-clock findings
+measured monthly runner cost when the billing basis is known, or measured
+monthly runner minutes otherwise, across all admitted wall-clock findings
 (`_DEFAULT_MINUTE_BUDGET_PERCENT`), mirrored independently by
 `_VR_DEFAULT_MINUTE_BUDGET_PERCENT`. `--minute-budget 0` restores strict
 holdback, and `--bmf` remains the explicit all-options mode.
@@ -842,14 +843,16 @@ budget used.
 
 **Reason:** a small measured cost can be a good trade for a large merge-wait
 reduction, but the cap must apply once per report rather than once per finding.
-Unsized findings, runner-size moves, and changes on an already queued
-self-hosted pool never spend the budget. An OPT21 edge spends its measured
+Unsized findings and changes on an already queued self-hosted pool never
+spend the budget. A runner-size move must have a priced before/after
+comparison on verified GitHub-hosted billing SKUs. An OPT21 edge spends its measured
 upper bound on extra downstream minutes per run, scaled by monthly runs. A
 queued pool is the runner label OPT43/OPT97 measured, in any workflow; a
 finding whose runner label is unknown while a pool queues stays held back.
 
 **Proposed decision:** **Keep one 5% report-wide budget, admitting sized
-findings by wall-clock seconds saved per added runner-minute.**
+findings by wall-clock seconds saved per dollar added when priced, or
+per added runner-minute otherwise.**
 
 **Approval status:** owner-approved 2026-11-21 (5%).
 

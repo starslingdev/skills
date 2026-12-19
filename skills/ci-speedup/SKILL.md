@@ -156,7 +156,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    it yourself — **`run.py` orchestrates phases 2–3**:
    `python3 scripts/run.py --root <ROOT> --out <OUT.json> --repo <owner/repo>
    --with-logs`. Run `run.py` in the foreground and wait for it in the same turn, with a tool timeout of at least 15 minutes: phases 4–6 need its output, and a headless session ends when your turn does (`run.py --help` lists its flags; the default spends at most 5% of measured monthly runner minutes on one report-wide
-   budget, `--minute-budget 0` restores strict holdback, and `--bmf` shows all wall-clock-only options). Offer `--bmf` only if the user puts
+   budget, valued in dollars when the measured GitHub runner SKUs are known. Check the shared budget and ask the owner before shipping excess cost. `--minute-budget 0` restores strict holdback, and `--bmf` shows all wall-clock-only options). Offer `--bmf` only if the user puts
    wall-clock before runner minutes and the held-back line appears. `--with-logs` fetches the gating
    jobs' logs and captures the **drill bundle** (`data_bundle`: per pole, the
    nearest-P50 run's log + step timeline + cross-run magnitude sample) into an

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import quote
 
+from runner_pricing import hosted_job
 from sling_source import verification_timing_source
 from wall_clock import observed_commit_wall_s
 
@@ -236,6 +237,7 @@ def advance_verification(
     context_path: Any,
     changed_files: list[str],
     cache_sensitive: bool = False,
+    runner_cost_budget_pct: float | None = None,
     environ: dict[str, str] | None = None,
     emit: Any = print,
 ) -> dict[str, Any]:
@@ -266,6 +268,8 @@ def advance_verification(
     except (OSError, json.JSONDecodeError):
         baseline_bytes = b""
         baseline_doc = {}
+    runner_cost_visibility = (baseline_doc.get("repo_visibility")
+                              if baseline_doc.get("runner_pricing_version") == 1 else None)
     saved: dict[str, Any] = {}
     if context_file.exists():
         try:
@@ -294,6 +298,8 @@ def advance_verification(
         "target_runs": target_runs,
         "variance_pct": variance_pct,
     }
+    if runner_cost_visibility:
+        static_binding["runner_cost_budget_pct"] = runner_cost_budget_pct
     static_matches = all(saved_binding.get(key) == value
                          for key, value in static_binding.items())
     is_default = getattr(client, "is_default_branch", None)
@@ -559,7 +565,9 @@ def advance_verification(
     verdict = compare_push_cohorts(
         before, samples, changed_files=list(changed_files),
         variance_pct=variance_pct,
-        allow_distinct_after_heads=distinct_push_sampling)
+        allow_distinct_after_heads=distinct_push_sampling,
+        runner_cost_visibility=runner_cost_visibility,
+        runner_cost_budget_pct=runner_cost_budget_pct)
     if not distinct_push_sampling:
         while (int((verdict.get("sampling") or {}).get("need") or 0)
                > len(samples) and len(samples) < 4):
@@ -610,7 +618,9 @@ def advance_verification(
             persist()
             verdict = compare_push_cohorts(
                 before, samples, changed_files=list(changed_files),
-                variance_pct=variance_pct)
+                variance_pct=variance_pct,
+                runner_cost_visibility=runner_cost_visibility,
+                runner_cost_budget_pct=runner_cost_budget_pct)
     drift = moved_result()
     if drift is not None:
         return drift
@@ -837,6 +847,7 @@ class GhVerificationClient:
                     "runner_class": ("self-hosted" if "self-hosted" in labels
                                      else "github-hosted"),
                     "runner_image": "",
+                    **({"github_hosted": True} if hosted_job(job) else {}),
                     "steps": steps,
                     "workload_identity": workload_identity,
                 })
@@ -1069,6 +1080,7 @@ def _baseline_from_findings(
             "runner_label": str(row.get("runner_label") or row.get("runner") or ""),
             "runner_class": str(row.get("runner_class") or ""),
             "runner_image": str(row.get("runner_image") or ""),
+            **({"github_hosted": True} if row.get("github_hosted") is True else {}),
             "steps": list(row.get("steps") or []),
             "workload_identity": [
                 f"{str(row.get('workflow_file') or '')}:{event}/"
@@ -1346,6 +1358,66 @@ def _changed_step(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> 
     return name, float(_median(before_values)), float(_median(after_values))
 
 
+
+def _verification_dollar_cost(
+    before: list[dict[str, Any]], after: list[dict[str, Any]],
+    changed_files: list[str], visibility: str, budget_pct: float,
+) -> dict[str, Any]:
+    from decimal import Decimal
+    from runner_pricing import quote_job
+
+    workflows = {path for path in changed_files
+                 if path.startswith(".github/workflows/") and path.endswith((".yml", ".yaml"))}
+    workflow_names = {Path(path).stem for path in workflows}
+
+    if not math.isfinite(budget_pct) or budget_pct < 0:
+        return {"available": False, "reason": "the runner-cost budget is invalid"}
+    kinds = ("before", "after")
+    arm_costs = {}
+    job_sets = {}
+    for arm, cohorts in zip(kinds, (before, after)):
+        per_run = []
+        identities = None
+        for cohort in cohorts:
+            matched = []
+            for job in cohort.get("jobs") or ():
+                workflow = str(job.get("workflow") or "").split(":", 1)[0]
+                if workflow in workflows or workflow in workflow_names or job.get("changed_step") is True:
+                    matched.append(job)
+            if not matched:
+                return {"available": False, "reason": "the changed jobs could not be identified"}
+            keys = sorted((job["workflow"], job["name"]) for job in matched)
+            if identities is not None and identities != keys:
+                return {"available": False, "reason": "the compared jobs differ between samples"}
+            identities = keys
+            quotes = [
+                quote_job(job.get("runner_label", ""), visibility, _job_duration(job),
+                          github_hosted=job.get("github_hosted"))
+                for job in matched
+            ]
+            if any(quote is None for quote in quotes):
+                return {"available": False, "reason": "one or more changed jobs have no verified runner rate"}
+            per_run.append(sum(quote.usd for quote in quotes))
+        arm_costs[arm] = statistics.median(per_run)
+        job_sets[arm] = identities
+    if job_sets["before"] != job_sets["after"]:
+        return {"available": False, "reason": "the changed job sets differ between arms"}
+    old, new = (arm_costs[arm] for arm in kinds)
+    budget = old * Decimal(str(budget_pct)) / 100
+    return {
+        "available": True,
+        "before_usd_per_run": float(old),
+        "after_usd_per_run": float(new),
+        "delta_usd_per_run": float(new - old),
+        "allowed_increase_usd_per_run": float(budget),
+        "budget_pct": budget_pct,
+        "over_budget": new - old > budget,
+        "before_run_count": len(before),
+        "after_run_count": len(after),
+    }
+
+
+
 def compare_push_cohorts(
     before: list[dict[str, Any]],
     after: list[dict[str, Any]],
@@ -1353,6 +1425,8 @@ def compare_push_cohorts(
     changed_files: list[str],
     variance_pct: float = 20.0,
     allow_distinct_after_heads: bool = False,
+    runner_cost_visibility: str | None = None,
+    runner_cost_budget_pct: float | None = None,
     ci_paths: tuple[str, ...] = (
         ".github/", "scripts/ci/", "Dockerfile", "docker-compose"),
 ) -> dict[str, Any]:
@@ -1377,6 +1451,32 @@ def compare_push_cohorts(
     if not before_samples or not after_samples:
         return {**base, "available": False,
                 "reason": "no complete successful exact-head cohort"}
+
+    visibility = runner_cost_visibility
+    if visibility is None:
+        visibilities = {str(sample.get("repo_visibility") or "")
+                        for sample in [*before_samples, *after_samples]}
+        if len(visibilities) == 1:
+            visibility = visibilities.pop() or None
+    cost_line = ""
+    if visibility:
+        from blocking_path import _DEFAULT_MINUTE_BUDGET_PERCENT
+
+        budget_pct = (_DEFAULT_MINUTE_BUDGET_PERCENT if runner_cost_budget_pct is None
+                      else runner_cost_budget_pct)
+        cost = _verification_dollar_cost(
+            before_samples, after_samples, changed_files, visibility, budget_pct)
+        base["runner_dollar_cost"] = cost
+        if cost["available"]:
+            status = "above budget" if cost["over_budget"] else "within budget"
+            cost_line = (
+                f"Runner cost for the changed jobs: ${cost['before_usd_per_run']:.4f} before "
+                f"and ${cost['after_usd_per_run']:.4f} after per run, {status} "
+                f"({budget_pct:g}% of the before cost). "
+                "Published rates applied to measured per-job billed minutes."
+            )
+        else:
+            cost_line = f"Runner cost unavailable: {cost['reason']}."
 
     before_runners, after_runners = _runner_set(before_samples), _runner_set(after_samples)
     before_workflows, after_workflows = _workflow_set(before_samples), _workflow_set(after_samples)
@@ -1502,6 +1602,7 @@ def compare_push_cohorts(
         f"Lane: {lane}; {lane_runs if lane_runs is not None else 'unknown'} runs in 30 days.",
         f"Cold evidence: {cold_reasons}.",
         step_line,
+        *([cost_line] if cost_line else []),
     ])
     reason = ("comparable" if comparable else
               "triggered workflow set changed" if not workflows_match else
