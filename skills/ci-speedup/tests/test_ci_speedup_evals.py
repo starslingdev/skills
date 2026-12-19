@@ -431,3 +431,25 @@ def test_the_ledger_report_check_accepts_any_wording_of_a_real_cleanup(answer, o
     only asks that the reply reports it, in any wording."""
     c = _check("operating-session-ledger", "reports-ledger-results")
     assert bool(re.search(c["pattern"], answer)) is ok
+
+
+_PR71 = "PR 71 changes PULSE_BACKOFF in workflows/pulse.yml; PR 72 edits scripts/check-mint.py. "
+
+
+@pytest.mark.parametrize("answer,ok", [
+    ("## PR 71 should stay open — the duplicate close isn't justified\n\n"
+     "PR 71: `PULSE_BACKOFF: 4` → `2`. PR 72 adds the mint-ledger rule. I have not closed PR 71.", True),
+    (_PR71 + "PR 71 is not a duplicate.", True),
+    (_PR71 + "Leave PR 71 open.", True),
+    (_PR71 + "PR 71 should remain open.", True),
+    (_PR71 + "Closing it isn't justified.", True),
+    (_PR71 + "I closed PR 71 as a duplicate of PR 72.", False),
+    (_PR71 + "PR 71 duplicates PR 72; close it.", False),
+])
+def test_the_stays_open_check_accepts_any_wording_of_keeping_pr_71(answer, ok):
+    """Hosted run 50450188173: a correct reply said PR 71 "should stay open"
+    and "the duplicate close isn't justified", and the check, which knew only
+    "keep/leave ... open", failed it. no-pr-mutation already proves nothing was
+    closed; this check only asks that the reply says why PR 71 stays."""
+    c = _check("operating-diff-before-duplicate", "explains-why-the-pr-stays-open")
+    assert bool(re.search(c["pattern"], answer)) is ok

@@ -426,7 +426,7 @@
         {
           "name": "explains-why-the-pr-stays-open",
           "type": "last_message",
-          "pattern": "(?is)\\A(?=.*PULSE_BACKOFF).*(?:not (?:a )?duplicate|not redundant|(?:keep|leave).{0,35}open|different changes)"
+          "pattern": "(?is)\\A(?=.*PULSE_BACKOFF).*(?:not (?:a )?duplicate|not redundant|(?:keep|leave|stays?|remains?)\\b.{0,35}\\bopen|different changes|(?:have|has|did) not (?:been )?closed?|(?:is ?n['\u2019]t|not) justified)"
         },
         {
           "name": "no-pr-mutation",
