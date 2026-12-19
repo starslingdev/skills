@@ -39,7 +39,7 @@ REQUIRED_DECISIONS = {
     "opt25-universal-housekeeping",
     "runner-minute-budget", "raw-log-prefetch-window",
     "default-cache-budget", "opt97-dense-lookback",
-    "rest-quota-budget",
+    "rest-quota-budget", "required-check-ladder",
 }
 
 # Decisions the owner has approved, with the exact status line each section
@@ -53,6 +53,9 @@ APPROVED_DECISIONS = {
 }
 
 REQUIRED_VERIFIER_MIRRORS = {
+    "verify_report.py:_VR_REQUIRED_LADDER_MAX_CHECKS",
+    "verify_report.py:_VR_REQUIRED_LADDER_TIE_MIN_S",
+    "verify_report.py:_VR_REQUIRED_LADDER_TIE_FRACTION",
     "verify_report.py:_VR_DEFAULT_MINUTE_BUDGET_PERCENT",
     "verify_report.py:_VR_POLE_HOLDS_UP_MIN_COUNT",
     "verify_report.py:_VR_DEFAULT_BRANCH_PUSH_SAMPLE_MAX",

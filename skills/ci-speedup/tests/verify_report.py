@@ -17583,6 +17583,10 @@ def check_pole_counts_match_the_pole_basis(report: str, findings_path: Path | No
     except (OSError, json.JSONDecodeError) as e:
         return Check(name, True, f"findings unreadable: {e}", skipped=True)
     cp = _as_dict(data.get("pr_critical_path"))
+    if cp.get("required_check_ladder") is not None or "**Required checks by median finish time**" in report:
+        ladder_check = check_required_check_ladder(report, findings_path)
+        if not ladder_check.ok:
+            return ladder_check
     basis = _vr_pole_basis(cp)
     if basis is None:
         return Check(name, True, "findings predate the stamped pole basis", skipped=True)
@@ -17600,6 +17604,180 @@ def check_pole_counts_match_the_pole_basis(report: str, findings_path: Path | No
         return Check(name, False, "; ".join(bad[:6]))
     return Check(name, True, f"all {len(rows)} pole count(s) re-derive from "
                  f"{len(basis)} per-PR pole-basis row(s)")
+
+
+_VR_REQUIRED_LADDER_MAX_CHECKS = 3
+_VR_REQUIRED_LADDER_TIE_MIN_S = 10
+_VR_REQUIRED_LADDER_TIE_FRACTION = 0.10
+
+
+_VR_LADDER_SAMPLE_RE = re.compile(
+    r"Measured from the first required check's start on (\d+) PR\(s\) that ran every "
+    r"required check\.")
+_VR_LADDER_TIE_RE = re.compile(
+    r"\*\*Near-tied poles\.\*\* (.+?) finishes just (\d+\.\d)s before the first check")
+_VR_LADDER_LATE_RE = re.compile(
+    r"^\*\*Non-required checks that end after the required set:\*\* (.*?)"
+    r"(?: and (\d+) more)?\.$", re.M)
+_VR_LADDER_LATE_ITEM_RE = re.compile(r"(.+?) \(\+(\d+\.\d)s, (\d+) PRs\)(?:, |$)")
+
+
+def _vr_ladder_name(cell: str) -> str:
+    cell = cell.strip().replace("&#124;", "|")
+    if len(cell) >= 2 and cell[0] == "`" and cell[-1] == "`":
+        cell = cell[1:-1]
+    return _cmp_name(cell)
+
+
+def _vr_ladder_printed(report: str) -> tuple[Any, ...]:
+    """(sample count, table rows, tie sentence) as the report prints them."""
+    block = report.split("**Required checks by median finish time**", 1)[1]
+    block = block.split("\n\n**", 3)
+    table = next((part for part in block if "| Required check |" in part), "")
+    rows = []
+    for line in table.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split(" | ")]
+        if len(cells) != 4 or cells[0] in {"Required check", "---"} or set(cells[0]) <= {"-", ":"}:
+            continue
+        rows.append((_vr_ladder_name(cells[0]), cells[1], cells[2].replace("—", "-"),
+                     cells[3]))
+    sample = _VR_LADDER_SAMPLE_RE.search(report)
+    tie = _VR_LADDER_TIE_RE.search(report)
+    return (int(sample[1]) if sample else None, rows,
+            (_vr_ladder_name(tie[1]), tie[2]) if tie else None)
+
+
+def _vr_ladder_expected(checks: list[dict[str, Any]], count: int, tied: bool) -> tuple[Any, ...]:
+    rows = [(_cmp_name(row["check"]), f'{row["median_finish_s"]:.1f}s',
+             f'{row["gap_s"]:.1f}s' if row["gap_s"] is not None else "-",
+             f'{row["last_n"] / count:.0%}') for row in checks]
+    tie = (_cmp_name(checks[1]["check"]), f'{checks[1]["gap_s"]:.1f}') if tied else None
+    return count, rows, tie
+
+
+def _vr_late_printed(report: str) -> tuple[list[tuple[str, str, int]], int]:
+    match = _VR_LADDER_LATE_RE.search(report)
+    if match is None:
+        return [], 0
+    items = [(_vr_ladder_name(item[1]), item[2], int(item[3]))
+             for item in _VR_LADDER_LATE_ITEM_RE.finditer(match[1])]
+    return items, int(match[2] or 0)
+
+
+def check_required_check_ladder(report: str, findings_path: Path | None) -> Check:
+    """Independently check median finish order and each printed single-check cap."""
+    name = "required-check ladder and realizable savings re-derive from matched PRs"
+    if findings_path is None:
+        return Check(name, True, "no findings", skipped=True)
+    try:
+        data = _as_dict(json.loads(findings_path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return Check(name, False, "cannot read findings")
+    cp = _as_dict(data.get("pr_critical_path"))
+    ladder = cp.get("required_check_ladder")
+    if ladder is None:
+        if "**Required checks by median finish time**" in report:
+            return Check(name, False, "ladder has no matched PR evidence")
+        return Check(name, True, "no matched required-check ladder", skipped=True)
+    required = set(_as_list(data.get("required_checks")))
+    optional = set(_as_list(cp.get("dropped_non_required_checks")))
+    ladder = _as_dict(ladder)
+    rows = _as_list(ladder.get("finish_rows"))
+    if (not cp.get("spine_required_scoped") or not required or not rows
+            or len(rows) != ladder.get("sample_n")
+            or any(not isinstance(row, dict) or not required <= row.keys()
+                   or not row.keys() <= (required | optional)
+                   or any(not isinstance(time, (int, float)) or _num(time) is None
+                          or (check in required and time < 0)
+                          for check, time in row.items())
+                   for row in rows)):
+        return Check(name, False, "ladder lacks complete required-check finish rows")
+    ends = {check: round(statistics.median(row[check] for row in rows), 1)
+            for check in required}
+    ordered = sorted(ends, key=lambda check: (-ends[check], check))
+    max_ends = [max(row[check] for check in required) for row in rows]
+    expected = []
+    for index, check in enumerate(ordered[:_VR_REQUIRED_LADDER_MAX_CHECKS]):
+        end = ends[check]
+        gap = None if not index else round(ends[ordered[index - 1]] - end, 1)
+        count = sum(row[check] == last for row, last in zip(rows, max_ends))
+        expected.append({"check": check, "median_finish_s": end, "gap_s": gap, "last_n": count})
+    if expected != ladder.get("checks"):
+        return Check(name, False, "ladder order, gaps or last-finish counts disagree with PRs")
+    tied = len(expected) > 1 and expected[1]["gap_s"] < max(
+        _VR_REQUIRED_LADDER_TIE_MIN_S, _VR_REQUIRED_LADDER_TIE_FRACTION * expected[0]["median_finish_s"])
+    if tied != ladder.get("tied") or tied != ("**Near-tied poles.**" in report):
+        return Check(name, False, "required-check tie disclosure disagrees with finish times")
+    if "**Required checks by median finish time**" not in report:
+        return Check(name, False, "matched required checks have no rendered ladder")
+    if _vr_ladder_printed(report) != _vr_ladder_expected(expected, len(rows), tied):
+        return Check(name, False, "printed ladder cells disagree with the matched PRs")
+    late = []
+    for check in optional:
+        samples = [row[check] - end for row, end in zip(rows, max_ends) if check in row]
+        if samples and (gap := round(statistics.median(samples), 1)) > 0:
+            late.append({"check": check, "median_after_required_s": gap, "observed_n": len(samples)})
+    late.sort(key=lambda row: (-row["median_after_required_s"], row["check"]))
+    has_late = "**Non-required checks that end after the required set:**" in report
+    if late != ladder.get("late_optional") or bool(late) != has_late:
+        return Check(name, False, "late non-required check disclosure disagrees with PRs")
+    if has_late and _vr_late_printed(report) != (
+            [(_cmp_name(row["check"]), f'{row["median_after_required_s"]:.1f}',
+              row["observed_n"]) for row in late[:4]], max(len(late) - 4, 0)):
+        return Check(name, False, "printed late non-required checks disagree with PRs")
+    joint = _as_dict(data.get("joint_scenario_inputs"))
+    solo = (joint.get("topology") == "independent_concurrent"
+            and set(_as_list(joint.get("check_names"))) == required and len(ordered) > 1)
+    caps = ({check: (round(ends[ordered[0]] - ends[ordered[1]], 1) if check == ordered[0]
+                     else 0.0) for check in sorted(required)} if solo else {})
+    if ladder.get("solo_caps", {}) != caps:
+        return Check(name, False, "single-check caps disagree with the independent finish times")
+    by_name = {_cmp_name(check): cap for check, cap in caps.items()}
+    ceilings = [(check, clock) for clock, check in _CEILING_HEADLINE_RE.findall(report)]
+    ceilings += [(check, clock) for _, check, body in _pole_header_sections(report)
+                 for clock in re.findall(
+                     r"What a change here can buy \(wall-clock\):\*\*\s*up to\s*\*\*~"
+                     r"([0-9hms :]+?)\*\*", body)]
+    for check, clock in ceilings:
+        cap = by_name.get(_cmp_name(check))
+        seconds = _parse_clock_to_s(clock)
+        if cap is not None and seconds is not None and seconds > cap + 0.5:
+            return Check(name, False, f"`{check}` claims ~{clock}, above its {cap:.1f}s "
+                         "required-check cap")
+    pattern = re.compile(
+        r"Raw step saving estimate: (\d+(?:\.\d+)?)s\. "
+        r"Realizable merge-wait saving: (\d+(?:\.\d+)?)s\. .*? "
+        r"sets the (\d+(?:\.\d+)?)s limit\. <!-- ci-speedup:required-check-saving (f\d+) -->")
+    rendered = [(fid, float(raw), float(saved), float(cap))
+                for raw, saved, cap, fid in pattern.findall(report)]
+    wanted = []
+    bmf = _VR_BMF_MARKER_RE.search(report)
+    budget = _VR_MINUTE_BUDGET_RE.search(report)
+    admitted = {id(finding) for finding, _, _ in _vr_budget_admissions(
+        data, float(budget[1]))[0]} if budget else set()
+    for finding in _as_list(_vr_dedupe_findings(data).get("findings")):
+        if not isinstance(finding, dict) or not finding.get("required_check_saving"):
+            continue
+        stamp = _as_dict(finding["required_check_saving"])
+        raw = _num(stamp.get("raw_step_s"))
+        saved = _num(finding.get("wall_clock_p50_s"))
+        check = stamp.get("check")
+        cap = caps.get(check)
+        next_check = ordered[1] if len(ordered) > 1 and check == ordered[0] else ordered[0]
+        if (not solo or cap is None or stamp.get("next_check") != next_check
+                or raw is None or saved is None or not 0 <= saved <= min(raw, cap)
+                or stamp.get("cap_s") != cap):
+            return Check(name, False, "a finding exceeds its realizable required-check cap")
+        if (finding.get("advisory") or ((not bmf or bmf[1] != "true")
+                and _vr_bmf_held_back(finding) and id(finding) not in admitted)):
+            continue
+        fid = finding.get("id")
+        if not isinstance(fid, str) or re.fullmatch(r"f\d+", fid) is None:
+            return Check(name, False, "a capped finding lacks a reportable ID")
+        wanted.append((fid, round(raw, 1), round(saved, 1), cap))
+    if sorted(rendered) != sorted(wanted):
+        return Check(name, False, "printed savings disagree with the realizable required-check cap")
+    return Check(name, True, f"{len(rows)} matched PRs and {len(wanted)} bounded findings")
 
 
 # Priced-dollar surface excised 2026-07-20 (the pre-public development archive

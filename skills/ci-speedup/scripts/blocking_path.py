@@ -973,7 +973,8 @@ def _floor_note(pole: dict[str, Any],
     exact_floor = pole.get("_per_pr_floor")
     if (isinstance(exact_floor, dict) and pole_p > 0
             and exact_floor.get("completion_known") is True):
-        exact_max = max(_num(exact_floor.get("max_saving_s")) or 0.0, 0.0)
+        exact_max = _required_ladder_capped(
+            pole, max(_num(exact_floor.get("max_saving_s")) or 0.0, 0.0))
         has_unknown = int(exact_floor.get("unknown_n") or 0) > 0
         # An aggregate sibling can be slower while this pole still gates a
         # subset of sampled PRs. Preserve that measured split instead of
@@ -1046,7 +1047,9 @@ def _floor_note(pole: dict[str, Any],
             f"chain wait; {cap_via} caps it there, below which further savings are "
             "runner-minutes, not wall-clock."
             + _recoverable_reconciliation(win, _tw) + floor_line, ""]
-    addr_leg = max(pole_p - binding_s, 0.0)
+    addr_leg = _required_ladder_capped(pole, max(pole_p - binding_s, 0.0))
+    if addr_leg <= 0:
+        return []
     split_note = _per_pr_split_note(addr_leg)
     # If the BINDING floor is a check with no workflow file (managed/external) sitting ABOVE the
     # highest file-backed floor we could name, the gate does NOT drop to that file check — it
@@ -1480,8 +1483,21 @@ def _check_step_collision(pole: dict[str, Any],
     return "", ""
 
 
+def _required_ladder_capped(pole: dict[str, Any], saving_s: float) -> float:
+    """`saving_s` capped by the required-check ladder's single-check limit, which
+    render() stashes on the pole when the required checks are independent."""
+    cap = _num(pole.get("_required_ladder_cap"))
+    return saving_s if cap is None else max(min(saving_s, cap), 0.0)
+
+
 def _pole_addressable(pole: dict[str, Any],
                       candidates: list[dict[str, Any]]) -> float:
+    """The required-check ladder caps `_pole_addressable_uncapped`, like `_floor_note`."""
+    return _required_ladder_capped(pole, _pole_addressable_uncapped(pole, candidates))
+
+
+def _pole_addressable_uncapped(pole: dict[str, Any],
+                               candidates: list[dict[str, Any]]) -> float:
     """The biggest WALL-CLOCK win the executive-summary headline credits to fixing this
     pole, in seconds. The headline names ONE check ("the slowest fixable check"), so the
     figure is the CONSERVATIVE single-check floor — the headroom down to the actual
@@ -8114,6 +8130,9 @@ def _provenance_block(doc: dict[str, Any], repo: str, captured_at: str) -> list[
     # above: when the spine was scoped to the merge-blocking (required-reachable) checks,
     # name what was set aside so a slow-but-non-gating check isn't silently absent.
     dropped_nr = cp.get("dropped_non_required_checks") or []
+    if ladder := cp.get("required_check_ladder"):
+        named_late = {row["check"] for row in ladder.get("late_optional") or []}
+        dropped_nr = [name for name in dropped_nr if name not in named_late]
     if dropped_nr:
         shown = ", ".join(f"`{_clean_label(n)}`" for n in dropped_nr[:4])
         more = f" +{len(dropped_nr) - 4} more" if len(dropped_nr) > 4 else ""
@@ -15488,6 +15507,54 @@ def _headline_followup_lines(
     ]
 
 
+def _required_ladder_lines(cp: dict[str, Any], findings: list[dict[str, Any]]) -> list[str]:
+    ladder = cp.get("required_check_ladder") or {}
+    checks = ladder.get("checks") or []
+    count = ladder.get("sample_n") or 0
+    if not checks or not count:
+        return []
+    lines = ["", "**Required checks by median finish time**",
+             "",
+             f"Measured from the first required check's start on {count} PR(s) "
+             "that ran every required check.", "",
+             "| Required check | Median finish | Gap to the check above | Last on |",
+             "|---|---:|---:|---:|"]
+    for row in checks:
+        name = _safe_span(_clean_label(row["check"])).replace("|", "&#124;")
+        gap = f'{row["gap_s"]:.1f}s' if row["gap_s"] is not None else "—"
+        lines.append(f'| {name} | {row["median_finish_s"]:.1f}s | {gap} | '
+                     f'{row["last_n"] / count:.0%} |')
+    if ladder.get("tied"):
+        next_check = _safe_span(_clean_label(checks[1]["check"]))
+        lines += ["", f'**Near-tied poles.** {next_check} finishes just '
+                  f'{checks[1]["gap_s"]:.1f}s before the first check at the median.']
+    if late := ladder.get("late_optional"):
+        shown = ", ".join(
+            f'{_safe_span(_clean_label(row["check"]))} '
+            f'(+{row["median_after_required_s"]:.1f}s, {row["observed_n"]} PRs)'
+            for row in late[:4])
+        more = f" and {len(late) - 4} more" if len(late) > 4 else ""
+        lines += ["", f"**Non-required checks that end after the required set:** {shown}{more}."]
+    sized = [finding for finding in findings if finding.get("required_check_saving")
+             and not finding.get("_bmf_held_back") and not finding.get("advisory")]
+    if sized:
+        lines += ["", "**Saving when changing one required check**", ""]
+    for finding in sized:
+        stamp = finding["required_check_saving"]
+        target = _safe_span(_clean_label(stamp["check"]))
+        sibling = _safe_span(_clean_label(stamp["next_check"]))
+        gain = _num(finding.get("wall_clock_p50_s")) or 0.0
+        fid = finding.get("id", "")
+        if not re.fullmatch(r"f[0-9]+", fid):
+            continue
+        title = _safe_span(_clean_label(str(finding.get("title") or finding["pattern"])))
+        lines.append(
+            f"- {title} on {target}. Raw step saving estimate: {stamp['raw_step_s']:.1f}s. "
+            f"Realizable merge-wait saving: {gain:.1f}s. {sibling} sets the "
+            f"{stamp['cap_s']:.1f}s limit. <!-- ci-speedup:required-check-saving {fid} -->")
+    return lines + [""]
+
+
 def _recoverable_reconciliation(ceiling_s: Any, typical_wait_s: Any) -> str:
     """Issue #66 fix 2: a recoverable 'up to ~X' ceiling that EXCEEDS the headline typical
     merge wait is incoherent read alone — a fix cannot give back more than the whole wait a
@@ -16978,6 +17045,8 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         cooccur, gating_n = _pole_cooccurrence(cp, str(p.get("check", "")))
         p["_cooccur"], p["_gating_n"] = cooccur, gating_n
         p["_per_pr_floor"] = _pole_per_pr_floor(cp, str(p.get("check", "")))
+        p["_required_ladder_cap"] = ((cp.get("required_check_ladder") or {}).get(
+            "solo_caps") or {}).get(str(p.get("check", "")))
         _pn = str(p.get("check", ""))
         _pwf = str(p.get("workflow_file") or "")
         _matrix_names = {
@@ -17855,6 +17924,7 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                             top_is_gate=(gate_is_slowest and not chain_active))
     _toc_at = len(out)
     out += _toc_lines
+    out += _required_ladder_lines(cp, all_findings)
     out += _minority_gate_tail_block(cp)
     # The prose provenance ("Where this data comes from") is consolidated into the
     # 🗄️ Data sources section at the foot (owner UX edit 2026-07-19) — no longer emitted
