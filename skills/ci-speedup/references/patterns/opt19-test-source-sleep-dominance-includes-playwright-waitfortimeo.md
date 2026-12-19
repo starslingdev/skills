@@ -7,6 +7,7 @@ affected_files: '.github/workflows/*.yml,.github/workflows/*.yaml'
 fix_strategy: test-source-sleep-dominance-includes-playwright-waitfortimeo
 title_template: 'Test Source Sleep Dominance (includes Playwright `waitForTimeout`)'
 category: 3
+detector_module: opt19_test_timer_cadence
 ---
 
 # OPT19 — Test Source Sleep Dominance (includes Playwright `waitForTimeout`)
@@ -55,5 +56,58 @@ The Go routes fail closed. A test-body sleep counts only when its duration is a 
 Public examples cut a detached-seed matrix under `-race` from 558.58 s to 297.99 s (one local run each side) in [openclaw/crabbox#2969](https://github.com/openclaw/crabbox/pull/2969), move fixture waits to virtual time in [openclaw/crabbox#2455](https://github.com/openclaw/crabbox/pull/2455), and remove the race exit sleep only for synchronous helper children in [openclaw/crabbox#1761](https://github.com/openclaw/crabbox/pull/1761).
 
 **Real-world example (mastra golden 2026-04-09)**: 37 `page.waitForTimeout()` calls across `packages/playground/e2e/tests/` totaling 65,500ms per full run. On E2E kitchen-sink (2,368 runs/mo × 65.5s/run) this is 2,585 min/mo. Initial detection required grepping `page.waitForTimeout` in the `packages/playground/e2e/` scope — looking only at `stores/*.test.ts` misses it entirely.
+
+## Measured test timer cadence
+
+A test can wait on production heartbeats, leases or polling intervals
+without a sleep call in its own source. The drilled test step can expose
+this shape in a completed pytest duration table, Bun's native per-test
+output, or a Jest/Vitest JSON result printed in the log. Each comparison
+uses one invocation and one resolvable test file. At least three distinct
+test calls must align within 50 ms of integer multiples of the same
+whole-second cadence of at least one second, including one full interval
+and a longer multiple. Setup and teardown rows, replayed results,
+unreadable paths and steps that change directory do not supply that
+evidence.
+
+Use pytest 9.2.0 `--durations=0`, Bun 1.5.0's standard test reporter,
+Jest 30.5.2 `--json`, or Vitest 5.1.2 `--reporter=json` to capture the
+timings. Bun's ordinary reporter already prints per-test elapsed time.
+Those results measure elapsed time. They do not identify CPU time or
+prove which code waited. Jest prints its `--json` result to standard
+output unless `--outputFile` is set. Vitest 5.1.2's JSON reporter writes
+`.vitest/json/output.json` unless `outputFile` is set, and the log shows
+only that path. When the result is in a file, print it in the same test
+step, for example with `cat .vitest/json/output.json`, so the audit can
+read it. See the [pytest duration report](https://docs.pytest.org/en/stable/how-to/usage.html#profiling-test-execution-duration),
+[Bun reporters](https://bun.com/docs/test/reporters), [Jest CLI](https://jestjs.io/docs/cli#--json),
+and [Vitest JSON reporter](https://vitest.dev/guide/reporters#json-reporter).
+
+Inspect the named test file and its direct imports for interval, lease,
+timeout and poll constants of the observed size, including the equivalent
+in milliseconds. Treat matching source as a lead. Confirm the wait with
+a profile or a controlled timing comparison. Inject the clock or cadence
+for the affected tests, retaining the production default and deadline
+assertions. Reset test clock state after each test. No saving is credited
+before the proposed change is measured (#603).
+
+```json report-defaults-contract
+{
+  "opt19-timer-cadence-minimums": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt19_test_timer_cadence.py:MIN_MATCHED_TESTS": 3,
+      "detectors/opt19_test_timer_cadence.py:MIN_CADENCE_S": 1,
+      "detectors/opt19_test_timer_cadence.py:CADENCE_TOLERANCE_S": 0.05
+    }
+  },
+  "opt19-timer-cadence-display-cap": {
+    "decision": "rendered-row-caps",
+    "sources": {
+      "detectors/opt19_test_timer_cadence.py:_MAX_TESTS_SHOWN": 8
+    }
+  }
+}
+```
 
 ---

@@ -6270,10 +6270,6 @@ _LEGACY_SIZING: dict[str, dict[str, Any]] = {
     "OPT16": {"model": "direct", "default_s": 10.0},  # within-job duplicate commands
     # Docker family.
     "OPT18": {"model": "direct", "default_s": 10.0},  # all containers started
-    # OPT19 is sized inline by scan.py from the MEASURED per-run sleep total
-    # (summed sleep_ms across test source). "measured" preserves it rather than
-    # overwriting with a flat default.
-    "OPT19": {"model": "measured"},  # test source sleep dominance
     "OPT20": {"model": "runner-min-only", "hit_rate": 0.0},  # unpinned docker tags — reliability
     # Parallelization (non fast-path).
     "OPT21": {"model": "measured"},  # unnecessary needs: edge path delta
