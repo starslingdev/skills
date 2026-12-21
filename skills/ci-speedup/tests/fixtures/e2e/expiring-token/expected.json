@@ -40,6 +40,7 @@
       "OPT108 comment-run saving re-derives and stays within measured compute",
       "OPT43 runner-label evidence matches its structured stamp",
       "OPT64 is ranked only on enough retried runs",
+      "PR gate rows disclose their window and per-check sample coverage",
       "PR gate sample stop reason matches its bounded collection facts",
       "TOC 'Also noticed' count == appendix rows + hidden pointer",
       "TOC 'Also noticed' pointer's on/off-path label matches the appendix",
