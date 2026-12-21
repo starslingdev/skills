@@ -1239,3 +1239,43 @@ def test_an_out_of_range_json_integer_is_a_named_refusal_not_a_traceback():
     assert gating_set is None
     assert effects == ()
     assert rejection.code == "malformed_contract_inputs"
+
+
+# --- required-check ladder (#599) ---------------------------------------------------------
+
+
+def _ladder(rows, required=("a", "b"), optional=()):
+    return js.required_finish_ladder(rows, set(required), set(optional))
+
+
+def test_required_ladder_tie_threshold_is_strictly_below_ten_seconds():
+    assert _ladder([{"a": 60.0, "b": 50.1}])["tied"] is True
+    assert _ladder([{"a": 60.0, "b": 50.0}])["tied"] is False
+
+
+def test_required_ladder_tie_threshold_grows_to_ten_percent_of_the_last_check():
+    assert _ladder([{"a": 200.0, "b": 185.0}])["tied"] is True
+    assert _ladder([{"a": 200.0, "b": 180.0}])["tied"] is False
+
+
+def test_required_ladder_shows_three_checks_and_counts_co_last_checks():
+    ladder = _ladder([{"a": 9.0, "b": 9.0, "c": 5.0, "d": 1.0}],
+                     required=("a", "b", "c", "d"))
+    assert [row["check"] for row in ladder["checks"]] == ["a", "b", "c"]
+    assert [row["last_n"] for row in ladder["checks"]] == [1, 1, 0]
+    assert [row["gap_s"] for row in ladder["checks"]] == [None, 0.0, 4.0]
+
+
+def test_required_ladder_drops_incomplete_rows_and_keeps_only_late_optional_checks():
+    ladder = _ladder([{"a": 10.0, "b": 8.0, "late": 15.0, "early": 3.0},
+                      {"a": 10.0, "late": 30.0}], optional=("late", "early"))
+    assert ladder["sample_n"] == 1
+    assert ladder["late_optional"] == [
+        {"check": "late", "median_after_required_s": 5.0, "observed_n": 1}]
+    assert _ladder([{"a": 10.0}]) is None
+
+
+def test_required_solo_caps_give_the_gap_to_the_last_check_only():
+    ladder = _ladder([{"a": 10.0, "b": 7.0, "c": 1.0}], required=("a", "b", "c"))
+    assert js.required_solo_caps(ladder, {"a", "b", "c"}) == {"a": 3.0, "b": 0.0, "c": 0.0}
+    assert js.required_solo_caps(_ladder([{"a": 1.0}], required=("a",)), {"a"}) == {}
