@@ -14185,7 +14185,7 @@ def _also_noticed_block(findings: list[dict[str, Any]],
             return False
         # Unsized by design, not valueless: legs that read different timing
         # records can drop or repeat tests, and its card carries the pin.
-        if f.get("mutable_shard_timings_static"):
+        if f.get("mutable_shard_timings_static") or f.get("opt17_health_interval"):
             return False
         if str(f.get("pattern") or "") == "OPT32":
             measurement = f.get("path_filter_measurement")
@@ -14263,6 +14263,7 @@ def _also_noticed_block(findings: list[dict[str, Any]],
     def _uncapped_group(group: tuple[str, list[dict[str, Any]]]) -> bool:
         pat, members = group
         return any(m.get("non_pr_lane") is True
+                   or m.get("opt17_health_interval")
                    or (_num(m.get("modeled_step_saving_ceiling_s")) or 0.0) > 0
                    for m in members) or pat == "OPT82" or (
             pat == "OPT32" and any(

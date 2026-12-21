@@ -5731,3 +5731,120 @@ def test_test_schema_snapshot_reads_the_sql_where_it_runs(
             "task_runner": {"tool": "nx"}}
     fact = _schema_dedicated(monkeypatch, tmp_path, leaf)
     assert fact is not None and fact["snapshot_input"] == expected
+
+
+@pytest.mark.parametrize(("log_service", "wait_s", "required", "confirmed", "ceiling"), [
+    ("db", 10, True, True, 9),
+    ("db", 7, True, False, None),
+    ("sidecar", 10, True, False, None),
+    (None, 10, True, False, None),
+    ("db", 10, False, True, None),
+])
+def test_service_health_interval_is_uncredited_on_the_real_pipeline(
+        monkeypatch, tmp_path, log_service, wait_s, required, confirmed, ceiling):
+    fixture = tmp_path / "health-interval"
+    shutil.copytree(FIXTURE_ROOT / "serial-chain", fixture)
+    workflow = fixture / "workflows" / "ci.yml"
+    workflow.write_text(workflow.read_text().replace(
+        "    steps:\n      - run: make test-32",
+        "    services:\n"
+        "      db:\n"
+        "        image: postgres:16\n"
+        "        options: --health-cmd pg_isready --health-interval 10s\n"
+        "    steps:\n"
+        "      - run: make test-32"))
+    responses = fixture / "responses.json"
+    recorded = json.loads(responses.read_text())
+    if not required:
+        recorded["required_checks"] = []
+    for jobs in recorded["jobs"].values():
+        for job in jobs:
+            if job["name"] != "t32":
+                continue
+            started = datetime.fromisoformat(job["started_at"])
+
+            def stamp(offset):
+                return (started + timedelta(seconds=offset)).isoformat().replace("+00:00", "Z")
+
+            job["steps"][0].update(number=2, started_at=stamp(wait_s + 2))
+            job["steps"].insert(0, {
+                "name": "Initialize containers", "number": 1, "status": "completed",
+                "conclusion": "success", "started_at": stamp(0), "completed_at": stamp(wait_s + 2),
+            })
+            logs = recorded["logs"]
+            job_id = str(job["id"])
+            if log_service:
+                logs[job_id] = "\n".join([
+                    f"{stamp(1)} ##[group]Waiting for all services to be ready",
+                    f"{stamp(1)} {log_service} service is starting, waiting 2 seconds before checking again.",
+                    f"{stamp(wait_s + 1)} {log_service} service is healthy.",
+                    f"{stamp(wait_s + 1)} ##[endgroup]",
+                    logs[job_id],
+                ])
+    responses.write_text(json.dumps(recorded))
+    out = tmp_path / "run"
+    out.mkdir()
+    doc, report, checks = run_fixture(fixture, monkeypatch, out)
+    hits = [f for f in doc["findings"] if f["pattern"] == "OPT17"]
+    assert len(hits) == 1, "expected an uncredited OPT17 health interval observation"
+    [finding] = hits
+    fact = finding["opt17_health_interval"]
+    assert (fact.get("observed_wait_s") is not None) is confirmed
+    assert fact.get("example_ceiling_s") == ceiling
+    assert finding["wall_clock_p50_s"] is None
+    assert finding["runner_min_saving"] is None
+    assert finding.get("sizing_basis") not in {"measured", "modeled"}
+    assert "shorter health interval was not benchmarked" in report
+    assert [check for check in checks if not check.skipped and not check.ok] == []
+    if ceiling is not None:
+        findings_path = out / fixture.name / "findings.json"
+        mutated = json.loads(findings_path.read_text())
+        bad = next(f for f in mutated["findings"] if f.get("opt17_health_interval"))
+        bad["wall_clock_p50_s"] = ceiling
+        findings_path.write_text(json.dumps(mutated))
+        check = vr.check_pole_not_reframed_as_hygiene(report, findings_path)
+        assert not check.ok and "credits an unbenchmarked health interval" in check.detail
+        findings_path.write_text(json.dumps(doc))
+
+
+@pytest.mark.parametrize(("healthy_at", "expected"), [
+    # The Jobs API reports step times in whole seconds; the log keeps fractions.
+    ("12:00:10.4000000", 9.1),
+    ("12:00:09.9000000", 8.6),
+    # Past the step's last whole second the wait belongs to something else.
+    ("12:00:11.2000000", None),
+])
+def test_opt17_readiness_wait_reads_the_final_second_of_the_step(healthy_at, expected):
+    log = "\n".join([
+        "2026-01-01T12:00:01.2000000Z ##[group]Waiting for all services to be ready",
+        "2026-01-01T12:00:01.3000000Z db service is starting, "
+        "waiting 2 seconds before checking again.",
+        f"2026-01-01T{healthy_at}Z db service is healthy.",
+        f"2026-01-01T{healthy_at}Z ##[endgroup]",
+    ])
+    start = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+    finish = datetime(2026, 1, 1, 12, 0, 10, tzinfo=timezone.utc)
+    observed = cr._opt17_readiness_wait(log, "db", start, finish)
+    assert observed == (pytest.approx(expected) if expected is not None else None), (
+        "a wait that ends inside the step's final whole second went unconfirmed")
+
+
+def _opt17_wait_log(lines):
+    return "\n".join(f"2026-01-01T{when}Z {text}" for when, text in lines)
+
+
+def test_opt17_readiness_wait_starts_at_the_first_pending_line_inside_the_step():
+    start = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+    finish = datetime(2026, 1, 1, 12, 0, 20, tzinfo=timezone.utc)
+    pending = "db service is starting, waiting 2 seconds before checking again."
+    log = _opt17_wait_log([
+        ("12:00:01.0000000", "##[group]Waiting for all services to be ready"),
+        ("12:00:01.0000000", pending),
+        ("12:00:04.0000000", pending),
+        ("12:00:11.0000000", "db service is healthy."),
+        ("12:00:11.0000000", "##[endgroup]"),
+    ])
+    assert cr._opt17_readiness_wait(log, "db", start, finish) == pytest.approx(10.0)
+    # The same group opened before the step began belongs to an earlier span.
+    later = start + timedelta(seconds=2)
+    assert cr._opt17_readiness_wait(log, "db", later, finish) is None

@@ -13861,6 +13861,8 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
             return Check(name, False,
                          "an unmeasured path-filter finding vanished instead of "
                          "appearing in 'Also noticed'")
+        if any(_as_dict(f).get("opt17_health_interval") for f in findings):
+            return Check(name, False, "OPT17 hides the unbenchmarked health interval")
         return Check(name, True, "no 'Also noticed' appendix", skipped=True)
     # Per appendix pattern block, the (wf_base, job_base) keys its `**Where:**` line discloses.
     block_keys: dict[str, set[tuple[str, str]]] = {}
@@ -13884,7 +13886,8 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
                      "an unmeasured path-filter finding vanished instead of appearing "
                      "in 'Also noticed'")
     if not pole_jobs and not any(
-            _as_dict(f).get("pattern") == "OPT115" for f in findings):
+            _as_dict(f).get("pattern") == "OPT115" or _as_dict(f).get("opt17_health_interval")
+            for f in findings):
         return Check(name, True, "no drilled poles", skipped=True)
     offenders = []
     for f in findings:
@@ -13913,6 +13916,13 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
                         f"{workers} unchanged workers.")
             if expected not in block:
                 return Check(name, False, "OPT115 omits its modeled step ceiling or worker count")
+            continue
+        if pat == "OPT17" and isinstance(f.get("opt17_health_interval"), dict):
+            if (f.get("wall_clock_p50_s") is not None
+                    or f.get("runner_min_saving") is not None):
+                return Check(name, False, "OPT17 credits an unbenchmarked health interval")
+            if pat not in block_keys:
+                return Check(name, False, "OPT17 hides the unbenchmarked health interval")
             continue
         if pat not in block_keys:
             continue   # this pattern isn't rendered in the appendix
