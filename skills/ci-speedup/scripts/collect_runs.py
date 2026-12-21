@@ -38562,6 +38562,11 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             _commit_checks_by_sha[_sha] = _checks
             _commit_dropped_workflows[_sha] = _dropped_wfs
     _commit_jobs_by_run: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    _optional_pr_jobs = {
+        match for check in dropped_non_required
+        if (match := _map_check_to_job(check, crit_by_wf, require_developer_timing=True))
+        is not None
+    }
     for _wf, _job_runs in jobs_per_run_by_wf.items():
         for _job_run in _job_runs:
             if not _job_run:
@@ -38698,6 +38703,21 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             if not _completed_here:
                 _missing.add(_wf)
 
+        if (_optional_pr_jobs and _event in _DEVELOPER_EVENTS
+                and len(req_names) >= 2 and _chain_spine == req_names):
+            _required_finish = max(
+                (row["completed_ts"] for row in _job_rows if row["name"] in req_names),
+                default=None)
+            _late_optional = {
+                (row["workflow_file"], row["name"]) for row in _job_rows
+                if _required_finish is not None and row["completed_ts"] > _required_finish
+                and (row["workflow_file"], row["name"]) in _optional_pr_jobs
+            }
+            _job_rows = [row for row in _job_rows
+                         if (row["workflow_file"], row["name"]) not in _late_optional]
+            _job_intervals = [
+                row for row in _job_intervals
+                if (row["workflow_file"], row["name"]) not in _late_optional]
         _job_rows.sort(key=lambda row: (-float(row["duration_s"]),
                                         str(row["workflow_file"]), str(row["name"])))
         _slowest = _job_rows[0] if _job_rows else None
@@ -39001,6 +39021,25 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             # stamped without inventing an effect adapter.
             "effects": [],
         }
+    _required_finish_rows: list[dict[str, float]] = []
+    _ladder = None
+    if spine_required_scoped and req_names <= set(pr_check_p50):
+        for row in _pole_basis_rows(
+                _era_per_sha_checks, set(req_names) | set(dropped_non_required),
+                [_era_sha_intervals.get(sha) or {} for sha in _era_repr_shas],
+                [sha_check_attempts.get(sha) or {} for sha in _era_repr_shas]):
+            starts = row["offsets_s"]
+            retried = row.get("retried", {})
+            if not req_names <= starts.keys() or req_names.intersection(retried):
+                continue
+            origin = min(starts[check] for check in req_names)
+            _required_finish_rows.append({
+                check: round(span + starts[check] - origin, 1)
+                for check, span in row["spans_s"].items()
+                if check in starts and check not in retried
+            })
+        _ladder = joint.required_finish_ladder(
+            _required_finish_rows, set(req_names), set(dropped_non_required))
     # The default-branch push lane uses the same per-commit builder. Its pushed
     # commits' job lists are the lane's only new API reads: at most the runs of
     # `_DEFAULT_BRANCH_PUSH_SAMPLE_MAX` commits, memoised with every other job read.
@@ -39568,6 +39607,9 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         # True on a partial/anchorless read where the spine was left UNSCOPED and still holds
         # non-required checks, where the required framing would be wrong.
         "spine_required_scoped": spine_required_scoped,
+        **({"required_check_ladder": {
+            **_ladder, "finish_rows": _required_finish_rows,
+        }} if _ladder else {}),
         # Issue #12: fileless/managed status checks (bot gates, label gates, external app checks —
         # no sampled workflow job) EXCLUDED from the crowning basis above, kept here so the renderer
         # can DISCLOSE the slowest one instead of silently dropping it. `span_s` is the raw
@@ -40732,6 +40774,35 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     _ground_opt12_duplicate_test_work(
         findings, findings_doc.get("default_branch_push_lane") or {})
 
+    _ladder_jobs: dict[tuple[str, str], str] = {}
+    _joint_basis = findings_doc.get(joint.JOINT_SCENARIO_INPUTS_KEY) or {}
+    if (_ladder and len(_ladder["checks"]) >= 2
+            and set(_joint_basis.get("check_names") or ()) == set(req_names)):
+        for check in sorted(req_names):
+            mapped = _map_check_to_job(check, crit_by_wf, require_developer_timing=True)
+            if mapped is None or mapped in _ladder_jobs:
+                _ladder_jobs.clear()
+                break
+            _ladder_jobs[mapped] = check
+    _solo_caps: dict[str, float] = {}
+    if _ladder_jobs:
+        # The renderer caps the headline win and each pole's ceiling with the
+        # same numbers the findings below are capped with.
+        _solo_caps = joint.required_solo_caps(_ladder, req_names)
+        findings_doc["pr_critical_path"]["required_check_ladder"]["solo_caps"] = _solo_caps
+
+    def _ladder_target(finding: dict[str, Any]) -> str | None:
+        affected = finding.get("affected_jobs") or []
+        if len(affected) != 1 or finding.get("cluster_floor_lever"):
+            return None
+        workflow = finding.get("workflow_file") or ""
+        direct = _ladder_jobs.get((workflow, affected[0]))
+        if direct is not None:
+            return direct
+        matches = [check for (wf, job), check in _ladder_jobs.items()
+                   if wf == workflow and _commit_job_node(wf, job) == affected[0]]
+        return matches[0] if len(matches) == 1 else None
+
     # Size each finding (data-driven ones already have measured values
     # inline; _size_finding's "measured" model preserves them) AND stamp
     # workflow_activity (runs_30d / last_run / dormant) from the sampling
@@ -40743,7 +40814,18 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         wf_path = f.get("workflow_file", "")
         crit = crit_by_wf.get(wf_path, {})
         vol = vol_by_wf.get(wf_path)
-        _size_finding(f, crit, vol)
+        _target = _ladder_target(f)
+        sizing_crit = crit
+        if _target:
+            # An optional sibling cannot set the within-workflow merge floor.
+            # Keep the regular sizing fields and use only this workflow's
+            # matched required jobs for its long-pole / runner-up comparison.
+            scoped = sorted((value for job, value in (crit.get("job_p50") or {}).items()
+                             if (wf_path, job) in _ladder_jobs), reverse=True)
+            if scoped:
+                sizing_crit = {**crit, "long_pole_p50": scoped[0],
+                               "floor_p50": scoped[1] if len(scoped) > 1 else 0.0}
+        _size_finding(f, sizing_crit, vol)
         confirmation = f.get("cache_log_confirmation")
         if isinstance(confirmation, dict):
             misses = int(confirmation.get("misses") or 0)
@@ -40788,7 +40870,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             f["workflow_runs_30d"] = wf_vol
         # The measured PR critical path + this workflow's own check names, so the
         # cascade can floor wall-clock at the slowest OTHER concurrent check.
-        own_check_names = frozenset((crit.get("job_p50") or {}).keys())
+        own_check_names = (frozenset({_target}) if _target
+                           else frozenset((crit.get("job_p50") or {}).keys()))
         if pr_checks_tuple:
             f["pr_critical_path_s"] = pr_checks_tuple[0][1]
             f["pr_critical_path_check"] = pr_checks_tuple[0][0]
@@ -41074,6 +41157,39 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         _saving = _finding.get("wall_clock_p50_s")
         if not isinstance(_saving, (int, float)) or _saving <= 0:
             continue
+        _target = _ladder_target(_finding)
+        if _target:
+            _first, _second = _ladder["checks"][:2]
+            _cap = _solo_caps[_target]
+            _model = _SIZING.get(_finding.get("pattern")) or {}
+            _raw = _finding.get("wall_clock_uncapped_p50_s", _saving)
+            if _model.get("model") == "direct":
+                _raw = max(_raw, float(_model.get("default_s") or 0))
+            if _cap < _saving:
+                _next = (_second["check"] if _target == _first["check"]
+                         else _first["check"])
+                _reason = (f"required-check ladder: `{_next}` finishes {_cap:.1f}s before "
+                           f"`{_target}` at the median"
+                           if _target == _first["check"] else
+                           f"required-check ladder: `{_target}` finishes before `{_next}` "
+                           "at the median, so speeding it alone saves no merge wait")
+                _finding.setdefault("wall_clock_uncapped_p50_s", round(float(_saving), 1))
+                _finding.setdefault("wall_clock_derivation", []).append({
+                    "bound": "required-check-ladder", "from_s": round(float(_saving), 1),
+                    "to_s": round(_cap, 1), "reason": _reason})
+                _finding["size_note"] = "; ".join(
+                    part for part in (str(_finding.get("size_note") or ""), _reason) if part)
+            _finding["wall_clock_p50_s"] = round(min(_saving, _cap), 1)
+            _finding["required_check_saving"] = {
+                "check": _target, "next_check": (_second["check"] if _target == _first["check"]
+                                                  else _first["check"]),
+                "cap_s": _cap, "raw_step_s": _raw,
+            }
+            if _finding["wall_clock_p50_s"] <= 0:
+                _finding.update(tier=2, realization="none")
+            _saving = _finding["wall_clock_p50_s"]
+            if _saving <= 0:
+                continue
         if any(isinstance(step, dict) and step.get("bound") == "commit-projection"
                for step in (_finding.get("wall_clock_derivation") or [])):
             continue

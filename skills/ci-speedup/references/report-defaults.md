@@ -884,6 +884,21 @@ them from findings or omit the hidden count.
 
 **Approval status:** awaiting owner approval.
 
+### `required-check-ladder`
+
+**Current value:** Three rows. Flag the first two as near-tied when their gap is
+below the greater of 10 seconds or 10% of the first check's median finish.
+
+**Report statements:** Median finish order, the near-tie notice and the share of
+matched PRs on which each check finished last. Co-last checks share credit.
+
+**Reason:** A small gap makes the next required check a likely constraint on the
+first optimization.
+
+**Proposed decision:** Keep three rows and the 10-second or 10% threshold.
+
+**Approval status:** awaiting owner approval.
+
 ## Machine-readable contract
 
 New numeric engine constants and named constants in detector modules must
@@ -1070,6 +1085,17 @@ implementation lands.
     "decision": "minimum-timed-runs",
     "sources": {
       "collect_runs.py:_MIN_TIMED_RUNS": 3
+    }
+  },
+  "required-check-ladder": {
+    "decision": "required-check-ladder",
+    "sources": {
+      "joint_scenario.py:REQUIRED_LADDER_MAX_CHECKS": 3,
+      "joint_scenario.py:REQUIRED_LADDER_TIE_MIN_S": 10,
+      "joint_scenario.py:REQUIRED_LADDER_TIE_FRACTION": 0.10,
+      "verify_report.py:_VR_REQUIRED_LADDER_MAX_CHECKS": 3,
+      "verify_report.py:_VR_REQUIRED_LADDER_TIE_MIN_S": 10,
+      "verify_report.py:_VR_REQUIRED_LADDER_TIE_FRACTION": 0.10
     }
   },
   "opt25-universal-housekeeping": {
