@@ -73,6 +73,7 @@ This order is also the compiled file's order; contributors see `README.md`.
 - OPT111 — Automated Code Review Runs on Every Pull Request Push (MEDIUM, static) — fix-up pushes repeat a full automated review
 - OPT90 — Every Pull Request Pays for Coverage That Could Run After Merge (HIGH, data-driven) — full matrix on PRs, subset would do
 - OPT107 — Default-Branch Full CI Runs Too Often to Stay Current (HIGH, data-driven) — dense post-merge validation can batch against the current tip
+- OPT117 — Job holds a runner while polling another run (MEDIUM, data-driven) — measured Actions status waiting
 ## Category 8 — Release Workflow
 - OPT41 — `TURBO_FORCE: true` Disabling All Caching (HIGH, static) — TURBO_FORCE in release
 - OPT42 — `TURBO_CACHE: remote:rw` in Release (HIGH, static) — TURBO_CACHE remote:rw in release
@@ -106,6 +107,7 @@ This order is also the compiled file's order; contributors see `README.md`.
 - OPT82 — Lint Builds the Whole Type Graph (MEDIUM, data-driven) — type-aware ESLint on a slow lint job
 - OPT103 — Lighthouse CI Audits Every URL N Times Per Pass, One After Another (MEDIUM, data-driven) — passes x URLs x runs, audited one after another
 - OPT106 — Runtime TypeScript Transpilation on the Long Pole (HIGH, data-driven) — a heavy long-pole step runs TypeScript through a runtime loader
+- OPT123 — One lint rule dominates the captured step (MEDIUM, data-driven) — rule time measured against the same step
 ## Category 12 — Build Caching (language-agnostic)
 - OPT61 — Missing Dependency Caching (HIGH, static) — compiled-language deps uncached
 - OPT62 — Build Artifacts Destroyed Before Every Run (HIGH, static) — rm -rf of build dirs every run

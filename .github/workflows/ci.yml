@@ -85,6 +85,14 @@ jobs:
         with:
           node-version: "20"
 
+      # Playwright for Node and its Chromium, for the ci-wrapped video test
+      # (skills/ci-wrapped/tests/video_probe.js), which fails rather than skips in CI without it.
+      - name: Install Playwright
+        run: |
+          npm install --no-save --prefix "$RUNNER_TEMP/pw" playwright@1.66.0
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+          echo "NODE_PATH=$RUNNER_TEMP/pw/node_modules" >> "$GITHUB_ENV"
+
       # Public-output privacy gate (AGENTS.md): blocks other repositories' identifiers in the
       # PR title/body and every outgoing commit. Inside the suite job so it gates `test`. PR text
       # reaches the shell only via env (never `run:`); the read-only token verifies PUBLIC.
@@ -150,6 +158,14 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "20"
+
+      # Playwright for Node and its Chromium, for the ci-wrapped video test
+      # (skills/ci-wrapped/tests/video_probe.js), which fails rather than skips in CI without it.
+      - name: Install Playwright
+        run: |
+          npm install --no-save --prefix "$RUNNER_TEMP/pw" playwright@1.66.0
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+          echo "NODE_PATH=$RUNNER_TEMP/pw/node_modules" >> "$GITHUB_ENV"
 
       - name: Public-output privacy gate
         if: github.event_name == 'pull_request'

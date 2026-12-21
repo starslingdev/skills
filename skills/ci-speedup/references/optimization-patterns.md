@@ -4552,6 +4552,72 @@ default-branch validation while preserving pull-request coverage.
 
 ---
 
+### OPT117 — Job holds a runner while polling another run
+
+<!-- METADATA
+pattern: OPT117
+impact: MEDIUM
+class: data-driven
+detector: actions-run-polling-step
+affected_files: ".github/workflows/*.yml,.github/workflows/*.yaml"
+fix_strategy: replace-run-polling-with-completion-handoff
+title_template: "Job holds a runner while polling another run"
+-->
+
+**Detection**: A readable step waits on an Actions run or check status. Look for
+a shell loop with a status read, sleep and exit, a standalone `gh run watch`,
+or a status loop with sleep in `actions/github-script`. A single status read
+stays quiet. Where job and step timings match, the polling step must account
+for over half the job duration in a majority of matching occurrences. Call out
+sampled timeouts separately. The report defaults are `DOMINANT_WAIT_SHARE`
+(50%) and `MIN_MEASURED_RUNS` (3 paired timings before sizing). Inspect at most
+four uncached failed attempts per matching workflow for timeout evidence.
+
+**Sizing**: With at least three matched runs and a 30-day workflow count, model
+the change in rounded billed minutes when the wait is removed from successful
+runs. Extrapolate over the sampled completed workflow runs. Jobs without cached
+timings and unsuccessful jobs contribute no credited reduction. The model assumes the same follow-up work runs once after
+an event, with no new runner job. The saving stays below measured completed-job
+compute. Failed, cancelled and timed-out jobs contribute no modeled saving.
+Only a polling step that does nothing but wait is sized. A step that also runs
+other commands, before, after or inside the loop, keeps its finding with the
+runner-minute saving unsized.
+
+**Fix recipe (safest first)**:
+
+1. Check the awaited run identity, required check name, and current failure and
+   cancellation rules. Keep verifying the exact commit that will merge.
+2. Start the same follow-up work from a trusted `workflow_run` or `check_run`
+   completion. Pin it to the intended repository, workflow, event and head SHA.
+   Keep the same verification, failure semantics, and trust boundary. Avoid
+   adding a second runner job or changing which commit can merge. A run started
+   by `workflow_run` or `check_run` reports its checks on the default branch, not
+   on the pull request head. If the waiting job is a required check, have the
+   handoff report a commit status for the same head SHA before removing it.
+3. If an event handoff is impractical, skip launching the waiting job unless
+   follow-up work is needed. Stop waiting at a failed or cancelled upstream run
+   rather than riding the timeout. If a poll is unavoidable, use the smallest
+   runner that still meets the requirements.
+
+**Validation**: Compare representative successful, failed and cancelled runs
+before and after the change. Confirm the required check appears and validates
+the same SHA. Compare runner-minutes separately from merge wait.
+
+```json report-defaults-contract
+{
+  "run-polling-waiter": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt117_run_polling_waiter.py:DOMINANT_WAIT_SHARE": 0.5,
+      "detectors/opt117_run_polling_waiter.py:MIN_MEASURED_RUNS": 3,
+      "detectors/opt117_run_polling_waiter.py:MAX_FAILURE_JOB_PROBES": 4
+    }
+  }
+}
+```
+
+---
+
 ## Category 8: Release Workflow
 
 ---
@@ -6245,6 +6311,67 @@ that pull request.
 **Risk**: **MEDIUM**. The mechanical change is reversible, but a missing entry
 surface can leave CI green while testing a different path. The fallback guard
 and output comparison are mandatory.
+
+---
+
+### OPT123 — One lint rule dominates the captured step
+
+<!-- METADATA
+pattern: OPT123
+impact: MEDIUM
+class: data-driven
+detector: lint-rule-timing
+affected_files: "**/eslint.config.*"
+fix_strategy: profile-slow-lint-rule
+title_template: "One lint rule dominates the captured step"
+-->
+
+**Detection:** Read the native rule timing table from one identified
+linter invocation. Match it to that step in the same job attempt. Treat one
+rule as dominant only when its reported time is at least half the observed
+step duration. ESLint's `Relative` column divides by rule processing time. It
+excludes the rest of the step and cannot supply the step percentage.
+Do not combine separate ESLint timing tables or use a run configured to
+measure only an isolated rule. For Oxlint, use native-rule timings only
+when the captured invocation used `--threads 1`. Its timings otherwise
+accumulate work across worker threads. Withhold comparisons involving
+type-aware or JavaScript plugin callbacks in the Oxlint profile.
+
+**Sizing:** Report the current rule time and captured step time as an
+observation. Credit neither a wall-clock nor a runner-minute saving. A paired
+measurement of the proposed change is required, tracked in #603.
+
+**Fix recipe:** First set `TIMING=1` on the existing ESLint invocation with the
+same config, files and enabled rules. Oxlint v1.98.0 offers `--debug timings`.
+Add `--format default` on GitHub Actions, where Oxlint otherwise selects its
+`github` formatter, and that formatter prints no timing table.
+Use a single-thread diagnostic for a step-time comparison and remeasure the
+unchanged CI invocation after making a change to the rule. Profile which inputs make the rule
+expensive. Narrow the rule's file scope only where the same lint policy
+supports the narrower scope, or rewrite the rule to detect the same cases
+with less work. Verify both accepted and rejected lint cases, and remeasure
+the complete lint step.
+
+**Evidence:** ESLint v10.17.0 documents the [rule timings and their denominator](https://eslint.org/docs/latest/extend/custom-rules#profile-rule-performance).
+
+Oxlint v1.98.0 prints the rule name, elapsed rule-work milliseconds, relative
+share, call count and source in its `--debug timings` table, under its default
+formatter only. The source
+column identifies native, type-aware and JavaScript plugin rules.
+
+**Relations:** OPT82 covers type-aware lint graph overhead. OPT84 covers
+measured tool swaps. This observation calls for profiling the original rule.
+
+```json report-defaults-contract
+{
+  "lint-rule-minimum-share": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt123_lint_rule_timing.py:MIN_STEP_SHARE": 0.5
+    }
+  }
+}
+```
 
 ---
 

@@ -69,12 +69,17 @@ same fix and links their result.
 | 🏎️&#160;[**ci&#8209;speedup**](#ci-speedup) | Find what is slowing CI down or wasting runner-minutes | 90+ optimization patterns | Local workflows and GitHub run history | [`SKILL.md`](skills/ci-speedup/SKILL.md) |
 | 📋&#160;[**ci&#8209;score**](#ci-score) | Grade CI configuration against best practices | 10+ configuration checks | Local checkout | [`SKILL.md`](skills/ci-score/SKILL.md) |
 | 🔒&#160;[**ci&#8209;secure**](#ci-secure) | Find critical, exploitable GitHub Actions attack paths | 10+ critical attack vectors | Local workflows; optional GitHub API checks | [`SKILL.md`](skills/ci-secure/SKILL.md) |
+| 🎁&#160;[**ci&#8209;wrapped**](#ci-wrapped) | Get a shareable page of your org's year in CI and its busiest repo | 1 page: a card, a story and a cost report | GitHub run and PR history | [`SKILL.md`](skills/ci-wrapped/SKILL.md) |
 | 💫&#160;[**sling**](#sling) | Understand usage, performance, billing, and CI activity across your StarSling account | 15+ account and CI commands | Your StarSling account | [`SKILL.md`](skills/sling/SKILL.md) |
 
 The first three audit a repository. They produce a report, then offer to fix
 the findings you select or save the report as Markdown. Fixes stay in your
 working tree for review: the skills do not commit, push, or open a pull request
 unless you explicitly ask.
+
+`ci-wrapped` looks back instead: it reads a year of an organization's GitHub
+run and PR history and writes one shareable HTML page on your machine. It
+changes nothing in the repository.
 
 `sling` is different: it requires a StarSling account and gives you the
 operational view of that account—usage, performance, billing, runs, failures,
@@ -89,10 +94,12 @@ or CI state; requests that do are routed to the GitHub CLI.
 | <code>ci&#8209;speedup</code> | Python 3.9+, PyYAML, authenticated `gh` | Reads GitHub run history through the GitHub API |
 | <code>ci&#8209;score</code> | Python 3.9+, PyYAML | Fully offline |
 | <code>ci&#8209;secure</code> | Python 3.9+, PyYAML; `gh` optional | Runs locally; `gh` enables nine additional checks |
+| <code>ci&#8209;wrapped</code> | Python 3.10+, authenticated `gh` | Reads GitHub run and PR history through the GitHub API; writes one HTML page on your machine. With `--sling` and a signed-in `sling` CLI, also asks StarSling for the repo's StarSling-runner counts |
 | `sling` | StarSling account, `sling` CLI, login, and StarSling GitHub App | Queries your account through StarSling's control plane |
 
 The repository-audit skills do not send audit results or repository contents
-to StarSling. `sling` sends the organization, repository, and run identifiers
+to StarSling. `ci-wrapped` sends StarSling only the organization and
+repository it asks about, and only when run with `--sling` and `sling` is signed in. `sling` sends the organization, repository, and run identifiers
 you ask about and stores its credential at `~/.config/sling/credentials`. See
 the full [data-handling policy](SECURITY.md).
 
@@ -264,6 +271,41 @@ make the check required when you are ready for it to block merges.
 [Troubleshooting](skills/ci-secure/references/troubleshooting.md) ·
 [Changelog](skills/ci-secure/CHANGELOG.md) · [All files](skills/ci-secure/) ·
 [Website](https://starsling.dev/skills/ci-secure)
+
+---
+
+## ci-wrapped
+
+🎁 **A shareable page of your org's year in CI and its busiest repo.**
+
+**[Open the ci-wrapped skill file →](skills/ci-wrapped/SKILL.md)**
+
+```bash
+npx skills add starslingdev/skills --skill ci-wrapped
+```
+
+Invoke it as `/ci-wrapped` (`$ci-wrapped` in Codex), or ask: *“Make my CI
+Wrapped for 2026”* or *“How many Actions runs did we have this year?”*
+
+Give it your organization (or user). It ranks the repositories by recent runs,
+offers the busiest first, and builds one self-contained HTML page: the
+organization's merged PRs beside the chosen repository's CI. The page has three
+parts:
+
+- **The card:** merged PRs, CI minutes, CI runs per PR, the PR wait on CI, the
+  year's runs, the share of PRs opened by coding agents, and a power level, in
+  a dark or bright theme that copies as a 1440x1080 image.
+- **The story:** the same year as a tap-through sequence of screens, ending on
+  the card, ready for a screen recording.
+- **The report:** month-by-month counts, the busiest day, the biggest PR, and
+  what the year's jobs cost on GitHub-hosted runners, Blacksmith and StarSling.
+
+Every figure is exact, a floor marked `+`, or an estimate marked `~`. A private
+repository appears as "Busiest repo in @owner", and its name stays off the
+card, the story and the post text.
+
+**Reference:** [Methodology](skills/ci-wrapped/references/methodology.md)
+· [Changelog](skills/ci-wrapped/CHANGELOG.md) · [All files](skills/ci-wrapped/)
 
 ---
 

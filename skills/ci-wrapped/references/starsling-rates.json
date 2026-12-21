@@ -1,0 +1,50 @@
+{
+  "_comment": [
+    "StarSling runner prices the comparison column uses. Billed per second with no minimum",
+    "for new subscriptions. Only the shapes listed here get a StarSling price; every other",
+    "job stays at its current cost in both totals."
+  ],
+  "vendor": "StarSling",
+  "pricingUrl": "https://docs.starsling.dev/pricing",
+  "checkedAt": "2026-12-15",
+  "billingIncrement": "second",
+  "minimumChargeSeconds": 0,
+  "sizes": [
+    {
+      "os": "linux",
+      "arch": "x64",
+      "vcpu": 2,
+      "usdPerMin": 0.004
+    },
+    {
+      "os": "linux",
+      "arch": "x64",
+      "vcpu": 4,
+      "usdPerMin": 0.008
+    },
+    {
+      "os": "linux",
+      "arch": "x64",
+      "vcpu": 8,
+      "usdPerMin": 0.016
+    },
+    {
+      "os": "linux",
+      "arch": "x64",
+      "vcpu": 16,
+      "usdPerMin": 0.032
+    },
+    {
+      "os": "linux",
+      "arch": "x64",
+      "vcpu": 32,
+      "usdPerMin": 0.064
+    },
+    {
+      "os": "linux",
+      "arch": "x64",
+      "vcpu": 64,
+      "usdPerMin": 0.128
+    }
+  ]
+}

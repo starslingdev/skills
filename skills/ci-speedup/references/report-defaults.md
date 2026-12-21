@@ -72,7 +72,19 @@ temporary path mix. Five days covers most of a working week.
 the first and last sampled dates. #315, relanded by #333, centralizes the value
 in `pr_sample_contract.py`; it remains awaiting owner approval.
 
+**Short-window warning (#533, #544):** when the newest PR runs on the retained
+sampled commits were triggered less than 3 elapsed days apart
+(`gate_frequency_contract.GATE_SHORT_SAMPLE_DAYS`), the "PR gate sample"
+data-basis row says so and names the span. The provenance block then lists,
+for each gating check, how often it finished last and on how many sampled PR
+commits it ran, against the same PR cohort denominator. A check that ran on
+fewer than 5 commits (`GATE_MIN_COUNT_FOR_RANKING`, the
+`ranking-minimum-count` value) is labelled low confidence. The rows are
+capped under `rendered-row-caps`. Proposed: **keep 3 days and 5 commits**.
+The check makes no extra API calls; sampling by time is a separate change.
+
 **Approval status:** awaiting owner approval.
+
 ### `pr-candidate-pages`
 
 **Current value:** 12 pages per workflow
@@ -163,6 +175,22 @@ into the merge gate.
 
 **Proposed decision:** **Keep 10.** Continue disclosing fetch failures and the
 sample cap.
+
+**Approval status:** awaiting owner approval.
+
+### `opt97-dense-lookback`
+
+**Current value:** Three hours before the earliest sampled job creation
+(`collect_runs._OPT97_DENSE_LOOKBACK`, 10,800 seconds in the contract).
+
+**Report statements:** OPT97's dense-load comparison can count earlier
+jobs that are still running when a sampled job enters the queue.
+
+**Reason:** A bounded lookback can include jobs already holding a slot
+without turning each queue cohort into an unbounded run-list walk.
+
+**Proposed decision:** **Keep three hours** and preserve the existing page
+and job-read caps.
 
 **Approval status:** awaiting owner approval.
 
@@ -577,6 +605,45 @@ support a confident last-finisher ranking.
 **Proposed decision:** **Keep strictly more than 1/2.** The #315 value,
 relanded by #333, remains awaiting owner approval.
 
+### `raw-log-prefetch-window`
+
+**Current value:** 24 raw log payloads at the default fetch width of 12
+(`collect_runs._TEXT_WINDOW`). The runtime window is twice the resolved width
+and follows an operator's fetch-concurrency override. A refill starts once
+the fetched logs still waiting to be read fall to one pool width or fewer
+(`collect_runs._TEXT_LOW_WATER`, 12 by default).
+
+**Report statements:** Every planned job log is still read, so the window
+does not change which log evidence the report cites. It sets how many
+fetched logs wait in memory for the drill-down and cross-run log readers.
+
+**Reason:** Two prefetched payloads per worker keep each refill a full-width
+batch while bounding the memory held by fetched log payloads.
+
+**Proposed decision:** **Keep twice the resolved fetch width**, with 24
+payloads at the default width.
+
+**Approval status:** awaiting owner approval.
+
+### `default-cache-budget`
+
+**Current value:** 10 GiB (`collect_runs._CACHE_DEFAULT_BUDGET_BYTES`).
+
+**Report statements:** The budget check of the cache sizing guard on OPT4,
+OPT6, OPT9, OPT61, OPT62, OPT96 and OPT101 findings: whether the proposed
+cache copies fit beside measured repository cache usage, and whether usage
+is already at 90% of the budget.
+
+**Reason:** GitHub's default repository cache limit is 10 GB, and a limit an
+owner has raised is admin-only and unreadable to the audit. When measured
+usage is more than 10% above the default, the guard reports the limit as
+unknown and does not apply the default.
+
+**Proposed decision:** **Keep 10 GiB as the fallback**, subject to the existing
+quota-uncertainty guard.
+
+**Approval status:** awaiting owner approval.
+
 ## Finding thresholds and caps
 
 ### `default-branch-batching-window`
@@ -674,6 +741,12 @@ self-skip floor, `_NOOP_FLOOR_S`), and at least 3 such runs must be priced
 before its runner-minute saving is credited; OPT116: OPT84's 20 seconds and
 15% of the pole for a measured schema build, and a 20-second span before a
 fully timed setup step whose segment cannot be measured gets its withheld leaf;
+OPT117: the polling step must exceed 50% of the job (`DOMINANT_WAIT_SHARE`) in
+a majority of matching timed
+occurrences, at least 3 paired job and step timings (`MIN_MEASURED_RUNS`) are
+needed before its runner-minute saving is modeled, and at most 4 uncached failed
+attempts per workflow (`MAX_FAILURE_JOB_PROBES`) are fetched for timeout
+evidence;
 `vitest-jsdom-css-parse`: at least 100 full-line `Could not parse CSS
 stylesheet` errors in one tests-dominated vitest run whose wall is at least 15
 seconds.
@@ -797,16 +870,32 @@ findings by wall-clock seconds saved per added runner-minute.**
 **Current value:** 12 rows each for Also noticed, promoted runner-minute findings,
 and the cost spine (`_ALSO_NOTICED_CAP`, `_TIER2_CAP`,
 `_RUNNER_MINUTE_SPINE_CAP`), the top 5 cost rows considered for unexplained
-spend (`_UNEXPLAINED_SPEND_TOP_N`), and 5 displayed withheld job names
-(`_WITHHELD_JOBS_SHOWN`).
+spend (`_UNEXPLAINED_SPEND_TOP_N`), 5 displayed withheld job names
+(`_WITHHELD_JOBS_SHOWN`), and 12 per-check PR gate coverage rows, most often
+last first (`_GATE_COVERAGE_ROWS_CAP`, #544).
 
 **Report statements:** visible row counts and every "+N more" disclosure.
 
 **Reason:** Twelve keeps each secondary section scannable while the hidden-row
 count preserves coverage honesty.
 
-**Proposed decision:** **Keep 12 / 12 / 12 / 5 / 5.** A cap may hide rows, never erase
+**Proposed decision:** **Keep 12 / 12 / 12 / 5 / 5 / 12.** A cap may hide rows, never erase
 them from findings or omit the hidden count.
+
+**Approval status:** awaiting owner approval.
+
+### `required-check-ladder`
+
+**Current value:** Three rows. Flag the first two as near-tied when their gap is
+below the greater of 10 seconds or 10% of the first check's median finish.
+
+**Report statements:** Median finish order, the near-tie notice and the share of
+matched PRs on which each check finished last. Co-last checks share credit.
+
+**Reason:** A small gap makes the next required check a likely constraint on the
+first optimization.
+
+**Proposed decision:** Keep three rows and the 10-second or 10% threshold.
 
 **Approval status:** awaiting owner approval.
 
@@ -835,6 +924,25 @@ implementation lands.
 
 ```json report-defaults-contract
 {
+  "raw-log-prefetch-window": {
+    "decision": "raw-log-prefetch-window",
+    "sources": {
+      "collect_runs.py:_TEXT_WINDOW": 24,
+      "collect_runs.py:_TEXT_LOW_WATER": 12
+    }
+  },
+  "default-cache-budget": {
+    "decision": "default-cache-budget",
+    "sources": {
+      "collect_runs.py:_CACHE_DEFAULT_BUDGET_BYTES": {"GiB": 10}
+    }
+  },
+  "opt97-dense-lookback": {
+    "decision": "opt97-dense-lookback",
+    "sources": {
+      "collect_runs.py:_OPT97_DENSE_LOOKBACK": 10800
+    }
+  },
   "account-weekly-paired-minimum": {
     "decision": "account-weekly-paired-minimum",
     "sources": {
@@ -977,6 +1085,17 @@ implementation lands.
     "decision": "minimum-timed-runs",
     "sources": {
       "collect_runs.py:_MIN_TIMED_RUNS": 3
+    }
+  },
+  "required-check-ladder": {
+    "decision": "required-check-ladder",
+    "sources": {
+      "joint_scenario.py:REQUIRED_LADDER_MAX_CHECKS": 3,
+      "joint_scenario.py:REQUIRED_LADDER_TIE_MIN_S": 10,
+      "joint_scenario.py:REQUIRED_LADDER_TIE_FRACTION": 0.10,
+      "verify_report.py:_VR_REQUIRED_LADDER_MAX_CHECKS": 3,
+      "verify_report.py:_VR_REQUIRED_LADDER_TIE_MIN_S": 10,
+      "verify_report.py:_VR_REQUIRED_LADDER_TIE_FRACTION": 0.10
     }
   },
   "opt25-universal-housekeeping": {
@@ -1141,7 +1260,9 @@ implementation lands.
   "pr-sample-span": {
     "decision": "pr-gate-span",
     "sources": {
-      "pr_sample_contract.py:PR_SAMPLE_MIN_DISTINCT_DAYS": 5
+      "gate_frequency_contract.py:GATE_SHORT_SAMPLE_DAYS": 3,
+      "pr_sample_contract.py:PR_SAMPLE_MIN_DISTINCT_DAYS": 5,
+      "verify_report.py:_VR_GATE_SHORT_SAMPLE_DAYS": 3
     }
   },
   "pr-sample-target": {
@@ -1165,6 +1286,7 @@ implementation lands.
     },
     "sources": {
       "collect_runs.py:_POLE_RECUR_FLOOR": 2,
+      "verify_report.py:_VR_GATE_MIN_COUNT_FOR_RANKING": 5,
       "verify_report.py:_VR_POLE_RECUR_FLOOR": 2
     }
   },
@@ -1209,10 +1331,12 @@ implementation lands.
     "decision": "rendered-row-caps",
     "sources": {
       "blocking_path.py:_ALSO_NOTICED_CAP": 12,
+      "blocking_path.py:_GATE_COVERAGE_ROWS_CAP": 12,
       "blocking_path.py:_RUNNER_MINUTE_SPINE_CAP": 12,
       "blocking_path.py:_TIER2_CAP": 12,
       "blocking_path.py:_UNEXPLAINED_SPEND_TOP_N": 5,
       "blocking_path.py:_WITHHELD_JOBS_SHOWN": 5,
+      "verify_report.py:_VR_GATE_COVERAGE_ROWS_CAP": 12,
       "verify_report.py:_VR_RUNNER_MINUTE_SPINE_CAP": 12,
       "verify_report.py:_VR_TIER2_CAP": 12,
       "verify_report.py:_VR_UNEXPLAINED_SPEND_TOP_N": 5,
