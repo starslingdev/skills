@@ -1,0 +1,1 @@
+- **2026-12-18** — Surface ESLint and single-threaded native Oxlint rules that account for at least half of a captured lint step, with a profiling recipe and no credited saving (#630).
