@@ -439,9 +439,14 @@ def _main(argv: list[str] | None, cleanup: list) -> int:
         "--verify-cache-sensitive", action="store_true",
         help="Use three distinct default-branch pushes instead of warm reruns.")
     parser.add_argument(
+        "--verify-default-branch-cache", action="store_true",
+        help="Defer a cache available only through the default branch until after merge.")
+    parser.add_argument(
         "--verify-waterfall", type=Path,
         help="Emit a PR waterfall after verification with these JSON window options.")
     args = parser.parse_args(argv)
+    if args.verify_default_branch_cache and not args.verify_branch:
+        parser.error("--verify-default-branch-cache requires --verify-branch")
     waterfall = None
     if args.verify_waterfall:
         from pr_waterfall import waterfall_options
@@ -589,6 +594,7 @@ def _main(argv: list[str] | None, cleanup: list) -> int:
             changed_files=list(args.verify_changed_file),
             cache_sensitive=bool(args.verify_cache_sensitive),
             **({"waterfall": waterfall} if waterfall is not None else {}),
+            **({"default_branch_cache": True} if args.verify_default_branch_cache else {}),
         )
         if account_weekly is not None:
             result["account_weekly"] = account_weekly

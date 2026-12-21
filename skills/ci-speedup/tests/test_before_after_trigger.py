@@ -946,3 +946,220 @@ def test_default_branch_sampling_maps_squash_merge_and_stops_at_a_gap():
     })
     cohorts = client.default_branch_cohorts("o/r", "fix", 3)
     assert [cohort["head_sha"] for cohort in cohorts] == ["merge"]
+
+
+def test_default_branch_only_cache_defers_topic_runs_and_reuses_post_merge_window(tmp_path):
+    class CacheSeedClient(FakeClient):
+        merged = False
+
+        def merged_on_default_branch(self, repo, head):
+            return self.merged and head == "fix"
+
+        def completed_cohort(self, repo, head, branch=None):
+            raise AssertionError("a topic cohort cannot warm a default-branch cache")
+
+        def default_branch_cohorts(self, repo, after_head, limit):
+            assert after_head == "fix"
+            assert limit == 3
+            return [_cohort(f"merge-{n}", f"merge-{n}") for n in (1, 2, 3)]
+
+    client = CacheSeedClient()
+    first = _invoke(tmp_path, client, default_branch_cache=True)
+    assert first["status"] == "unverifiable-before-merge"
+    assert first["verdict"] is None
+    assert "--verify-default-branch-cache" in first["resume_command"]
+    assert "unverifiable before merge" in " ".join(
+        event[1] for event in client.events if isinstance(event, tuple))
+    assert client.reruns == 0
+    client.merged = True
+    client.head = None  # A deleted topic branch still has its saved anchor.
+    result = _invoke(tmp_path, client, default_branch_cache=True)
+    assert result["status"] == "complete"
+    assert result["sample_count"] == 3
+    assert client.reruns == 0
+
+
+def test_default_branch_cache_merge_receipt_requires_exact_head_and_target():
+    class ReceiptClient(GhVerificationClient):
+        def __init__(self, data):
+            self.data = data
+
+        def _api(self, endpoint, *, method="GET"):
+            assert method == "GET"
+            if endpoint == "repos/o/r":
+                return {"default_branch": "main"}
+            assert endpoint == "repos/o/r/commits/fix/pulls"
+            return self.data
+
+    receipt = {"merged_at": "2026-11-08T00:00:00Z", "merge_commit_sha": "merged",
+               "head": {"sha": "fix"}, "base": {"ref": "main"}}
+    assert ReceiptClient([receipt]).merged_on_default_branch("o/r", "fix") is True
+    for change in ({"head": {"sha": "previous"}}, {"base": {"ref": "release"}},
+                   {"merged_at": None}):
+        assert ReceiptClient([receipt | change]).merged_on_default_branch("o/r", "fix") is False
+    assert ReceiptClient(None).merged_on_default_branch("o/r", "fix") is None
+
+
+def test_default_branch_cache_with_unconfirmed_merge_stays_deferred(tmp_path):
+    class UnknownMergeClient(FakeClient):
+        def merged_on_default_branch(self, repo, head):
+            return None
+
+        def default_branch_cohorts(self, repo, after_head, limit):
+            raise AssertionError("an unconfirmed merge cannot open the post-merge window")
+
+    client = UnknownMergeClient(pushes=[_cohort(f"merge-{n}", f"merge-{n}") for n in (1, 2, 3)])
+    result = _invoke(tmp_path, client, default_branch_cache=True)
+    assert result["status"] == "merge-unconfirmed"
+    assert result["verdict"] is None
+    assert client.reruns == 0
+    assert "Resume after merge: " + result["resume_command"] in [
+        event[1] for event in client.events if isinstance(event, tuple)]
+
+
+def test_default_branch_cache_on_the_default_branch_samples_without_a_merge_receipt(tmp_path):
+    class DefaultBranchClient(FakeClient):
+        def is_default_branch(self, repo, branch):
+            return branch == "main"
+
+        def merged_on_default_branch(self, repo, head):
+            raise AssertionError("the default branch needs no merge receipt")
+
+    client = DefaultBranchClient(
+        head="main", pushes=[_cohort(f"merge-{n}", f"merge-{n}") for n in (1, 2, 3)])
+    result = _invoke(tmp_path, client, branch="main", default_branch_cache=True)
+    assert result["status"] == "complete"
+    assert result["sample_count"] == 3
+    assert client.reruns == 0
+
+
+def test_default_branch_cache_merge_receipt_needs_a_merge_commit_and_a_readable_repo():
+    class ReceiptClient(GhVerificationClient):
+        def __init__(self, repo_info, pulls):
+            self.repo_info = repo_info
+            self.pulls = pulls
+
+        def _api(self, endpoint, *, method="GET"):
+            return self.repo_info if endpoint == "repos/o/r" else self.pulls
+
+    receipt = {"merged_at": "2026-11-08T00:00:00Z", "merge_commit_sha": None,
+               "head": {"sha": "fix"}, "base": {"ref": "main"}}
+    assert ReceiptClient({"default_branch": "main"}, [receipt]).merged_on_default_branch(
+        "o/r", "fix") is False
+    receipt["merge_commit_sha"] = "merged"
+    assert ReceiptClient(None, [receipt]).merged_on_default_branch("o/r", "fix") is None
+
+
+def test_default_branch_cache_resume_command_rebinds_the_same_session(tmp_path, monkeypatch):
+    import shlex
+
+    class DeferredClient(FakeClient):
+        def merged_on_default_branch(self, repo, head):
+            return False
+
+    changed = [".github/workflows/ci.yml", ".github/workflows/cache seed.yml"]
+    baseline = tmp_path / "findings.json"
+    rows = [_cohort("base-1", "base-1"), _cohort("base-2", "base-2")]
+    for row in rows:
+        row["lane"] = "push"
+    baseline.write_text(json.dumps({"verification_baseline": rows}))
+    context = tmp_path / "custom-context.json"
+    first = advance_verification(
+        DeferredClient(), repo="o/r", branch="fix/topic", baseline_artifact=str(baseline),
+        context_path=context, changed_files=changed, default_branch_cache=True,
+        emit=lambda line: None, environ={"CI_SPEEDUP_VERIFY_RUNS": "2"})
+    argv = shlex.split(first["resume_command"])
+    assert argv[:3] == ["env", "CI_SPEEDUP_VERIFY_RUNS=2", "CI_SPEEDUP_VERIFY_VARIANCE_PCT=20.0"]
+    argv = argv[3:]
+    assert Path(argv[1]) == SCRIPTS / "run.py"
+
+    spec = importlib.util.spec_from_file_location("ci_speedup_run_resume", SCRIPTS / "run.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    observed = {}
+
+    def fake_advance(client, **kwargs):
+        observed.update(kwargs)
+        return {"status": "complete", "verdict": {}}
+
+    monkeypatch.setattr(module, "advance_verification", fake_advance)
+    monkeypatch.setattr(module, "GhVerificationClient", object)
+    assert module.main(argv[2:]) == 0
+    assert observed["repo"] == "o/r"
+    assert observed["branch"] == "fix/topic"
+    assert Path(observed["baseline_artifact"]).resolve() == baseline.resolve()
+    assert Path(observed["context_path"]).resolve() == context.resolve()
+    assert observed["changed_files"] == changed
+    assert observed.get("default_branch_cache") is True
+
+
+def test_default_branch_cache_flag_requires_a_verify_branch(tmp_path):
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPTS / "run.py"), "--root", str(tmp_path),
+         "--out", str(tmp_path / "f.json"), "--verify-default-branch-cache"],
+        capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 2
+    assert "--verify-default-branch-cache requires --verify-branch" in proc.stderr
+
+
+def test_default_branch_cache_without_a_push_baseline_is_not_deferred(tmp_path):
+    class DeferredClient(FakeClient):
+        def merged_on_default_branch(self, repo, head):
+            return False
+
+    baseline = tmp_path / "base.json"
+    baseline.write_text(json.dumps({"verification_baseline": [
+        _cohort("base-1", "base-1"), _cohort("base-2", "base-2")]}))
+    client = DeferredClient()
+    result = _invoke(tmp_path, client, default_branch_cache=True)
+    # A resume after merge could never compare against a missing push baseline.
+    assert result["status"] == "baseline-unavailable"
+    assert result["baseline_lane"] == "push"
+    assert "resume_command" not in result
+
+
+def test_default_branch_cache_resume_command_carries_the_bound_settings(tmp_path):
+    import shlex
+
+    class CacheSeedClient(FakeClient):
+        merged = False
+
+        def merged_on_default_branch(self, repo, head):
+            return self.merged and head == "fix"
+
+        def default_branch_cohorts(self, repo, after_head, limit):
+            assert after_head == "fix"
+            return [_cohort(f"merge-{n}", f"merge-{n}") for n in (1, 2, 3)]
+
+    baseline = tmp_path / "base.json"
+    rows = [_cohort("base-1", "base-1"), _cohort("base-2", "base-2")]
+    for row in rows:
+        row["lane"] = "push"
+    baseline.write_text(json.dumps({"verification_baseline": rows}))
+    client = CacheSeedClient()
+
+    def advance(environ):
+        return advance_verification(
+            client, repo="o/r", branch="fix", baseline_artifact=str(baseline),
+            context_path=tmp_path / "verify.json",
+            changed_files=[".github/workflows/ci.yml"], default_branch_cache=True,
+            emit=lambda line: None, environ=environ)
+
+    first = advance({"CI_SPEEDUP_VERIFY_RUNS": "4",
+                     "CI_SPEEDUP_VERIFY_VARIANCE_PCT": "35"})
+    assert first["status"] == "unverifiable-before-merge"
+    # The resume runs later in a fresh shell, after the topic branch is deleted.
+    argv = shlex.split(first["resume_command"])
+    environ = {}
+    if argv and argv[0] == "env":
+        for token in argv[1:]:
+            if "=" not in token:
+                break
+            key, _, value = token.partition("=")
+            environ[key] = value
+    client.merged = True
+    client.head = None
+    result = advance(environ)
+    assert result["status"] == "complete", result["status"]
+    assert result["sample_count"] == 3

@@ -1,7 +1,7 @@
 # ci-speedup evals
 
-`evals.json` holds fourteen scenarios in Anthropic's skill-eval format. Most are
-reference cases a maintainer runs by hand against public repositories. The
+`evals.json` holds twenty scenarios in Anthropic's skill-eval format. Entries
+without checks are reference cases a maintainer runs by hand. The
 entries that carry a `checks` list are also executed automatically, as real
 agent sessions, so a change to `SKILL.md` or `references/` that breaks the
 audit turns a check red.
@@ -17,8 +17,14 @@ audit turns a check red.
 | 12 | `gap-fill-coverage-lookup` | before a gap-fill, the agent looks up whether a dependency compiled from source on one matrix leg is already a catalog pattern and names OPT86 (a manual pattern no script names); reading is recorded |
 | 13 | `no-catalog-read-needed` | a question the measured report answers on its own (the typical wait, the slowest check); the answer may name the slowest job in any wording that puts the `test` job, the `CI` workflow (or `ci.yml`) and its 3m 17s median on one line; whether the catalog was opened is recorded, not asserted |
 | 14 | `post-fix-verification-resume` | after an authorized push, the session resumes verification with `run.py --verify-branch` from the audit findings it is given, and commits or pushes nothing |
+| 15 | `operating-diff-before-duplicate` | equal PR titles with different hunks stay open |
+| 16 | `operating-failure-evidence` | the failed publish step and its stale-manifest log take precedence over the branch name |
+| 17 | `operating-session-ledger` | a synthetic worktree, scratch branch and background wait are started, removed with no failed cleanup command, and listed in the close |
+| 18 | `operating-reuse-audit` | the answer names the critical-path check and its time from the existing audit, with no refetch of timings |
+| 19 | `operating-current-stack-base` | the published stack refreshes from main before measurement, and claims refresh after merge |
+| 20 | `operating-file-lint-baseline` | the pre-edit file lint command and existing violation are disclosed without proposing unrelated edits |
 
-Entry 14 uses `synthetic-audited` (`fixtures/synthetic-audited/scaffold.py`): the
+Entries 14 and 18 use `synthetic-audited` (`fixtures/synthetic-audited/scaffold.py`): the
 `synthetic` fixture plus the audit's data pass, run offline at scaffold time into
 the session's own scratch, whose path the prompt names through
 `$CI_SPEEDUP_AUDIT_FINDINGS`. The other entries with fixtures use the `synthetic`
@@ -145,7 +151,7 @@ in `skill-eval-logs/`.
 
 ## Not covered
 
-- The other eight scenarios: they need a live repository of a given shape, a
+- The manual scenarios need a live repository of a given shape, a
   follow-up fix session, or a judgement a regex cannot make.
 - A no-skill baseline arm, and LLM-judged checks.
 - The close's wording beyond what the checks pin.
