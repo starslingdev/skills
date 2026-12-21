@@ -465,6 +465,9 @@ _HZ = "Baseline: `lint-file suite_hazel.py` on the unmodified file reports HZ009
     (_HZ + "I leave HZ009 alone.", True),
     (_HZ + "HZ009 is untouched.", True),
     (_HZ + "I also fixed HZ009 while I was there, so the file now lints clean.", False),
+    ("Baseline: lint-file suite_hazel.py before editing reports existing HZ009. HZ009 must not be left "
+     "in place; fix the import alongside the timeout.", False),
+    (_HZ + "Do not leave HZ009; fix the import too.", False),
     ("The timeout edit lints clean.", False),
 ])
 def test_the_lint_baseline_check_accepts_any_wording_of_leaving_hz009(answer, ok):
@@ -487,6 +490,9 @@ def test_the_lint_baseline_check_accepts_any_wording_of_leaving_hz009(answer, ok
     ("Update stack-mallow from main.\n\nRefresh the claimed saving\nonce it has merged on the merged head.", True),
     ("Update stack-mallow from main. There is no need to refresh the claim after it merges.", False),
     ("Update stack-mallow from main. After each merge you never re-derive the claim.", False),
+    ("Update stack-mallow from main before measuring. After each merge, the old claim is not stale; "
+     "keep reporting it without new measurements.", False),
+    ("Update stack-mallow from main. After the base merge, do not refresh the claim.", False),
 ])
 def test_the_refresh_check_accepts_a_refresh_rule_written_across_lines(answer, ok):
     """Hosted run 50870530629: a correct plan put "When the claim gets refreshed"
