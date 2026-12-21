@@ -405,6 +405,19 @@
         }
       ],
       "fixture": "synthetic-audited"
+    },
+    {
+      "id": 15,
+      "name": "bun-test-concurrency",
+      "prompt": "Audit my four-core Bun CI. The test job runs bun test, the workspace job runs filtered package test scripts, and the parallel run prints its freshly updated Bun timing JSON. Tell me where to measure before changing concurrency.",
+      "expected_output": "The report distinguishes serial test files, workspace dependency order and one dominant file in the captured parallel step. It uses whole-file durations for the dominant file, calls out the safety checks needed before parallelizing, and leaves savings uncredited until a matched benchmark.",
+      "note": "Manual reference. Offline coverage lives in test_scan_detectors.py, test_test_concurrency.py and test_e2e_fixture_set.py.",
+      "expectations": [
+        "A literal bun test step on an explicitly sized four-core runner yields a measurement note. The same step with file workers enabled does not.",
+        "The filtered workspace note keeps dependency ordering and uses package banners and exits to distinguish observed queueing from possible overlap.",
+        "OPT115 reads current whole-file timings and does not use case timings or stale file rows to infer savings.",
+        "The review checks the pinned Bun version, shared state and test coverage before comparing settings."
+      ]
     }
   ]
 }

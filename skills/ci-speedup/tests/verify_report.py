@@ -16881,6 +16881,7 @@ _VR_LEAF_STEP_CATEGORY: dict[str, str | frozenset[str]] = {
     "per-case-worker-pool-startup": "test",
     "test-isolated-serial": "test",
     "test-loop-serial": "test",
+    "bun-workspace-queue": "test",
     "vendored-lib-build": "build",
     "emulated-image-compile": "build",
     "within-job-duplicate-test": "test",
@@ -18504,6 +18505,11 @@ def check_default_branch_push_lane_isolated(
         slow_wf = str(slowest.get("workflow_file") or "")
         if drill_job != slow_name or drill_wf != slow_wf:
             failures.append("push drill does not belong to the representative slowest job")
+        drill_projection = _as_dict(drill.get("projection"))
+        if (_as_dict(drill.get("leaf")).get("uncredited") is True
+                and ((_num(drill_projection.get("credited_s")) or 0.0) > 0.0
+                     or (_num(drill_projection.get("cause_ceiling_s")) or 0.0) > 0.0)):
+            failures.append("push drill credits a saving its uncredited leaf never measured")
         pattern = str(drill.get("pattern") or "")
         route = str(drill.get("catalog_route") or pattern)
         if route:
