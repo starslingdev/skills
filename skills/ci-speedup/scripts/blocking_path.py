@@ -124,6 +124,7 @@ _TOP_WORKFLOWS = 5  # render the long pole of this many distinct workflows (matc
 _ALSO_NOTICED_CAP = 12  # max residual hygiene patterns shown in the "Also noticed" appendix
 _TIER2_CAP = 12  # max promoted runner-minute findings shown before the residual appendix
 _RUNNER_MINUTE_SPINE_CAP = 12  # max cost-spine rows rendered before a hidden-row disclosure
+_GATE_COVERAGE_ROWS_CAP = 12  # max per-check gate coverage rows before a hidden-row disclosure
 _UNEXPLAINED_SPEND_TOP_N = 5
 # One-line workflow/job/step hierarchy glossary, rendered ONCE under the Long pole
 # map heading (issue #96). Presentation-only; ASCII punctuation (no typographic dashes).
@@ -973,7 +974,8 @@ def _floor_note(pole: dict[str, Any],
     exact_floor = pole.get("_per_pr_floor")
     if (isinstance(exact_floor, dict) and pole_p > 0
             and exact_floor.get("completion_known") is True):
-        exact_max = max(_num(exact_floor.get("max_saving_s")) or 0.0, 0.0)
+        exact_max = _required_ladder_capped(
+            pole, max(_num(exact_floor.get("max_saving_s")) or 0.0, 0.0))
         has_unknown = int(exact_floor.get("unknown_n") or 0) > 0
         # An aggregate sibling can be slower while this pole still gates a
         # subset of sampled PRs. Preserve that measured split instead of
@@ -1046,7 +1048,9 @@ def _floor_note(pole: dict[str, Any],
             f"chain wait; {cap_via} caps it there, below which further savings are "
             "runner-minutes, not wall-clock."
             + _recoverable_reconciliation(win, _tw) + floor_line, ""]
-    addr_leg = max(pole_p - binding_s, 0.0)
+    addr_leg = _required_ladder_capped(pole, max(pole_p - binding_s, 0.0))
+    if addr_leg <= 0:
+        return []
     split_note = _per_pr_split_note(addr_leg)
     # If the BINDING floor is a check with no workflow file (managed/external) sitting ABOVE the
     # highest file-backed floor we could name, the gate does NOT drop to that file check — it
@@ -1480,8 +1484,21 @@ def _check_step_collision(pole: dict[str, Any],
     return "", ""
 
 
+def _required_ladder_capped(pole: dict[str, Any], saving_s: float) -> float:
+    """`saving_s` capped by the required-check ladder's single-check limit, which
+    render() stashes on the pole when the required checks are independent."""
+    cap = _num(pole.get("_required_ladder_cap"))
+    return saving_s if cap is None else max(min(saving_s, cap), 0.0)
+
+
 def _pole_addressable(pole: dict[str, Any],
                       candidates: list[dict[str, Any]]) -> float:
+    """The required-check ladder caps `_pole_addressable_uncapped`, like `_floor_note`."""
+    return _required_ladder_capped(pole, _pole_addressable_uncapped(pole, candidates))
+
+
+def _pole_addressable_uncapped(pole: dict[str, Any],
+                               candidates: list[dict[str, Any]]) -> float:
     """The biggest WALL-CLOCK win the executive-summary headline credits to fixing this
     pole, in seconds. The headline names ONE check ("the slowest fixable check"), so the
     figure is the CONSERVATIVE single-check floor — the headroom down to the actual
@@ -6441,7 +6458,8 @@ def _build_agent_prompt(leaf: dict[str, Any] | None, pole: dict[str, Any],
                         *, cs: "claims.ClaimSet | None" = None,
                         cross_run_rendered: bool = False,
                         opt79: list[dict[str, Any]] | None = None,
-                        opt82: list[dict[str, Any]] | None = None) -> str:
+                        opt82: list[dict[str, Any]] | None = None,
+                        opt123: bool = False) -> str:
     """Assemble the per-pole agent prompt from the MEASURED context + the per-cause
     static block. Self-contained: pasted alone it gives the agent the gate, the
     drill, the cause + verbatim evidence, the addressable wall-clock ceiling, where
@@ -6458,7 +6476,7 @@ def _build_agent_prompt(leaf: dict[str, Any] | None, pole: dict[str, Any],
         return _build_generic_agent_prompt(
             pole, candidates, run_url, repo, sha, gate_count, npop, timeline,
             structural, data_driven, cs=cs, cross_run_rendered=cross_run_rendered,
-            opt79=opt79, opt82=opt82)
+            opt79=opt79, opt82=opt82, opt123=opt123)
     if (str((leaf or {}).get("fix_key") or "") == "buildx-no-cache"
             and (leaf or {}).get("whole_context_before_slowest") is True):
         meta.update({
@@ -6637,7 +6655,8 @@ def _build_generic_agent_prompt(pole: dict[str, Any],
                                 *, cs: "claims.ClaimSet | None" = None,
                                 cross_run_rendered: bool = False,
                                 opt79: list[dict[str, Any]] | None = None,
-                                opt82: list[dict[str, Any]] | None = None) -> str:
+                                opt82: list[dict[str, Any]] | None = None,
+                                opt123: bool = False) -> str:
     """The hand-off for a pole with no log-level catalog detector match: ci-speedup
     measured WHERE the time goes (the gate, the dominant step + its share) but no log
     detector named the sub-cause, so it points the agent at that step to investigate -
@@ -6755,6 +6774,11 @@ def _build_generic_agent_prompt(pole: dict[str, Any],
                 "prescribe the fix - a catalog pattern (OPT82, lint builds the "
                 "whole type graph; uncredited) matched this pole's lint step (see its card in the **Also "
                 "noticed** section below for the rules, the benchmark and the ledger).")
+    elif opt123:
+        lead = ("ci-speedup measured where the time goes below but does NOT "
+                "prescribe the fix - a catalog observation (OPT123, one lint rule "
+                "dominates the captured step; uncredited) matched this pole's lint step "
+                "(see its **Catalog observation - OPT123** block above).")
     else:
         lead = ("starslingdev/ci-speedup measured where the time goes below but does NOT "
                 "prescribe the fix - and for this job its detectors found no known "
@@ -6853,7 +6877,14 @@ def _build_generic_agent_prompt(pole: dict[str, Any],
                 "rules, the benchmark to run first and the rule ledger to keep. It is "
                 "uncredited, so no saving is stated for it; benchmark before changing "
                 "anything.", ""]
-    if not struct_pats and not dd_pats and not opt79 and not opt82:
+    if opt123:
+        out += ["CATALOG OBSERVATION MATCHED (UNCREDITED)",
+                "- OPT123 (one lint rule dominates the captured step) matched this "
+                "pole's lint step - see its **Catalog observation - OPT123** block above "
+                "for the rule and its measured share of the step. It is uncredited, so no "
+                "saving is stated for it; profile the rule and remeasure the step before "
+                "changing anything.", ""]
+    if not struct_pats and not dd_pats and not opt79 and not opt82 and not opt123:
         out += ["NO CATALOG PATTERN MATCHED",
                 "- ci-speedup's detector set didn't recognize this job's stack, so there "
                 f"is no named sub-cause. The step above is the load-bearing one; {log_ref} "
@@ -7183,6 +7214,10 @@ def _emit_gantt(out: list[str], steps: list[dict[str, Any]], total: float,
 _OPT82_POLE_POINTER = ("(no log-level detector fired, but a **catalog pattern** (OPT82, "
                        "lint builds the whole type graph; uncredited) matched this pole's "
                        "lint step - see its card in the **Also noticed** section below.)")
+_OPT123_POLE_POINTER = ("(no log-level detector fired, but a **catalog observation** (OPT123, "
+                        "one lint rule dominates the captured step; uncredited) matched this "
+                        "pole's lint step - see its **Catalog observation - OPT123** block "
+                        "above.)")
 
 
 def _stamp_job_matches(row: dict[str, Any], targets: list[str]) -> bool:
@@ -7355,6 +7390,7 @@ def _pole_waterfall_body(pole: dict[str, Any], leaf: dict[str, Any] | None,
                      data_driven_patterns: "tuple[str, ...] | list[str]" = (),
                      opt79_present: bool = False,
                      opt82_present: bool = False,
+                     opt123_present: bool = False,
                      steps_overlap: "str | None" = None,
                      steps_dropped: bool = False,
                      generic_structural: "tuple[str, ...]" = ()) -> list[str]:
@@ -7541,6 +7577,8 @@ def _pole_waterfall_body(pole: dict[str, Any], leaf: dict[str, Any] | None,
             # OPT82 on this pole's lint job (`_opt82_pole_for`) - a catalog match at
             # any size; its card renders in Also noticed.
             lines += ["", "   " + _OPT82_POLE_POINTER]
+        elif log_present and leaf is None and opt123_present:
+            lines += ["", "   " + _OPT123_POLE_POINTER]
         elif log_present and leaf is None:
             # A log WAS captured but no detector recognized it - surface that loudly
             # rather than silently showing the timeline with no drill (a missed root
@@ -7609,6 +7647,8 @@ def _pole_waterfall_body(pole: dict[str, Any], leaf: dict[str, Any] | None,
                       "pole - see its **Measured cache cost** block below.)"]
         elif opt82_present and leaf is None:
             lines += ["", _OPT82_POLE_POINTER]
+        elif opt123_present and leaf is None:
+            lines += ["", _OPT123_POLE_POINTER]
         elif not log_present:
             _target = "this job" if steps_dropped else f"`{dom}`"
             lines += ["", f"(no captured log for this job — run with `--log "
@@ -7850,6 +7890,69 @@ def _configured_empty_protection_line(doc: dict[str, Any]) -> str:
         "(observed), not a merge requirement.")
 
 
+def _gate_window_span(elapsed_s: float) -> str:
+    days = elapsed_s / (24 * 60 * 60)
+    return (f"{days * 24:.1f} hours" if days < 1
+            else f"{math.floor(days * 10) / 10:.1f} days")
+
+
+def _gate_sample_window_note(cp: dict[str, Any]) -> str:
+    """Warn on the data-basis row when the retained PR gate sample is short.
+
+    The window is the time between the earliest and latest trigger times of the
+    sampled PR commits' newest completed PR runs (`sample_span_first` to
+    `sample_span_last`), so the sentence names exactly those runs."""
+    coverage = _as_dict(cp.get("gate_sample_coverage"))
+    elapsed = _num(coverage.get("elapsed_s"))
+    short_days = _num(coverage.get("short_window_days"))
+    if elapsed is None or elapsed < 0 or not short_days:
+        return ""
+    if elapsed / (24 * 60 * 60) >= short_days:
+        return ""
+    return (" — ⚠️ **Short sample window:** the newest PR runs on the sampled commits "
+            f"were triggered within {_gate_window_span(elapsed)} of one another, under "
+            f"{_count_noun(int(short_days), 'day')}. The gate frequencies describe "
+            "that window only.")
+
+
+def _gate_check_sample_table(cp: dict[str, Any]) -> list[str]:
+    """Per-check coverage: how often each gating check finished last, and on how
+    many sampled PR commits it ran at all. Most-often-last first, capped at
+    `_GATE_COVERAGE_ROWS_CAP` rows with the hidden count disclosed."""
+    if not cp.get("gate_sample_coverage"):
+        return []
+    total = cp.get("check_present_n_pr")
+    minimum = cp.get("gate_min_count_for_ranking")
+    if type(total) is not int or total <= 0 or type(minimum) is not int or minimum <= 0:
+        return []
+    eligible = []
+    for check in cp.get("checks") or []:
+        if check.get("required_reachable") is False:
+            continue
+        present = check.get("present_on")
+        last = check.get("pole_n")
+        if (type(present) is not int or type(last) is not int
+                or not 0 <= last <= present <= total):
+            continue
+        eligible.append((check, present, last))
+    if not eligible:
+        return []
+    eligible.sort(key=lambda row: -row[2])
+    rows = []
+    for check, present, last in eligible[:_GATE_COVERAGE_ROWS_CAP]:
+        label = _flatten_cell(_clean_label(str(check.get("name") or "")))
+        confidence = (f"low confidence: ran on fewer than {minimum} commits"
+                      if present < minimum else "")
+        rows.append(f"> | `{label}` | {last / total:.0%} ({last}/{total}) "
+                    f"| {present}/{total} | {confidence} |")
+    hidden = len(eligible) - len(rows)
+    tail = ([f"> _+{_count_noun(hidden, 'more check')} not shown; "
+             "each finished last no more often than the rows above._"]
+            if hidden else [])
+    return [">", "> | Check | Finishes last | Sampled PR commits that ran it | Coverage |",
+            "> | --- | ---: | ---: | --- |", *rows, *([">"] + tail if tail else []), ">"]
+
+
 def _provenance_block(doc: dict[str, Any], repo: str, captured_at: str) -> list[str]:
     """Spell out WHERE the numbers come from: levels 1–2 are P50 from the committed
     ci-speedup audit (its own sample size + window + gate-sample completeness);
@@ -8034,6 +8137,7 @@ def _provenance_block(doc: dict[str, Any], repo: str, captured_at: str) -> list[
                  "full required suite, so it spans more PRs than the kept count alone "
                  "suggests")
     out.append(gate + ".")
+    out.extend(_gate_check_sample_table(cp))
     if len(_pv_modal) >= 2:
         _pv_label = " → ".join(f"`{m}`" for m in _pv_modal)
         out.append(f"> - **Gate chain:** the headline gate is the {_pv_label} "
@@ -8114,6 +8218,9 @@ def _provenance_block(doc: dict[str, Any], repo: str, captured_at: str) -> list[
     # above: when the spine was scoped to the merge-blocking (required-reachable) checks,
     # name what was set aside so a slow-but-non-gating check isn't silently absent.
     dropped_nr = cp.get("dropped_non_required_checks") or []
+    if ladder := cp.get("required_check_ladder"):
+        named_late = {row["check"] for row in ladder.get("late_optional") or []}
+        dropped_nr = [name for name in dropped_nr if name not in named_late]
     if dropped_nr:
         shown = ", ".join(f"`{_clean_label(n)}`" for n in dropped_nr[:4])
         more = f" +{len(dropped_nr) - 4} more" if len(dropped_nr) > 4 else ""
@@ -10340,7 +10447,8 @@ def _metadata_table(doc: dict[str, Any], repo: str) -> list[str]:
         goal = ""
         if cp.get("sample_min_elapsed_days") is not None:
             goal = f"; minimum elapsed window: {cp['sample_min_elapsed_days']} days"
-        rows.append(("PR gate sample", f"{sample_size}: {reason}{span}{goal}{budget}"))
+        warning = _gate_sample_window_note(cp)
+        rows.append(("PR gate sample", f"{sample_size}: {reason}{span}{goal}{budget}{warning}"))
     if skill.startswith("installed:"):
         # Content-hash provenance for an installed skill copy (issue #2): not a
         # commit, so a plain identity string with NO commit permalink to fabricate.
@@ -15492,6 +15600,54 @@ def _headline_followup_lines(
     ]
 
 
+def _required_ladder_lines(cp: dict[str, Any], findings: list[dict[str, Any]]) -> list[str]:
+    ladder = cp.get("required_check_ladder") or {}
+    checks = ladder.get("checks") or []
+    count = ladder.get("sample_n") or 0
+    if not checks or not count:
+        return []
+    lines = ["", "**Required checks by median finish time**",
+             "",
+             f"Measured from the first required check's start on {count} PR(s) "
+             "that ran every required check.", "",
+             "| Required check | Median finish | Gap to the check above | Last on |",
+             "|---|---:|---:|---:|"]
+    for row in checks:
+        name = _safe_span(_clean_label(row["check"])).replace("|", "&#124;")
+        gap = f'{row["gap_s"]:.1f}s' if row["gap_s"] is not None else "—"
+        lines.append(f'| {name} | {row["median_finish_s"]:.1f}s | {gap} | '
+                     f'{row["last_n"] / count:.0%} |')
+    if ladder.get("tied"):
+        next_check = _safe_span(_clean_label(checks[1]["check"]))
+        lines += ["", f'**Near-tied poles.** {next_check} finishes just '
+                  f'{checks[1]["gap_s"]:.1f}s before the first check at the median.']
+    if late := ladder.get("late_optional"):
+        shown = ", ".join(
+            f'{_safe_span(_clean_label(row["check"]))} '
+            f'(+{row["median_after_required_s"]:.1f}s, {row["observed_n"]} PRs)'
+            for row in late[:4])
+        more = f" and {len(late) - 4} more" if len(late) > 4 else ""
+        lines += ["", f"**Non-required checks that end after the required set:** {shown}{more}."]
+    sized = [finding for finding in findings if finding.get("required_check_saving")
+             and not finding.get("_bmf_held_back") and not finding.get("advisory")]
+    if sized:
+        lines += ["", "**Saving when changing one required check**", ""]
+    for finding in sized:
+        stamp = finding["required_check_saving"]
+        target = _safe_span(_clean_label(stamp["check"]))
+        sibling = _safe_span(_clean_label(stamp["next_check"]))
+        gain = _num(finding.get("wall_clock_p50_s")) or 0.0
+        fid = finding.get("id", "")
+        if not re.fullmatch(r"f[0-9]+", fid):
+            continue
+        title = _safe_span(_clean_label(str(finding.get("title") or finding["pattern"])))
+        lines.append(
+            f"- {title} on {target}. Raw step saving estimate: {stamp['raw_step_s']:.1f}s. "
+            f"Realizable merge-wait saving: {gain:.1f}s. {sibling} sets the "
+            f"{stamp['cap_s']:.1f}s limit. <!-- ci-speedup:required-check-saving {fid} -->")
+    return lines + [""]
+
+
 def _recoverable_reconciliation(ceiling_s: Any, typical_wait_s: Any) -> str:
     """Issue #66 fix 2: a recoverable 'up to ~X' ceiling that EXCEEDS the headline typical
     merge wait is incoherent read alone — a fix cannot give back more than the whole wait a
@@ -16982,6 +17138,8 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         cooccur, gating_n = _pole_cooccurrence(cp, str(p.get("check", "")))
         p["_cooccur"], p["_gating_n"] = cooccur, gating_n
         p["_per_pr_floor"] = _pole_per_pr_floor(cp, str(p.get("check", "")))
+        p["_required_ladder_cap"] = ((cp.get("required_check_ladder") or {}).get(
+            "solo_caps") or {}).get(str(p.get("check", "")))
         _pn = str(p.get("check", ""))
         _pwf = str(p.get("workflow_file") or "")
         _matrix_names = {
@@ -17859,6 +18017,7 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                             top_is_gate=(gate_is_slowest and not chain_active))
     _toc_at = len(out)
     out += _toc_lines
+    out += _required_ladder_lines(cp, all_findings)
     out += _minority_gate_tail_block(cp)
     # The prose provenance ("Where this data comes from") is consolidated into the
     # 🗄️ Data sources section at the foot (owner UX edit 2026-07-19) — no longer emitted
@@ -17877,6 +18036,7 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
     # denominator and therefore cannot crown one.
     pole_log_durations: dict[int, float] = {}
     detector_step_notes: dict[int, dict[str, Any]] = {}
+    lint_rule_notes: dict[int, dict[str, Any]] = {}
     for entry in (doc.get("data_bundle") or {}).get("logs") or []:
         _p = _pole_for_entry(poles, entry)
         _d = _num(entry.get("duration_s"))
@@ -17884,6 +18044,9 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                                or entry.get("detector_step_observation")
                                or entry.get("detector_setup_io_observation")):
             detector_step_notes[id(_p)] = entry
+        if _p is not None and (entry.get("detector_lint_rule_observation")
+                               or entry.get("detector_lint_rule_profile_missing")):
+            lint_rule_notes[id(_p)] = entry
         if _p is not None and _d is not None and _d > 0:
             pole_log_durations[id(_p)] = _d
     # (log_text, leaf, offcat_leaf) for every rendered pole, derived ONCE. The map reads the
@@ -18584,8 +18747,11 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                                          _catalog_anchor(catalog_url, [finding])),
                     ]
                     break
+        _lint_rule_observed = bool(
+            lint_rule_notes.get(id(p), {}).get("detector_lint_rule_observation"))
         _catalog_covered = (_catalog_covered or bool(detector_note.get("detector_withheld_leaf"))
-                            or bool(detector_note.get("detector_step_observation")))
+                            or bool(detector_note.get("detector_step_observation"))
+                            or _lint_rule_observed)
         analysis_was_supplied = owner_key is not None and owner_key in analyses
         offered_analysis = analyses.get(owner_key) if analysis_was_supplied else None
         analysis = None
@@ -18603,7 +18769,8 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
             elif not generic_structural and _catalog_leaf(offcat_leaf) is not None:
                 decline_reason = "a log detector matched a secondary off-category cause"
             elif not generic_structural and (
-                    _opt79_pole_covers(opt79_pole) or opt82_pole or catalog_finding):
+                    _opt79_pole_covers(opt79_pole) or opt82_pole or catalog_finding
+                    or _lint_rule_observed):
                 decline_reason = "a specific catalog finding already names the root cause"
             elif not isinstance(offered_analysis, dict):
                 decline_reason = "the analysis JSON is not an object"
@@ -18761,6 +18928,16 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                 out.append("")
         out += _shard_floor_report_lines(p)
         out += detector_note_lines
+        _lint_rule = lint_rule_notes.get(id(p), {})
+        if _lint_rule.get("detector_lint_rule_observation"):
+            for finding in all_findings:
+                if (finding.get("pattern") == "OPT123"
+                        and finding.get("workflow_file") == _lint_rule.get("workflow_file")
+                        and _lint_rule.get("job") in (finding.get("affected_jobs") or [])):
+                    out += ["**Catalog observation - OPT123**", "",
+                            _flatten_cell(finding["evidence"]),
+                            f"**Catalog fix recipe:** {_catalog_anchor(catalog_url, [finding])}", ""]
+                    break
         if _agg:
             # AGGREGATION GATE (issue #1): the section ENDS at the honest pointer. No
             # per-step drill and no "capture timing, then optimize this step" agent prompt
@@ -18836,6 +19013,7 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                                                  for f in data_driven})),
                                             opt79_present=bool(_opt79_pole_covers(opt79_pole)),
                                             opt82_present=bool(opt82_pole),
+                                            opt123_present=_lint_rule_observed,
                                             steps_overlap=_pole_steps_overlap(
                                                 p, doc)),
                 "```", ""]
@@ -18968,19 +19146,34 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         # Prompt: an LLM-authored, log-tailored one when the gap was filled; otherwise
         # the matched-cause prompt, or the generic dominant-step prompt.
         if analysis and str(analysis.get("prompt", "")).strip():
-            out += [_llm_agent_prompt(analysis["prompt"], p), ""]
+            prompt = _llm_agent_prompt(analysis["prompt"], p)
         else:
             _prompt_pole = dict(p)
             _volume = _as_dict(doc.get("per_workflow_monthly_volume")).get(
                 str(p.get("workflow_file") or ""))
             if isinstance(_volume, int) and not isinstance(_volume, bool):
                 _prompt_pole["workflow_runs_30d"] = _volume
-            out += [_build_agent_prompt(
+            prompt = _build_agent_prompt(
                 leaf, _prompt_pole, floor_pool, run_url, repo, doc.get("commit_sha"),
                 wf_gate.get(str(p.get("workflow_file", "")), 0), npop, timeline,
                 structural=structural, data_driven=data_driven, cs=cs,
                 cross_run_rendered=cross_run_rendered, opt79=opt79_pole,
-                opt82=opt82_pole), ""]
+                opt82=opt82_pole,
+                opt123=_lint_rule_observed)
+        if (_lint_rule.get("detector_lint_rule_profile_missing")
+                and not _lint_rule.get("detector_lint_rule_observation")):
+            before_end, fence, after_end = prompt.rpartition("\n```")
+            if fence:
+                hint = ("Use Oxlint --debug timings --format default on the existing "
+                        "invocation to collect rule work. On GitHub Actions Oxlint otherwise "
+                        "picks its github formatter, which prints no timing table. Use a "
+                        "one-thread diagnostic run for a step-time comparison."
+                        if _lint_rule["detector_lint_rule_profile_missing"] == "oxlint" else
+                        "Set TIMING=1 on the existing ESLint invocation to collect rule timings.")
+                prompt = (before_end + "\n- " + hint
+                          + " Keep the file set and enabled rules. Remeasure the step before "
+                          "claiming a saving." + fence + after_end)
+        out += [prompt, ""]
         # A leaf demoted off-category (issue #16) is kept as a labelled secondary
         # observation below the prompt — never a silent drop of a real (if minority) finding.
         if offcat_leaf is not None:
@@ -19447,6 +19640,7 @@ def _gap_poles(doc: dict[str, Any],
                 log_text = logs.get(key)
                 if (not log_text or entry.get("detector_withheld_leaf")
                         or entry.get("detector_step_observation")
+                        or entry.get("detector_lint_rule_observation")
                         or _catalog_leaf(_parse_log(
                             log_text, _iso,
                             job_duration_s=_num(entry.get("duration_s")))) is not None):
