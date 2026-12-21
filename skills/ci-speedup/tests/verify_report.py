@@ -1887,6 +1887,14 @@ _VR_WITHHELD_PHRASES_BY_KEY = {
     _VR_OPT84_WITHHELD_DOC_KEY: _VR_OPT84_WITHHOLD_PHRASES,
 }
 _VR_WITHHELD_JOBS_SHOWN = 5
+# Mirrors `gate_frequency_contract.GATE_SHORT_SAMPLE_DAYS` and
+# `blocking_path._GATE_COVERAGE_ROWS_CAP`: the short-window cutoff and the per-check
+# coverage row cap are checked against these, never against the findings' own stamp.
+_VR_GATE_SHORT_SAMPLE_DAYS = 3
+_VR_GATE_COVERAGE_ROWS_CAP = 12
+# Mirrors `gate_frequency_contract.GATE_MIN_COUNT_FOR_RANKING`: the low-confidence label
+# is checked against this, never against the findings' `gate_min_count_for_ranking` stamp.
+_VR_GATE_MIN_COUNT_FOR_RANKING = 5
 # Prefixed to the reason when more than one gate held candidates back, and the
 # tie's own lead for when the top two held back the same number.
 _VR_WITHHELD_MODAL_LEAD = "most commonly, "
@@ -14319,6 +14327,106 @@ def check_workflow_gate_frequency_matches(report: str, findings_path: Path | Non
     return Check(name, True, f"all {checked} gate-frequency claim(s) match populations{tail}")
 
 
+def check_gate_sample_coverage(report: str, findings_path: Path | None) -> Check:
+    """The PR data-basis warning and each row describe the recorded population."""
+    name = "PR gate rows disclose their window and per-check sample coverage"
+    if not findings_path or _is_static_only(report):
+        return Check(name, True, "no findings / static-only", skipped=True)
+    try:
+        data = json.loads(findings_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return Check(name, True, "findings unreadable", skipped=True)
+    cp = _as_dict(_as_dict(data).get("pr_critical_path"))
+    coverage = _as_dict(cp.get("gate_sample_coverage"))
+    if not coverage:
+        return Check(name, True, "no elapsed gate window recorded", skipped=True)
+
+    first_record = _vr_capture_time(cp.get("sample_span_first"))
+    last_record = _vr_capture_time(cp.get("sample_span_last"))
+    first = first_record[0] if first_record else None
+    last = last_record[0] if last_record else None
+    elapsed = _num(coverage.get("elapsed_s"))
+    cutoff = _num(coverage.get("short_window_days"))
+    if (first is None or last is None or elapsed is None or elapsed < 0
+            or elapsed != (last - first).total_seconds()):
+        return Check(name, False, "recorded elapsed window disagrees with its timestamps")
+    if cutoff != _VR_GATE_SHORT_SAMPLE_DAYS:
+        return Check(name, False, f"recorded short-window cutoff {cutoff!r} is not the "
+                     f"{_VR_GATE_SHORT_SAMPLE_DAYS}-day report default")
+    gate_row = next((line for line in report.splitlines()
+                     if line.startswith("| **PR gate sample** |")), "")
+    seconds = (last - first).total_seconds()
+    days = seconds / (24 * 60 * 60)
+    span = (f"{days * 24:.1f} hours" if days < 1
+            else f"{math.floor(days * 10) / 10:.1f} days")
+    warning = "**Short sample window:**"
+    unit = "day" if _VR_GATE_SHORT_SAMPLE_DAYS == 1 else "days"
+    sentence = (f"{warning} the newest PR runs on the sampled commits were triggered "
+                f"within {span} of one another, under {_VR_GATE_SHORT_SAMPLE_DAYS} {unit}. "
+                "The gate frequencies describe that window only.")
+    if ((days < _VR_GATE_SHORT_SAMPLE_DAYS and sentence not in gate_row)
+            or (days >= _VR_GATE_SHORT_SAMPLE_DAYS and warning in gate_row)):
+        return Check(name, False, "PR data-basis line has a missing or incorrect window warning")
+
+    total = cp.get("check_present_n_pr")
+    minimum = cp.get("gate_min_count_for_ranking")
+    if type(total) is not int or total <= 0 or type(minimum) is not int or minimum <= 0:
+        return Check(name, True, "window verified; no eligible per-check samples")
+    if minimum != _VR_GATE_MIN_COUNT_FOR_RANKING:
+        return Check(name, False, f"recorded low-confidence minimum {minimum!r} is not the "
+                     f"{_VR_GATE_MIN_COUNT_FOR_RANKING}-commit report default")
+    eligible = []
+    for row in _as_list(cp.get("checks")):
+        if _as_dict(row).get("required_reachable") is False:
+            continue
+        present, count = row.get("present_on"), row.get("pole_n")
+        if type(present) is not int or type(count) is not int:
+            continue
+        if not 0 <= count <= present <= total:
+            return Check(name, False, f"check {row.get('name')!r} has impossible sample "
+                         f"counts ({count} last, {present} present, {total} total)")
+        eligible.append((row, present, count))
+    eligible.sort(key=lambda item: -item[2])
+    shown = eligible[:_VR_GATE_COVERAGE_ROWS_CAP]
+    expected = []
+    for row, present, count in shown:
+        label = _flatten_cell(_strip_scope(str(row.get("name") or "")))
+        confidence = (f"low confidence: ran on fewer than {minimum} commits"
+                      if present < minimum else "")
+        expected.append(f"> | `{label}` | {count / total:.0%} ({count}/{total}) "
+                        f"| {present}/{total} | {confidence} |")
+    # The table must hold exactly the expected rows, in order: no extra, duplicated
+    # or uncapped row may ride along with the required ones.
+    lines = report.splitlines()
+    header = "> | Check | Finishes last | Sampled PR commits that ran it | Coverage |"
+    starts = [i for i, line in enumerate(lines) if line == header]
+    if len(starts) > 1 or (starts and not expected):
+        return Check(name, False, "per-check coverage table appears where no rows are due "
+                     "or more than once")
+    actual = []
+    if starts:
+        for line in lines[starts[0] + 2:]:
+            if not line.startswith("> | "):
+                break
+            actual.append(line)
+    if actual != expected:
+        missing = [row for row in expected if row not in actual]
+        if missing:
+            label = missing[0].split("`")[1] if "`" in missing[0] else missing[0]
+            return Check(name, False, f"missing or incorrect per-check coverage for {label!r}")
+        return Check(name, False, f"per-check coverage table has {len(actual)} rows; "
+                     f"the retained sample gives {len(expected)}")
+    hidden = len(eligible) - len(shown)
+    if hidden:
+        noun = "more check" if hidden == 1 else "more checks"
+        if f"> _+{hidden} {noun} not shown;" not in report:
+            return Check(name, False, f"per-check coverage hides {hidden} row(s) without "
+                         "disclosing the count")
+    elif re.search(r"^> _\+\d+ more checks? not shown;", report, re.MULTILINE):
+        return Check(name, False, "per-check coverage claims hidden rows it does not have")
+    return Check(name, True, "window and per-check coverage agree with the retained sample")
+
+
 def check_gate_frequency_confidence(report: str, findings_path: Path | None) -> Check:
     """Ranked workflow frequencies need bound intervals, enough events, and a real span."""
     name = "gate-frequency ordering has enough events, span, and non-overlapping intervals"
@@ -17617,6 +17725,10 @@ def check_pole_counts_match_the_pole_basis(report: str, findings_path: Path | No
     except (OSError, json.JSONDecodeError) as e:
         return Check(name, True, f"findings unreadable: {e}", skipped=True)
     cp = _as_dict(data.get("pr_critical_path"))
+    if cp.get("required_check_ladder") is not None or "**Required checks by median finish time**" in report:
+        ladder_check = check_required_check_ladder(report, findings_path)
+        if not ladder_check.ok:
+            return ladder_check
     basis = _vr_pole_basis(cp)
     if basis is None:
         return Check(name, True, "findings predate the stamped pole basis", skipped=True)
@@ -17634,6 +17746,180 @@ def check_pole_counts_match_the_pole_basis(report: str, findings_path: Path | No
         return Check(name, False, "; ".join(bad[:6]))
     return Check(name, True, f"all {len(rows)} pole count(s) re-derive from "
                  f"{len(basis)} per-PR pole-basis row(s)")
+
+
+_VR_REQUIRED_LADDER_MAX_CHECKS = 3
+_VR_REQUIRED_LADDER_TIE_MIN_S = 10
+_VR_REQUIRED_LADDER_TIE_FRACTION = 0.10
+
+
+_VR_LADDER_SAMPLE_RE = re.compile(
+    r"Measured from the first required check's start on (\d+) PR\(s\) that ran every "
+    r"required check\.")
+_VR_LADDER_TIE_RE = re.compile(
+    r"\*\*Near-tied poles\.\*\* (.+?) finishes just (\d+\.\d)s before the first check")
+_VR_LADDER_LATE_RE = re.compile(
+    r"^\*\*Non-required checks that end after the required set:\*\* (.*?)"
+    r"(?: and (\d+) more)?\.$", re.M)
+_VR_LADDER_LATE_ITEM_RE = re.compile(r"(.+?) \(\+(\d+\.\d)s, (\d+) PRs\)(?:, |$)")
+
+
+def _vr_ladder_name(cell: str) -> str:
+    cell = cell.strip().replace("&#124;", "|")
+    if len(cell) >= 2 and cell[0] == "`" and cell[-1] == "`":
+        cell = cell[1:-1]
+    return _cmp_name(cell)
+
+
+def _vr_ladder_printed(report: str) -> tuple[Any, ...]:
+    """(sample count, table rows, tie sentence) as the report prints them."""
+    block = report.split("**Required checks by median finish time**", 1)[1]
+    block = block.split("\n\n**", 3)
+    table = next((part for part in block if "| Required check |" in part), "")
+    rows = []
+    for line in table.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split(" | ")]
+        if len(cells) != 4 or cells[0] in {"Required check", "---"} or set(cells[0]) <= {"-", ":"}:
+            continue
+        rows.append((_vr_ladder_name(cells[0]), cells[1], cells[2].replace("—", "-"),
+                     cells[3]))
+    sample = _VR_LADDER_SAMPLE_RE.search(report)
+    tie = _VR_LADDER_TIE_RE.search(report)
+    return (int(sample[1]) if sample else None, rows,
+            (_vr_ladder_name(tie[1]), tie[2]) if tie else None)
+
+
+def _vr_ladder_expected(checks: list[dict[str, Any]], count: int, tied: bool) -> tuple[Any, ...]:
+    rows = [(_cmp_name(row["check"]), f'{row["median_finish_s"]:.1f}s',
+             f'{row["gap_s"]:.1f}s' if row["gap_s"] is not None else "-",
+             f'{row["last_n"] / count:.0%}') for row in checks]
+    tie = (_cmp_name(checks[1]["check"]), f'{checks[1]["gap_s"]:.1f}') if tied else None
+    return count, rows, tie
+
+
+def _vr_late_printed(report: str) -> tuple[list[tuple[str, str, int]], int]:
+    match = _VR_LADDER_LATE_RE.search(report)
+    if match is None:
+        return [], 0
+    items = [(_vr_ladder_name(item[1]), item[2], int(item[3]))
+             for item in _VR_LADDER_LATE_ITEM_RE.finditer(match[1])]
+    return items, int(match[2] or 0)
+
+
+def check_required_check_ladder(report: str, findings_path: Path | None) -> Check:
+    """Independently check median finish order and each printed single-check cap."""
+    name = "required-check ladder and realizable savings re-derive from matched PRs"
+    if findings_path is None:
+        return Check(name, True, "no findings", skipped=True)
+    try:
+        data = _as_dict(json.loads(findings_path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return Check(name, False, "cannot read findings")
+    cp = _as_dict(data.get("pr_critical_path"))
+    ladder = cp.get("required_check_ladder")
+    if ladder is None:
+        if "**Required checks by median finish time**" in report:
+            return Check(name, False, "ladder has no matched PR evidence")
+        return Check(name, True, "no matched required-check ladder", skipped=True)
+    required = set(_as_list(data.get("required_checks")))
+    optional = set(_as_list(cp.get("dropped_non_required_checks")))
+    ladder = _as_dict(ladder)
+    rows = _as_list(ladder.get("finish_rows"))
+    if (not cp.get("spine_required_scoped") or not required or not rows
+            or len(rows) != ladder.get("sample_n")
+            or any(not isinstance(row, dict) or not required <= row.keys()
+                   or not row.keys() <= (required | optional)
+                   or any(not isinstance(time, (int, float)) or _num(time) is None
+                          or (check in required and time < 0)
+                          for check, time in row.items())
+                   for row in rows)):
+        return Check(name, False, "ladder lacks complete required-check finish rows")
+    ends = {check: round(statistics.median(row[check] for row in rows), 1)
+            for check in required}
+    ordered = sorted(ends, key=lambda check: (-ends[check], check))
+    max_ends = [max(row[check] for check in required) for row in rows]
+    expected = []
+    for index, check in enumerate(ordered[:_VR_REQUIRED_LADDER_MAX_CHECKS]):
+        end = ends[check]
+        gap = None if not index else round(ends[ordered[index - 1]] - end, 1)
+        count = sum(row[check] == last for row, last in zip(rows, max_ends))
+        expected.append({"check": check, "median_finish_s": end, "gap_s": gap, "last_n": count})
+    if expected != ladder.get("checks"):
+        return Check(name, False, "ladder order, gaps or last-finish counts disagree with PRs")
+    tied = len(expected) > 1 and expected[1]["gap_s"] < max(
+        _VR_REQUIRED_LADDER_TIE_MIN_S, _VR_REQUIRED_LADDER_TIE_FRACTION * expected[0]["median_finish_s"])
+    if tied != ladder.get("tied") or tied != ("**Near-tied poles.**" in report):
+        return Check(name, False, "required-check tie disclosure disagrees with finish times")
+    if "**Required checks by median finish time**" not in report:
+        return Check(name, False, "matched required checks have no rendered ladder")
+    if _vr_ladder_printed(report) != _vr_ladder_expected(expected, len(rows), tied):
+        return Check(name, False, "printed ladder cells disagree with the matched PRs")
+    late = []
+    for check in optional:
+        samples = [row[check] - end for row, end in zip(rows, max_ends) if check in row]
+        if samples and (gap := round(statistics.median(samples), 1)) > 0:
+            late.append({"check": check, "median_after_required_s": gap, "observed_n": len(samples)})
+    late.sort(key=lambda row: (-row["median_after_required_s"], row["check"]))
+    has_late = "**Non-required checks that end after the required set:**" in report
+    if late != ladder.get("late_optional") or bool(late) != has_late:
+        return Check(name, False, "late non-required check disclosure disagrees with PRs")
+    if has_late and _vr_late_printed(report) != (
+            [(_cmp_name(row["check"]), f'{row["median_after_required_s"]:.1f}',
+              row["observed_n"]) for row in late[:4]], max(len(late) - 4, 0)):
+        return Check(name, False, "printed late non-required checks disagree with PRs")
+    joint = _as_dict(data.get("joint_scenario_inputs"))
+    solo = (joint.get("topology") == "independent_concurrent"
+            and set(_as_list(joint.get("check_names"))) == required and len(ordered) > 1)
+    caps = ({check: (round(ends[ordered[0]] - ends[ordered[1]], 1) if check == ordered[0]
+                     else 0.0) for check in sorted(required)} if solo else {})
+    if ladder.get("solo_caps", {}) != caps:
+        return Check(name, False, "single-check caps disagree with the independent finish times")
+    by_name = {_cmp_name(check): cap for check, cap in caps.items()}
+    ceilings = [(check, clock) for clock, check in _CEILING_HEADLINE_RE.findall(report)]
+    ceilings += [(check, clock) for _, check, body in _pole_header_sections(report)
+                 for clock in re.findall(
+                     r"What a change here can buy \(wall-clock\):\*\*\s*up to\s*\*\*~"
+                     r"([0-9hms :]+?)\*\*", body)]
+    for check, clock in ceilings:
+        cap = by_name.get(_cmp_name(check))
+        seconds = _parse_clock_to_s(clock)
+        if cap is not None and seconds is not None and seconds > cap + 0.5:
+            return Check(name, False, f"`{check}` claims ~{clock}, above its {cap:.1f}s "
+                         "required-check cap")
+    pattern = re.compile(
+        r"Raw step saving estimate: (\d+(?:\.\d+)?)s\. "
+        r"Realizable merge-wait saving: (\d+(?:\.\d+)?)s\. .*? "
+        r"sets the (\d+(?:\.\d+)?)s limit\. <!-- ci-speedup:required-check-saving (f\d+) -->")
+    rendered = [(fid, float(raw), float(saved), float(cap))
+                for raw, saved, cap, fid in pattern.findall(report)]
+    wanted = []
+    bmf = _VR_BMF_MARKER_RE.search(report)
+    budget = _VR_MINUTE_BUDGET_RE.search(report)
+    admitted = {id(finding) for finding, _, _ in _vr_budget_admissions(
+        data, float(budget[1]))[0]} if budget else set()
+    for finding in _as_list(_vr_dedupe_findings(data).get("findings")):
+        if not isinstance(finding, dict) or not finding.get("required_check_saving"):
+            continue
+        stamp = _as_dict(finding["required_check_saving"])
+        raw = _num(stamp.get("raw_step_s"))
+        saved = _num(finding.get("wall_clock_p50_s"))
+        check = stamp.get("check")
+        cap = caps.get(check)
+        next_check = ordered[1] if len(ordered) > 1 and check == ordered[0] else ordered[0]
+        if (not solo or cap is None or stamp.get("next_check") != next_check
+                or raw is None or saved is None or not 0 <= saved <= min(raw, cap)
+                or stamp.get("cap_s") != cap):
+            return Check(name, False, "a finding exceeds its realizable required-check cap")
+        if (finding.get("advisory") or ((not bmf or bmf[1] != "true")
+                and _vr_bmf_held_back(finding) and id(finding) not in admitted)):
+            continue
+        fid = finding.get("id")
+        if not isinstance(fid, str) or re.fullmatch(r"f\d+", fid) is None:
+            return Check(name, False, "a capped finding lacks a reportable ID")
+        wanted.append((fid, round(raw, 1), round(saved, 1), cap))
+    if sorted(rendered) != sorted(wanted):
+        return Check(name, False, "printed savings disagree with the realizable required-check cap")
+    return Check(name, True, f"{len(rows)} matched PRs and {len(wanted)} bounded findings")
 
 
 # Priced-dollar surface excised 2026-07-20 (the pre-public development archive
@@ -19442,6 +19728,9 @@ def check_no_bill_heading_for_unsized_saving(report: str, findings_path) -> Chec
 _VR_BMF_MARKER_RE = re.compile(
     r"<!-- ci-speedup:bmf enabled=(true|false) held=(\d+) -->")
 _VR_DEFAULT_MINUTE_BUDGET_PERCENT = 5.0
+# The marker stamps three decimals, so a value exactly halfway between two
+# stamps lands 0.0005 away plus float error; allow that error.
+_VR_BUDGET_STAMP_TOLERANCE = 0.0005 + 1e-9  # report-defaults: internal
 _VR_MINUTE_BUDGET_RE = re.compile(
     r"<!-- ci-speedup:minute-budget percent=([0-9]+(?:\.[0-9]+)?) "
     r"used=([0-9]+(?:\.[0-9]+)?) limit=([0-9]+(?:\.[0-9]+)?) "
@@ -19678,9 +19967,9 @@ def check_bmf_runner_minute_filter(report: str, findings_path) -> Check:
             budget = budget_markers[0]
             percent = float(budget.group(1))
             admitted, used, limit = _vr_budget_admissions(data, percent)
-            if abs(float(budget.group(2)) - used) > 0.0005:
+            if abs(float(budget.group(2)) - used) > _VR_BUDGET_STAMP_TOLERANCE:
                 budget_bad.append("minute-budget used total does not rederive")
-            if abs(float(budget.group(3)) - limit) > 0.0005:
+            if abs(float(budget.group(3)) - limit) > _VR_BUDGET_STAMP_TOLERANCE:
                 budget_bad.append("minute-budget limit does not rederive")
             if int(budget.group(4)) != len(admitted):
                 budget_bad.append("minute-budget admitted count does not rederive")
@@ -19950,6 +20239,7 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_spine_heavy_check_disclosed(report, findings_path),
         check_workflow_gate_frequency_matches(report, findings_path),
         check_gate_frequency_confidence(report, findings_path),
+        check_gate_sample_coverage(report, findings_path),
         check_pole_groups_and_bottom_agree(report, findings_path),
         check_bimodal_pole_one_states_modes_and_slow_win(report, findings_path),
         check_pole_not_reframed_as_hygiene(report, findings_path),
