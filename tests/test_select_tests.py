@@ -101,6 +101,7 @@ def _expected(*skills: str, maintainers: bool = False) -> list[str]:
     (["odd \"name\"\nskills.md"], []),
     (["skills/ci-secure/SKILL.md"], ["ci-secure"]),
     (["skills/ci-secure/scripts/scan.py"], ["ci-secure"]),
+    (["skills/ci-secure/references/tests/x.md"], ["ci-secure"]),
     (["skills/ci-secure/tests/verify_report.py"], ["ci-secure"]),
     (["skills/ci-secure/brand-new-file"], ["ci-secure"]),
     (["skills/ci-score/evals/evals.json"], ["ci-score"]),
@@ -109,7 +110,7 @@ def _expected(*skills: str, maintainers: bool = False) -> list[str]:
     (["README.md", "skills/sling/SKILL.md", "skills/ci-wrapped/evals/evals.json"],
      ["sling", "ci-wrapped"]),
 ], ids=["readme", "docs-and-examples", "github-scripts", "root-tests", "odd-name", "skill-md",
-        "script", "report-checker", "unrecognised-skill-file", "evals", "ci-speedup",
+        "script", "reference", "report-checker", "unrecognised-skill-file", "evals", "ci-speedup",
         "ci-wrapped", "two-skills"])
 def test_a_pull_request_runs_the_tests_of_what_it_changed(tmp_path, paths, skills):
     tests, playwright = _select(_merge(tmp_path, _write(*paths)))
