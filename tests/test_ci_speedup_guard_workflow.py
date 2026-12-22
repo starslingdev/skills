@@ -13,7 +13,6 @@ import pytest
 yaml = pytest.importorskip("yaml")
 REPO = Path(__file__).resolve().parents[1]
 PATH = REPO / ".github" / "workflows" / "ci-speedup-guard.yml"
-RETARGET = PATH.with_name("ci-speedup-guard-retarget.yml")
 
 
 @pytest.fixture(scope="module")
@@ -21,26 +20,23 @@ def workflow():
     return yaml.safe_load(PATH.read_text(encoding="utf-8"))
 
 
-def test_guard_runs_on_new_commits_and_when_called_not_on_text_edits(workflow):
-    """`edited` fires on every title or description edit, which cannot change the
-    guard's answer. The one edit that can, a new base branch, has its own workflow."""
-    assert workflow[True] == {
-        "pull_request": {"types": ["opened", "synchronize", "reopened"]},
-        "workflow_call": None,
-    }
+def test_pull_request_trigger_is_unfiltered(workflow):
+    assert workflow[True] == {"pull_request": {"types": ["opened", "synchronize", "reopened"]}}
 
 
-def test_a_new_base_branch_reruns_the_guard():
-    """A separate workflow, not an `if:` on the guard's own jobs: a skipped run would
-    replace an earlier failure under the same check name on the pull request."""
-    doc = yaml.safe_load(RETARGET.read_text(encoding="utf-8"))
-    assert doc[True] == {"pull_request": {"types": ["edited"]}}
-    assert doc["permissions"] == {"contents": "read"}
-    assert doc["jobs"] == {"retarget": {
-        "name": "base branch changed",
-        "if": "github.event.changes.base != null",
-        "uses": "./.github/workflows/ci-speedup-guard.yml",
-    }}
+def test_no_workflow_runs_when_a_pull_request_is_edited():
+    """`edited` fires on every title and description edit. Not even a job that skips
+    itself: the run would still be listed on the pull request."""
+    workflows = [p for p in PATH.parent.iterdir() if p.suffix in (".yml", ".yaml")]
+    assert PATH in workflows
+    listening = []
+    for path in workflows:
+        on = yaml.safe_load(path.read_text(encoding="utf-8"))[True]
+        for event in ("pull_request", "pull_request_target"):
+            config = on.get(event) if isinstance(on, dict) else None
+            if "edited" in ((config or {}).get("types") or []):
+                listening.append(f"{path.name}: {event}")
+    assert listening == []
 
 
 def test_scan_jobs_are_exact_internal_fork_complements(workflow):

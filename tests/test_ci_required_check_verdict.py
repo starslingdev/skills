@@ -79,7 +79,7 @@ def test_verdict_needs_both_suite_jobs():
 
 
 _SHARDS = 2
-_SUITE_COMMAND = f'pytest -v -n 4 --dist worksteal --shard "${{SHARD}}/{_SHARDS}" ${{README_TESTS}}'
+_SUITE_COMMAND = f'pytest -v -n 4 --dist worksteal --shard "${{SHARD}}/{_SHARDS}" ${{SELECTED_TESTS}}'
 
 _RESULTS = ("success", "failure", "cancelled", "skipped", "")
 # The only two states in which a suite that was supposed to run actually ran and
@@ -149,9 +149,9 @@ def test_suite_jobs_split_by_fork_and_runner():
         last = job["steps"][-1]
         assert last.get("run", "").strip() == _SUITE_COMMAND, (
             f"{job_id}'s last step must be the suite itself, got {last!r}")
-        # README_TESTS is empty except on a README-only PR (tests/test_readme_fast_path.py).
+        # SELECTED_TESTS is empty, meaning everything, unless tests/test_select_tests.py says otherwise.
         assert last.get("env") == {"SHARD": "${{ matrix.shard }}",
-                                   "README_TESTS": "${{ steps.scope.outputs.tests }}"}, (
+                                   "SELECTED_TESTS": "${{ steps.scope.outputs.tests }}"}, (
             f"{job_id}'s suite step must take its part number from the matrix")
         assert "if" not in last, (
             f"{job_id}'s suite step must not carry a step-level `if:` — it would "

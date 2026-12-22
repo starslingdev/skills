@@ -9,10 +9,9 @@ name: CI speedup guard
 
 on:
   pull_request:
-    # Not `edited`: a title or description edit cannot change the answer. A new base branch
-    # can, and ci-speedup-guard-retarget.yml calls this workflow for that.
+    # Not `edited`: nothing in CI runs after a title or description edit. That event also
+    # covers a new base branch, so after one the result is from the old base until the next push.
     types: [opened, synchronize, reopened]
-  workflow_call:
 
 permissions:
   contents: read

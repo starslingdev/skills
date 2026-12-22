@@ -18,13 +18,15 @@ Thanks for your interest in improving `ci-speedup`. Pull requests are welcome.
   PyYAML is not optional: without it, pytest aborts during collection with
   `INTERNALERROR` instead of a readable failure, and no tests run at all.
 
-  CI runs the full suite on every push and PR, split into two parts on two
+  CI runs the suite on every push and PR, split into two parts on two
   runners with four workers each
   (`python3 -m pytest -v -n 4 --dist worksteal --shard K/2` in
   `.github/workflows/ci.yml`; every test runs in exactly one part).
-  A PR that changes only `README.md` runs just the tests in
-  `tests/readme_tests.txt`; add any new test that reads the README there. The
-  merge queue still runs the full suite.
+  A PR that changes nothing a skill ships (only docs, `maintainers/`, `tests/`,
+  or a skill's own `tests/`, `evals/` or changelog) skips the tests of the skills
+  it did not touch; `.github/scripts/select_tests.sh` decides. The merge queue
+  still runs the full suite. A new test in a skill's `tests/` that reads a file
+  outside `skills/` goes in `tests/cross_reading_skill_tests.txt`.
   Tests live under `skills/ci-speedup/tests/`, `maintainers/ci-speedup/tests/`,
   and the repo-root `tests/`; the root `pyproject.toml` wires the paths so one
   `pytest -v` finds them all. A pre-commit hook (`.githooks/pre-commit`, enable

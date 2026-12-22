@@ -78,9 +78,10 @@ These rules apply to EVERY shipped skill — `ci-speedup`, `ci-score`,
 - **Tests.** From the repo root, `python3 -m pytest -v` runs every suite (the
   root `pyproject.toml` wires the paths). The suite needs pytest **and PyYAML** —
   `pip install -e ".[dev]"` installs both; without yaml, pytest aborts at
-  collection with `INTERNALERROR` and no test runs. CI runs the same full suite split into two
+  collection with `INTERNALERROR` and no test runs. CI runs the same suite split into two
   parts on two runners, four workers each
-  (`python3 -m pytest -v -n 4 --dist worksteal --shard K/2`); the
+  (`python3 -m pytest -v -n 4 --dist worksteal --shard K/2`), and only part of it on
+  a PR that changes nothing a skill ships (`CONTRIBUTING.md`); the
   `.githooks/pre-commit` hook runs it locally (`git config core.hooksPath
   .githooks`).
 
