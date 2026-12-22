@@ -1,6 +1,7 @@
 """Which tests a pull request runs: `.github/scripts/select_tests.sh`.
 
-A change to anything a skill ships, or to machinery every test shares, runs the full suite.
+A change to anything a skill ships (including tests/verify_report.py, which users run), or to
+machinery every test shares, runs the full suite.
 Any other pull request runs tests/, the maintainers/ tests, the tests of each skill it touched,
 and the few skill tests that read files outside skills/.
 
@@ -115,6 +116,8 @@ def test_a_change_that_ships_nothing_is_narrowed(tmp_path, paths, skills):
     _write("skills/ci-secure/scripts/scan.py"),
     _write("skills/ci-secure/references/tests/x.md"),
     _write("skills/ci-secure/brand-new-file"),
+    _write("skills/ci-secure/tests/verify_report.py"),
+    _write("skills/ci-speedup/tests/verify_report.py"),
     _write("skills/brand-new-skill/tests/test_x.py"),
     _write("skills/loose-file"),
     lambda repo: (repo / "skills/ci-secure/scripts/scan.py").rename(
@@ -129,7 +132,8 @@ def test_a_change_that_ships_nothing_is_narrowed(tmp_path, paths, skills):
     lambda repo: (repo / _LISTED[0]).unlink() or (repo / "skills/ci-secure/tests/test_x.py").unlink()
     or [(repo / t).unlink() for t in _LISTED[1:] if "ci-secure" in t],
     lambda repo: None,
-], ids=["skill-md", "script", "reference", "unrecognised", "new-skill", "loose-file",
+], ids=["skill-md", "script", "reference", "unrecognised",
+        "ci-secure-report-checker", "ci-speedup-report-checker", "new-skill", "loose-file",
         "shipped-file-moved-into-tests", "pyproject", "conftest", "shard-weights", "list", "ci-yml",
         "selector", "mixed", "a-skill's-tests-deleted", "empty"])
 def test_anything_that_ships_or_is_shared_or_unexpected_runs_the_full_suite(tmp_path, change):

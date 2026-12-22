@@ -4,8 +4,9 @@
 #   playwright=true|false  whether the selection includes ci-wrapped's browser test
 #
 # The full suite runs when a changed file ships in a skill (anything under skills/<name>/ except
-# its tests/, evals/, changelog.d/ and CHANGELOG.md) or is machinery every test shares. Any other
-# pull request runs tests/, the maintainers/ tests, the tests of each skill it touched, and the
+# its tests/, evals/, changelog.d/ and CHANGELOG.md) or is machinery every test shares. A skill's
+# tests/verify_report.py counts as shipping: users run it to check their reports. Any other pull
+# request runs tests/, the maintainers/ tests, the tests of each skill it touched, and the
 # few skill tests that read files outside skills/ (tests/cross_reading_skill_tests.txt).
 #
 # Anything unexpected gets the full suite, and the merge queue and pushes always do, so every
@@ -43,6 +44,7 @@ while IFS= read -r -d '' path; do
       inside="${path#skills/}"
       name="${inside%%/*}"
       case "${inside#*/}" in
+        tests/verify_report.py) full "$path ships: users run it." ;;
         tests/* | evals/* | changelog.d/* | CHANGELOG.md) ;;
         *) full "$path ships." ;;
       esac

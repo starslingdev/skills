@@ -24,7 +24,8 @@ Thanks for your interest in improving `ci-speedup`. Pull requests are welcome.
   `.github/workflows/ci.yml`; every test runs in exactly one part).
   A PR that changes nothing a skill ships (only docs, `maintainers/`, `tests/`,
   or a skill's own `tests/`, `evals/` or changelog) skips the tests of the skills
-  it did not touch; `.github/scripts/select_tests.sh` decides. The merge queue
+  it did not touch; `.github/scripts/select_tests.sh` decides. A skill's
+  `tests/verify_report.py` counts as shipping, because users run it. The merge queue
   still runs the full suite. A new test in a skill's `tests/` that reads a file
   outside `skills/` goes in `tests/cross_reading_skill_tests.txt`.
   Tests live under `skills/ci-speedup/tests/`, `maintainers/ci-speedup/tests/`,
