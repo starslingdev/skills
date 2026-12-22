@@ -31,6 +31,7 @@ from typing import Callable
 
 import collect_runs as cr
 from detectors import opt13_repeated_builds as _opt13
+from detectors import opt125_queue_tested_main_rerun as _opt125
 from github_bulk_reads import BULK_BATCH_SIZE, MAX_BATCHES_PER_SURFACE
 from pr_sample_contract import (
     PR_SAMPLE_CANDIDATE_PAGE_CAP,
@@ -101,6 +102,7 @@ def _plain_job_reads_high(f: Facts, every: bool) -> int:
         r      # OPT21 outcome runs
         + r    # OPT35 / OPT57 failed runs
         + r    # schedule success sample (OPT36)
+        + 2 * _opt125.MAX_COMPARED_RUNS  # OPT125 queue and default-branch pairs
     )
     planned = f.workflows * (per_wf + (conditional if every else 0))
     if not every:
@@ -126,6 +128,7 @@ def _run_list_reads(f: Facts, every: bool) -> int:
         + 1              # OPT57 event-scoped run page
         + 3              # schedule volume, schedule runs, schedule successes
         + 2              # default-branch push volume
+        + 1              # OPT125 default-branch push volume
     )
     deeper = PR_SAMPLE_CANDIDATE_PAGE_CAP - 1  # PR sample's deeper candidate pages
     if every:

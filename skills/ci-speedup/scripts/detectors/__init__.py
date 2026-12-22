@@ -54,6 +54,11 @@ class CollectedRuns:
     all_status_runs: Mapping[str, Any] = field(default_factory=dict)
     cached_jobs: Callable[[int], list[dict[str, Any]] | None] | None = None
     sample_jobs: Callable[[list[dict[str, Any]]], list[list[dict[str, Any]]]] | None = None
+    default_branch: str | None = None
+    # Whether anyone may bypass the merge queue; None when the list is unreadable.
+    queue_bypass: Callable[[], bool | None] | None = None
+    # A workflow's 30-day default-branch push-run count, or None when unread.
+    push_volume: Callable[[str], int | None] | None = None
 
 
 def _discover() -> dict[str, Pattern]:
