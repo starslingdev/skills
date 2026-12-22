@@ -125,6 +125,7 @@ def test_a_change_that_ships_nothing_is_narrowed(tmp_path, paths, skills):
     _write("pyproject.toml"),
     _write("conftest.py"),
     _write("tests/shard_weights.json"),
+    _write(".gitattributes"),
     _write("tests/cross_reading_skill_tests.txt"),
     _write(".github/workflows/ci.yml"),
     _write(".github/scripts/select_tests.sh"),
@@ -134,8 +135,8 @@ def test_a_change_that_ships_nothing_is_narrowed(tmp_path, paths, skills):
     lambda repo: None,
 ], ids=["skill-md", "script", "reference", "unrecognised",
         "ci-secure-report-checker", "ci-speedup-report-checker", "new-skill", "loose-file",
-        "shipped-file-moved-into-tests", "pyproject", "conftest", "shard-weights", "list", "ci-yml",
-        "selector", "mixed", "a-skill's-tests-deleted", "empty"])
+        "shipped-file-moved-into-tests", "pyproject", "conftest", "shard-weights", "gitattributes",
+        "list", "ci-yml", "selector", "mixed", "a-skill's-tests-deleted", "empty"])
 def test_anything_that_ships_or_is_shared_or_unexpected_runs_the_full_suite(tmp_path, change):
     assert _select(_merge(tmp_path, change)) == _FULL
 

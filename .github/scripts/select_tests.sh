@@ -37,7 +37,7 @@ testpaths="$(sed -n 's/^testpaths = \[\(.*\)\]$/\1/p' pyproject.toml | tr -d '",
 touched=" "
 while IFS= read -r -d '' path; do
   case "$path" in
-    pyproject.toml | conftest.py | tests/shard_weights.json | "$LIST" | \
+    pyproject.toml | conftest.py | .gitattributes | tests/shard_weights.json | "$LIST" | \
       .github/workflows/ci.yml | .github/scripts/select_tests.sh)
       full "$path is shared by every test." ;;
     skills/*)

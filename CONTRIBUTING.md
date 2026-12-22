@@ -59,8 +59,9 @@ Thanks for your interest in improving `ci-speedup`. Pull requests are welcome.
 External contributions are welcome and follow the standard fork flow:
 
 - **Fork, branch, and open a PR against `main`.**
-- **CI runs the full test suite on your PR** on GitHub-hosted runners (the
-  `test (fork)` job in `ci.yml`), with no access to repo secrets.
+- **CI runs the test suite on your PR** (part of it when nothing a skill ships
+  changed, as above) on GitHub-hosted runners (the `test (fork)` job in
+  `ci.yml`), with no access to repo secrets.
 - **Internal pushes, PRs and merge-queue entries run on StarSling's own runners** (the
   `test (self-hosted)` job in the same workflow — we dogfood what we sell). By
   design, fork-PR code never executes on those self-hosted runners; the hosted

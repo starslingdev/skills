@@ -1,6 +1,6 @@
 name: CI
 
-# Runs the full test suite on every push to main, every pull request, and every merge-queue
+# Runs the test suite on every push to main, every pull request, and every merge-queue
 # entry (`merge_group`). The suite is split
 # into two parts (`--shard K/2`, whole test files balanced by tests/shard_weights.json) that run
 # on two runners at once, each with four pytest workers; every test runs in exactly one part and
