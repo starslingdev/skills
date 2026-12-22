@@ -20,16 +20,16 @@ command from the sections below.
 
 ### Install with the GitHub CLI
 
-With a `gh` release that includes `gh skill` (in preview), install every skill
-without Node:
+With a `gh` release that includes `gh skill` (in preview), install without
+Node:
 
 ```bash
-gh skill install starslingdev/skills --all
+gh skill install starslingdev/skills
 ```
 
-It asks which agent to install for. To skip that prompt, or to install for
-every project instead of only the current one, add
-`--agent <your-agent> --scope user`; `gh skill install --help` lists the
+It asks which skills to install and which agent to install them for. To
+install every skill for every project without prompts, add
+`--all --agent <your-agent> --scope user`; `gh skill install --help` lists the
 supported agents. To read a skill before installing it:
 
 ```bash
