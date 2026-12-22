@@ -24,11 +24,13 @@ With a `gh` release that includes `gh skill` (in preview), install every skill
 without Node:
 
 ```bash
-gh skill install starslingdev/skills --all --scope user --agent claude-code
+gh skill install starslingdev/skills --all
 ```
 
-Replace `claude-code` with your agent; `gh skill install --help` lists the
-supported values. To read a skill before installing it:
+It asks which agent to install for. To skip that prompt, or to install for
+every project instead of only the current one, add
+`--agent <your-agent> --scope user`; `gh skill install --help` lists the
+supported agents. To read a skill before installing it:
 
 ```bash
 gh skill preview starslingdev/skills ci-speedup
