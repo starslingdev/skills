@@ -9,7 +9,9 @@ name: CI speedup guard
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    # Not `edited`: nothing in CI runs after a title or description edit. That event also
+    # covers a new base branch, so after one the result is from the old base until the next push.
+    types: [opened, synchronize, reopened]
 
 permissions:
   contents: read

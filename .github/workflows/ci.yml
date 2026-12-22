@@ -1,11 +1,13 @@
 name: CI
 
-# Runs the full test suite on every push to main, every pull request, and every merge-queue
+# Runs the test suite on every push to main, every pull request, and every merge-queue
 # entry (`merge_group`). The suite is split
 # into two parts (`--shard K/2`, whole test files balanced by tests/shard_weights.json) that run
 # on two runners at once, each with four pytest workers; every test runs in exactly one part and
 # any failure fails the suite. A matrix job's result is `success` only when every part succeeded,
 # so the verdict below reads both parts through one `needs.<job>.result`.
+# A pull request that changes nothing a skill ships skips the tests of the skills it did not
+# touch (.github/scripts/select_tests.sh); the merge queue and pushes still run everything.
 # Locally, `pytest -v` runs the same suite sequentially for easier debugging.
 #
 # The suite runs as two mutually exclusive jobs: self-hosted for pushes, same-repo PRs and
@@ -73,6 +75,15 @@ jobs:
           # The gate only reads code (it never pushes), so don't leave the job token in .git/config.
           persist-credentials: false
 
+      # A PR that changes nothing a skill ships skips the tests of the skills it did not touch;
+      # every other event and change gets the full suite. A step rather than a job in front of
+      # the suite, so no other PR waits for the answer.
+      - name: Pick the tests for this change
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: bash .github/scripts/select_tests.sh
+
       - name: Set up Python
         uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
         with:
@@ -87,7 +98,9 @@ jobs:
 
       # Playwright for Node and its Chromium, for the ci-wrapped video test
       # (skills/ci-wrapped/tests/video_probe.js), which fails rather than skips in CI without it.
+      # Nothing else uses them, so they are skipped when ci-wrapped's tests are not selected.
       - name: Install Playwright
+        if: steps.scope.outputs.playwright != 'false'
         run: |
           npm install --no-save --prefix "$RUNNER_TEMP/pw" playwright@1.66.0
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
@@ -122,7 +135,8 @@ jobs:
       - name: Run tests
         env:
           SHARD: ${{ matrix.shard }}
-        run: pytest -v -n 4 --dist worksteal --shard "${SHARD}/2"
+          SELECTED_TESTS: ${{ steps.scope.outputs.tests }}
+        run: pytest -v -n 4 --dist worksteal --shard "${SHARD}/2" ${SELECTED_TESTS}
 
   test-fork:
     name: test (fork ${{ matrix.shard }}/2)
@@ -149,6 +163,15 @@ jobs:
           # .git/config — on a fork PR least of all.
           persist-credentials: false
 
+      # A PR that changes nothing a skill ships skips the tests of the skills it did not touch;
+      # every other event and change gets the full suite. A step rather than a job in front of
+      # the suite, so no other PR waits for the answer.
+      - name: Pick the tests for this change
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: bash .github/scripts/select_tests.sh
+
       - name: Set up Python
         uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
         with:
@@ -161,7 +184,9 @@ jobs:
 
       # Playwright for Node and its Chromium, for the ci-wrapped video test
       # (skills/ci-wrapped/tests/video_probe.js), which fails rather than skips in CI without it.
+      # Nothing else uses them, so they are skipped when ci-wrapped's tests are not selected.
       - name: Install Playwright
+        if: steps.scope.outputs.playwright != 'false'
         run: |
           npm install --no-save --prefix "$RUNNER_TEMP/pw" playwright@1.66.0
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
@@ -191,7 +216,8 @@ jobs:
       - name: Run tests
         env:
           SHARD: ${{ matrix.shard }}
-        run: pytest -v -n 4 --dist worksteal --shard "${SHARD}/2"
+          SELECTED_TESTS: ${{ steps.scope.outputs.tests }}
+        run: pytest -v -n 4 --dist worksteal --shard "${SHARD}/2" ${SELECTED_TESTS}
 
   # ONE check name carries the verdict for fork and non-fork alike. The two suite jobs are
   # mutually exclusive, so a branch protection rule naming either of them directly is
