@@ -29,7 +29,8 @@ def _workflow(*, on=_ON, extra="", more=""):
 
 def _replay(tmp_path, monkeypatch, source=None, *, bypass=(), queue_fails=(),
             unqueued=(), push_extra_job=None, shared_job=None, push_extra_step=None, pairs=_PAIRS,
-            queue_rule=True, volume=None, other=None, unreadable_jobs=()):
+            queue_rule=True, volume=None, other=None, unreadable_jobs=(),
+            boundary="2026-01-01T00:00:00Z"):
     root = tmp_path / "queue"
     (root / "workflows").mkdir(parents=True)
     (root / "workflows/ci.yml").write_text(source or _workflow(), encoding="utf-8")
@@ -78,6 +79,9 @@ def _replay(tmp_path, monkeypatch, source=None, *, bypass=(), queue_fails=(),
         "repo": "fixture/queue", "captured_at": "2026-01-31T22:00:00Z",
         "workflows": workflows, "jobs": jobs, "required_checks": ["tests"], "checks": checks,
         "failed_job_ids": list(unreadable_jobs),
+        # The last change to the workflow file: the config era the runs belong to.
+        "commits_by_path": [{"sha": "current-config",
+                             "commit": {"committer": {"date": boundary}}}] if boundary else [],
     }), encoding="utf-8")
 
     class Client(fixture_set.FixtureClient):
@@ -207,7 +211,10 @@ def test_a_release_version_tag_does_not_make_a_summary_job_a_release(tmp_path, m
             "    steps:\n      - uses: re-actors/alls-green@release/v1\n")
     doc, _ = _replay(tmp_path, monkeypatch, _workflow(more=more), shared_job="passed", volume=80)
     [finding] = _found(doc)
-    assert finding["affected_jobs"] == ["lint", "tests"]
+    # Read as a release, it would stay with everything it needs. It is an
+    # unread action instead, so it and the jobs it waits on await confirming.
+    assert "passed" not in finding["queue_repeat"]["kept_jobs"]
+    assert set(finding["queue_repeat"]["unconfirmed_jobs"]) == {"lint", "passed", "tests"}
 
 
 def test_a_summary_job_is_not_priced_apart_from_the_job_it_waits_on(tmp_path, monkeypatch):
@@ -218,6 +225,74 @@ def test_a_summary_job_is_not_priced_apart_from_the_job_it_waits_on(tmp_path, mo
     [finding] = _found(doc)
     assert finding["affected_jobs"] == ["lint"]
     assert set(finding["queue_repeat"]["unconfirmed_jobs"]) == {"passed", "tests"}
+
+
+def test_same_named_steps_split_by_event_are_not_credited(tmp_path, monkeypatch):
+    # Both runs show a step named "Run tests", but the queue ran the unit tests
+    # and the default branch ran the integration tests.
+    tests = ("  tests:\n    runs-on: ubuntu-latest\n    steps:\n"
+             "      - name: Run tests\n        if: github.event_name == 'merge_group'\n"
+             "        run: make unit\n"
+             "      - name: Run tests\n        if: github.event_name == 'push'\n"
+             "        run: make integration\n")
+    source = "name: CI\n" + _ON + "jobs:\n" + tests + _LINT
+    doc, _ = _replay(tmp_path, monkeypatch, source, volume=80)
+    [finding] = _found(doc)
+    assert finding["affected_jobs"] == ["lint"]
+    assert finding["runner_min_saving"] == 80.0
+    assert "tests" in finding["queue_repeat"]["unconfirmed_jobs"]
+
+
+def test_a_job_an_unconfirmed_job_needs_is_not_credited(tmp_path, monkeypatch):
+    # If the unread action stays, the job it waits on has to stay with it.
+    more = ("  annotate:\n    needs: tests\n    runs-on: ubuntu-latest\n"
+            "    steps:\n      - uses: someone/unread-action@v1\n")
+    doc, _ = _replay(tmp_path, monkeypatch, _workflow(more=more), shared_job="annotate", volume=80)
+    [finding] = _found(doc)
+    assert finding["affected_jobs"] == ["lint"]
+    assert finding["runner_min_saving"] == 80.0
+    assert set(finding["queue_repeat"]["unconfirmed_jobs"]) == {"annotate", "tests"}
+
+
+def test_runs_from_before_the_workflow_changed_do_not_count(tmp_path, monkeypatch):
+    # The workflow changed after the fifth-newest default-branch run: only four
+    # pairs ran the workflow as it is now.
+    doc, _ = _replay(tmp_path, monkeypatch, volume=80, boundary="2026-01-30T02:00:00Z")
+    assert _found(doc) == []
+
+
+def test_unknown_workflow_history_does_not_count(tmp_path, monkeypatch):
+    doc, _ = _replay(tmp_path, monkeypatch, volume=80, boundary=None)
+    assert _found(doc) == []
+
+
+def test_the_queue_rules_are_read_once_per_audit():
+    from detectors import CollectedRuns
+    from detectors.opt125_queue_tested_main_rerun import detect
+
+    runs = []
+    for day in range(1, 7):
+        runs += [
+            {"id": 10 + day, "event": "merge_group", "status": "completed",
+             "conclusion": "success", "head_sha": f"sha{day}",
+             "head_branch": "gh-readonly-queue/main/pr", "created_at": f"2026-01-0{day}T00:00:00Z",
+             "updated_at": f"2026-01-0{day}T00:10:00Z"},
+            {"id": 20 + day, "event": "push", "status": "completed", "conclusion": "success",
+             "head_sha": f"sha{day}", "head_branch": "main",
+             "created_at": f"2026-01-0{day}T00:20:00Z"},
+        ]
+    workflow = {"on": {"push": None, "merge_group": None},
+                "jobs": {"tests": {"runs-on": "ubuntu-latest", "steps": [{"run": "make test"}]}}}
+    paths = (".github/workflows/a.yml", ".github/workflows/b.yml")
+    reads = []
+    context = CollectedRuns(
+        root=None, workflows=dict.fromkeys(paths, workflow), runs={}, jobs={}, volumes={},
+        poles=(), pole_logs=(), all_status_runs=dict.fromkeys(paths, runs),
+        config_eras=dict.fromkeys(paths, ("2025-12-01T00:00:00Z", None)),
+        cached_jobs=lambda run_id: [], sample_jobs=lambda rows: [], default_branch="main",
+        queue_bypass=lambda: reads.append(1) or True)
+    assert list(detect(context)) == []
+    assert len(reads) == 1
 
 
 def test_a_publish_action_still_reads_as_a_side_effect():

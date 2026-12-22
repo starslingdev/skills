@@ -100,12 +100,13 @@ def _unsettled(job: dict[str, Any], workflow: dict[str, Any], branch: str,
 
     if job.get("uses"):
         return "calls a reusable workflow this audit did not read"
-    texts: list[Any] = [job.get("env"), workflow.get("env")]
+    # Conditions count too: two steps with one name can split by event.
+    texts: list[Any] = [job.get("env"), workflow.get("env"), job.get("if")]
     cache = None
     for step in job.get("steps") or []:
         if not isinstance(step, dict) or not _opt96_condition_allows(step.get("if"), "push", branch):
             continue
-        texts += [step.get("run"), step.get("with"), step.get("env")]
+        texts += [step.get("if"), step.get("run"), step.get("with"), step.get("env")]
         uses = str(step.get("uses") or "")
         action = uses.split("@", 1)[0].strip().lower()
         if not action:
@@ -175,11 +176,14 @@ def _names(values: Iterable[str]) -> str:
 def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
     from collect_runs import (
         _duration_s, _measured_evidence, _new_finding, _on_has_event,
-        _opt107_job_is_side_effect, _opt107_side_effect_job_names, _wf_is_release_like, _wf_on)
+        _opt107_job_is_side_effect, _opt107_side_effect_job_names, _run_config_era,
+        _wf_is_release_like, _wf_on)
 
     branch = context.default_branch
-    if not branch or context.cached_jobs is None or context.sample_jobs is None:
+    if (not branch or context.tree_dirty or context.cached_jobs is None
+            or context.sample_jobs is None):
         return
+    checked_bypass: list[bool | None] = []
     for path, workflow in context.workflows.items():
         jobs = workflow.get("jobs") if isinstance(workflow, dict) else None
         on = _wf_on(workflow) if isinstance(workflow, dict) else None
@@ -187,11 +191,18 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
                 or not _on_has_event(on, "merge_group") or _wf_is_release_like(path, workflow)):
             continue
         pairs = repeated_runs(context.all_status_runs.get(path) or (), branch)
+        # The job lists are read against today's file, so only runs of it count.
+        boundary, content_era = context.config_eras.get(path) or (None, None)
+        pairs = [pair for pair in pairs or () if boundary and _run_config_era(
+            pair[0], boundary, dict(content_era or {})) == "post"] if pairs is not None else None
         if pairs is None or len(pairs) < MIN_REPEATED_RUNS:
             logger.debug("OPT125 %s: not every default-branch run repeats a passed queue run, "
-                         "or too few do", path)
+                         "or too few runs of the current workflow do", path)
             continue
-        bypass = context.queue_bypass() if context.queue_bypass else None
+        # One answer for the whole repository: read the queue rules once.
+        if not checked_bypass:
+            checked_bypass.append(context.queue_bypass() if context.queue_bypass else None)
+        bypass = checked_bypass[0]
         if bypass:
             logger.debug("OPT125 %s: the merge queue has a bypass list", path)
             continue
@@ -226,9 +237,12 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
         package_json = _package_json(context)
         unsettled = {key: reason for key, job in jobs.items() if isinstance(job, dict)
                      and (reason := _unsettled(job, workflow, branch, package_json))}
-        # A summary job goes or stays with the jobs it waits on.
+        # A summary job goes or stays with the jobs it waits on, and anything an
+        # unconfirmed job waits on has to stay if that job does.
         unsettled = {**{key: "waits on a job that still needs confirming" for key in jobs
                         if (_needed_by({key}, jobs) - {key}) & unsettled.keys()}, **unsettled}
+        unsettled = {**{key: "a job that still needs confirming waits on it"
+                        for key in _needed_by(set(unsettled), jobs)}, **unsettled}
 
         priced: dict[str, float] = {}
         waiting: dict[str, str] = {}

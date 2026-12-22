@@ -4431,9 +4431,11 @@ billing claim is derived from correlation.
 
 `detectors/opt125_queue_tested_main_rerun.py` pairs each default-branch `push`
 run with a passing `merge_group` run of the same workflow and `head_sha`, from the
-cached run pages. Every run in the window must pair up. Only a workflow that
+cached run pages. Every run in the window must pair up, and only pairs placed in
+the workflow's current config era (`config_eras`) count. Only a workflow that
 passes that test pays for more reads: the queue ruleset's bypass list
-(`_merge_queue_bypass`, unknown unless the caller can edit the ruleset), the job
+(`_merge_queue_bypass`, read once per audit, unknown unless the caller can edit
+the ruleset), the job
 lists of up to eight pairs, and one 30-day push count. Jobs are then sorted into
 repeated (priced), unconfirmed (named, not priced) and staying. A credited finding
 removes OPT107 for the same workflow, since both would price the same runs.

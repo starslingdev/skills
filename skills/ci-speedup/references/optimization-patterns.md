@@ -4640,6 +4640,8 @@ workflow and the same commit. At least five runs must pair up
 (`MIN_REPEATED_RUNS`), and every default-branch run in the window must have its
 pair. One commit that landed without a passing queue run means the
 default-branch run may be the only test of that commit, so nothing is reported.
+Only pairs that ran the workflow file as it is now count: runs from before its
+last change are left out, and nothing is reported when the audit cannot tell.
 A queue with a readable, non-empty bypass list and release-like workflows are
 also left alone.
 
@@ -4657,7 +4659,9 @@ and claims no runner minutes for:
   branch that pull requests cannot restore, so the default-branch run may be what
   fills it ([OPT96](#opt96--cache-never-saved-on-the-default-branch));
 - a job that uses an action or reusable workflow the audit did not read;
-- a job whose steps read the event or branch name;
+- a job whose steps read the event or branch name, in a command or in an `if`
+  condition (two steps with one name can run different tests per event);
+- a job that an unconfirmed job waits on, since it stays if that job stays;
 - a workflow that another workflow waits for through `workflow_run`.
 
 **Fix recipe (safest first)**:
