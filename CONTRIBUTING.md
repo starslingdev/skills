@@ -5,8 +5,8 @@ Thanks for your interest in improving `ci-speedup`. Pull requests are welcome.
 ## Ground rules
 
 - **Open a PR — never push to `main`.** `main` is protected; branch protection
-  requires the `test` check (the full `pytest -v` suite) to pass before a PR can
-  merge.
+  requires the `test` check to pass on the PR, and again in the merge queue, where
+  it runs the full `pytest -v` suite.
 - **The full test suite must pass.** The suite needs pytest and PyYAML — install
   both from the declared dev extra, then run it from the repo root:
 
@@ -18,16 +18,14 @@ Thanks for your interest in improving `ci-speedup`. Pull requests are welcome.
   PyYAML is not optional: without it, pytest aborts during collection with
   `INTERNALERROR` instead of a readable failure, and no tests run at all.
 
-  CI runs the suite on every push and PR, split into two parts on two
-  runners with four workers each
+  The merge queue runs the full suite before anything reaches `main`. A PR runs
+  only the tests of what it changed: the tests of each skill it touched plus the
+  repo-wide tests (`.github/scripts/select_tests.sh` decides; a change to shared
+  test setup such as `pyproject.toml` runs everything). Both split the tests into
+  two parts on two runners with four workers each
   (`python3 -m pytest -v -n 4 --dist worksteal --shard K/2` in
-  `.github/workflows/ci.yml`; every test runs in exactly one part).
-  A PR that changes nothing a skill ships (only docs, `maintainers/`, `tests/`,
-  or a skill's own `tests/`, `evals/` or changelog) skips the tests of the skills
-  it did not touch; `.github/scripts/select_tests.sh` decides. A skill's
-  `tests/verify_report.py` counts as shipping, because users run it. The merge queue
-  still runs the full suite. A new test in a skill's `tests/` that reads a file
-  outside `skills/` goes in `tests/cross_reading_skill_tests.txt`.
+  `.github/workflows/ci.yml`). A new test in a skill's `tests/` that reads a file
+  outside its own skill goes in `tests/cross_reading_skill_tests.txt`.
   Tests live under `skills/ci-speedup/tests/`, `maintainers/ci-speedup/tests/`,
   and the repo-root `tests/`; the root `pyproject.toml` wires the paths so one
   `pytest -v` finds them all. A pre-commit hook (`.githooks/pre-commit`, enable
@@ -59,13 +57,12 @@ Thanks for your interest in improving `ci-speedup`. Pull requests are welcome.
 External contributions are welcome and follow the standard fork flow:
 
 - **Fork, branch, and open a PR against `main`.**
-- **CI runs the test suite on your PR** (part of it when nothing a skill ships
-  changed, as above) on GitHub-hosted runners (the `test (fork)` job in
-  `ci.yml`), with no access to repo secrets.
-- **Internal pushes, PRs and merge-queue entries run on StarSling's own runners** (the
+- **CI runs the tests of what your PR changed** (as above) on GitHub-hosted
+  runners (the `test (fork)` job in `ci.yml`), with no access to repo secrets.
+- **Internal PRs and merge-queue entries run on StarSling's own runners** (the
   `test (self-hosted)` job in the same workflow — we dogfood what we sell). By
   design, fork-PR code never executes on those self-hosted runners; the hosted
-  job gives you the identical suite.
+  job gives you the identical tests.
 - **One required check, `test`, covers both.** It is a verdict job that always
   runs and passes only when the suite that was supposed to run actually ran and
   passed — so a fork PR cannot merge without a green suite.

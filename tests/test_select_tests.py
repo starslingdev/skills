@@ -1,16 +1,15 @@
 """Which tests a pull request runs: `.github/scripts/select_tests.sh`.
 
-A change to anything a skill ships (including tests/verify_report.py, which users run), or to
-machinery every test shares, runs the full suite.
-Any other pull request runs tests/, the maintainers/ tests, the tests of each skill it touched,
-and the few skill tests that read files outside skills/.
+A pull request runs tests/, the repo-wide maintainer tests, the tests and maintainer tests of
+each skill it touched, and the few skill tests that read files outside their own skill. A change
+to machinery every test shares runs the full suite. The merge queue always runs the full suite.
 
 The decision is a step inside each suite job, not a job in front of them: a separate job would
-delay every pull request that needs the full suite. The required `test` verdict is unchanged. It
-still needs a suite job that ran and passed.
+delay every pull request. The required `test` verdict is unchanged. It still needs a suite job
+that ran and passed.
 
 The selection must fail toward the full suite. These tests run the real script against real git
-merges, and pin that the merge queue and pushes to main always get everything.
+merges.
 """
 from __future__ import annotations
 
@@ -86,58 +85,69 @@ def _write(*paths: str):
     return change
 
 
-def _expected(*skills: str) -> list[str]:
+def _expected(*skills: str, maintainers: bool = False) -> list[str]:
     folders = [f"skills/{s}/tests" for s in skills]
-    return sorted([*_ALWAYS, *folders, *(t for t in _LISTED if str(Path(t).parent) not in folders)])
+    owned = [p for p in _ALWAYS if p.startswith("maintainers/")
+             and f"skills/{p.split('/')[1]}/tests" in _TESTPATHS]
+    kept = [p for p in _ALWAYS if p not in owned or maintainers or p.split("/")[1] in skills]
+    return sorted([*kept, *folders, *(t for t in _LISTED if str(Path(t).parent) not in folders)])
 
 
 @pytest.mark.parametrize("paths, skills", [
     (["README.md"], []),
     (["docs/methodology.md", "examples/x/findings.json"], []),
-    (["maintainers/scripts/run_skill_evals.py"], []),
     ([".github/scripts/ci_secure_gate.py", ".github/workflows/python-floor.yml"], []),
     (["tests/test_readme_links.py"], []),
     (["odd \"name\"\nskills.md"], []),
-    (["skills/ci-secure/tests/test_scan.py"], ["ci-secure"]),
+    (["skills/ci-secure/SKILL.md"], ["ci-secure"]),
+    (["skills/ci-secure/scripts/scan.py"], ["ci-secure"]),
+    (["skills/ci-secure/tests/verify_report.py"], ["ci-secure"]),
+    (["skills/ci-secure/brand-new-file"], ["ci-secure"]),
     (["skills/ci-score/evals/evals.json"], ["ci-score"]),
-    (["skills/ci-speedup/changelog.d/x.fixed.md", "skills/ci-speedup/CHANGELOG.md"], ["ci-speedup"]),
-    (["README.md", "skills/sling/tests/test_x.py", "skills/ci-wrapped/evals/evals.json"],
+    (["skills/ci-speedup/scripts/run.py"], ["ci-speedup"]),
+    (["skills/ci-wrapped/scripts/x.py"], ["ci-wrapped"]),
+    (["README.md", "skills/sling/SKILL.md", "skills/ci-wrapped/evals/evals.json"],
      ["sling", "ci-wrapped"]),
-], ids=["readme", "docs-and-examples", "maintainers", "github-scripts", "root-tests", "odd-name",
-        "skill-tests", "skill-evals", "skill-changelog", "two-skills"])
-def test_a_change_that_ships_nothing_is_narrowed(tmp_path, paths, skills):
+], ids=["readme", "docs-and-examples", "github-scripts", "root-tests", "odd-name", "skill-md",
+        "script", "report-checker", "unrecognised-skill-file", "evals", "ci-speedup",
+        "ci-wrapped", "two-skills"])
+def test_a_pull_request_runs_the_tests_of_what_it_changed(tmp_path, paths, skills):
     tests, playwright = _select(_merge(tmp_path, _write(*paths)))
     assert sorted(tests) == _expected(*skills)
     assert playwright == ("true" if "ci-wrapped" in skills else "false")
 
 
+@pytest.mark.parametrize("path", ["maintainers/scripts/run_skill_evals.py",
+                                  "maintainers/ci-speedup/golden/compare.py"])
+def test_a_maintainers_change_runs_every_maintainer_test(tmp_path, path):
+    tests, playwright = _select(_merge(tmp_path, _write(path)))
+    assert (sorted(tests), playwright) == (_expected(maintainers=True), "false")
+
+
+def test_a_file_moved_between_skills_runs_both_skills_tests(tmp_path):
+    def move(repo: Path) -> None:
+        (repo / "skills/ci-secure/scripts/scan.py").rename(repo / "skills/sling/tests/scan.py")
+    assert sorted(_select(_merge(tmp_path, move))[0]) == _expected("ci-secure", "sling")
+
+
 @pytest.mark.parametrize("change", [
-    _write("skills/ci-secure/SKILL.md"),
-    _write("skills/ci-secure/scripts/scan.py"),
-    _write("skills/ci-secure/references/tests/x.md"),
-    _write("skills/ci-secure/brand-new-file"),
-    _write("skills/ci-secure/tests/verify_report.py"),
-    _write("skills/ci-speedup/tests/verify_report.py"),
     _write("skills/brand-new-skill/tests/test_x.py"),
     _write("skills/loose-file"),
-    lambda repo: (repo / "skills/ci-secure/scripts/scan.py").rename(
-        repo / "skills/ci-secure/tests/scan.py"),
     _write("pyproject.toml"),
     _write("conftest.py"),
     _write("tests/shard_weights.json"),
     _write(".gitattributes"),
+    _write(".gitignore"),
     _write("tests/cross_reading_skill_tests.txt"),
     _write(".github/workflows/ci.yml"),
     _write(".github/scripts/select_tests.sh"),
-    _write("README.md", "skills/ci-secure/tests/test_x.py", "skills/ci-secure/scripts/scan.py"),
-    lambda repo: (repo / _LISTED[0]).unlink() or (repo / "skills/ci-secure/tests/test_x.py").unlink()
-    or [(repo / t).unlink() for t in _LISTED[1:] if "ci-secure" in t],
+    _write("README.md", "skills/ci-secure/scripts/scan.py", "conftest.py"),
+    lambda repo: [(repo / t).unlink() for t in
+                  {"skills/ci-secure/tests/test_x.py", *(t for t in _LISTED if "ci-secure" in t)}],
     lambda repo: None,
-], ids=["skill-md", "script", "reference", "unrecognised",
-        "ci-secure-report-checker", "ci-speedup-report-checker", "new-skill", "loose-file",
-        "shipped-file-moved-into-tests", "pyproject", "conftest", "shard-weights", "gitattributes",
-        "list", "ci-yml", "selector", "mixed", "a-skill's-tests-deleted", "empty"])
-def test_anything_that_ships_or_is_shared_or_unexpected_runs_the_full_suite(tmp_path, change):
+], ids=["new-skill", "loose-file", "pyproject", "conftest", "shard-weights", "gitattributes",
+        "gitignore", "list", "ci-yml", "selector", "mixed", "a-skill's-tests-deleted", "empty"])
+def test_anything_shared_or_unexpected_runs_the_full_suite(tmp_path, change):
     assert _select(_merge(tmp_path, change)) == _FULL
 
 
@@ -169,7 +179,7 @@ def test_the_suite_jobs_use_the_selection(job_id):
         "Install Playwright": "steps.scope.outputs.playwright != 'false'"}
 
 
-# --- the list of skill tests that read outside skills/ ----------------------------------------
+# --- the list of skill tests that read outside their own skill --------------------------------
 
 # Code in a skill's tests/ that climbs above the skill's own folder, names a root path, or
 # imports a maintainers script.
@@ -182,19 +192,17 @@ _LEAVES_THE_SKILL = re.compile(
     r"""|--show-toplevel"""
     r"""|(?:open|Path)\(\s*f?["'](?:README|docs|examples|maintainers|skills|tests|\.github)\b""")
 
-# These climb but read nothing outside skills/ that a narrowed pull request can change.
+# These climb but read nothing outside their own skill that a pull request can change.
 _STAYS_INSIDE = {
     "skills/ci-score/tests/_baseline_engine.py": "git history at a pinned commit",
-    "skills/ci-speedup/tests/test_ci_speedup_evals.py": "a sibling skill's SKILL.md, which ships",
     "skills/ci-speedup/tests/test_committed_reports.py": "git metadata of its own reports/ folder",
     "skills/ci-speedup/tests/test_fix_text_contract.py": "its own scripts and references",
-    "skills/ci-speedup/tests/test_sling_timing_source.py": "sling's references, which ship",
     "skills/ci-speedup/tests/test_structural_findings.py": "its own scripts and tests",
     "skills/ci-speedup/tests/test_verify_report_self.py": "the repository's commit ids",
 }
 
 
-def test_every_skill_test_that_reads_outside_skills_is_listed():
+def test_every_skill_test_that_reads_outside_its_skill_is_listed():
     """An unlisted one would first run in the merge queue. Add it to the list, or to
     `_STAYS_INSIDE` if nothing it reads can change in a narrowed pull request."""
     leavers = {

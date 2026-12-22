@@ -67,14 +67,15 @@ git config core.hooksPath .githooks
 
 - **Never commit to `main`.** It is protected; branch (e.g. `docs/agents-md`),
   open a PR, and merge on green.
-- **The `test` check must pass.** Branch protection requires the full
-  `pytest -v` suite before a PR can merge. `test` is the always-running verdict
+- **The `test` check must pass.** A PR runs the tests of what it changed
+  (`.github/scripts/select_tests.sh`), and the merge queue runs the full
+  `pytest -v` suite before the PR can merge. `test` is the always-running verdict
   job in `ci.yml`; it passes only when the suite that should have run did run
   and passed, so a skipped suite can never read as green.
 - **Fork PRs run the `test (fork)` job** (GitHub-hosted runners, no repo
-  secrets). Internal pushes and PRs run the `test (self-hosted)` job on
+  secrets). Internal PRs and merge-queue entries run the `test (self-hosted)` job on
   StarSling's own runners (we dogfood what we sell). Both live in `ci.yml` and
-  run the identical suite.
+  run the identical tests.
 
 ## Public-output privacy gate
 
