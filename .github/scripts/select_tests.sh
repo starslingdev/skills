@@ -3,13 +3,12 @@
 #   tests=<pytest paths>   empty means the full suite
 #   playwright=true|false  whether the selection includes ci-wrapped's browser test
 #
-# The full suite runs when a changed file ships in a skill (anything under skills/<name>/ except
-# its tests/, evals/, changelog.d/ and CHANGELOG.md) or is machinery every test shares. A skill's
-# tests/verify_report.py counts as shipping: users run it to check their reports. Any other pull
-# request runs tests/, the maintainers/ tests, the tests of each skill it touched, and the
-# few skill tests that read files outside skills/ (tests/cross_reading_skill_tests.txt).
+# A pull request runs tests/, the repo-wide maintainer tests, the tests of each skill it touched
+# (skills/<name>/tests and maintainers/<name>/tests), and the few skill tests that read files
+# outside their own skill (tests/cross_reading_skill_tests.txt). Any change under maintainers/
+# runs every maintainer test. A change to machinery every test shares runs the full suite.
 #
-# Anything unexpected gets the full suite, and the merge queue and pushes always do, so every
+# The merge queue always runs the full suite, and so does anything unexpected here, so every
 # change meets every test before it reaches main. tests/test_select_tests.py pins all of this.
 set -euo pipefail
 
@@ -24,7 +23,7 @@ full() { finish "" true "Running the full suite: $1"; }
 
 [ "${EVENT_NAME:-}" = "pull_request" ] || full "not a pull request."
 # HEAD is the PR test merge, so HEAD^1 is the tree the PR lands on and the diff is exactly what
-# the PR changes. Renames are listed as a delete plus an add, so moving a shipped file counts.
+# the PR changes. Renames are listed as a delete plus an add, so a move between skills touches both.
 git rev-parse --quiet --verify "HEAD^2" > /dev/null || full "HEAD is not a merge commit."
 changed="$(mktemp)"
 git diff --name-only --no-renames -z HEAD^1 HEAD > "$changed" || full "the diff failed."
@@ -35,19 +34,17 @@ testpaths="$(sed -n 's/^testpaths = \[\(.*\)\]$/\1/p' pyproject.toml | tr -d '",
 [ -n "$testpaths" ] || full "no testpaths in pyproject.toml."
 
 touched=" "
+maintainers=false
 while IFS= read -r -d '' path; do
   case "$path" in
-    pyproject.toml | conftest.py | .gitattributes | tests/shard_weights.json | "$LIST" | \
+    pyproject.toml | conftest.py | .gitattributes | .gitignore | tests/shard_weights.json | "$LIST" | \
       .github/workflows/ci.yml | .github/scripts/select_tests.sh)
       full "$path is shared by every test." ;;
+    # A maintainer test checks that private loop captures are never committed.
+    maintainers/* | .ci-speedup-*) maintainers=true ;;
     skills/*)
       inside="${path#skills/}"
       name="${inside%%/*}"
-      case "${inside#*/}" in
-        tests/verify_report.py) full "$path ships: users run it." ;;
-        tests/* | evals/* | changelog.d/* | CHANGELOG.md) ;;
-        *) full "$path ships." ;;
-      esac
       case " $testpaths " in
         *" skills/$name/tests "*) ;;
         *) full "skills/$name has no tests of its own." ;;
@@ -65,6 +62,13 @@ for path in $testpaths; do
       name="${name%%/*}"
       case "$touched" in *" $name "*) ;; *) continue ;; esac
       if [ "$name" = "ci-wrapped" ]; then playwright=true; fi ;;
+    maintainers/*)
+      # maintainers/<name>/tests belongs to skill <name>; the others are repo-wide.
+      name="${path#maintainers/}"
+      name="${name%%/*}"
+      case " $testpaths " in *" skills/$name/tests "*)
+        case "$maintainers$touched" in true* | *" $name "*) ;; *) continue ;; esac ;;
+      esac ;;
   esac
   [ -d "$path" ] || full "$path is gone."
   tests="$tests$path "
@@ -75,4 +79,4 @@ while IFS= read -r path; do
   [ -f "$path" ] || full "$path is listed but does not exist."
   tests="$tests$path "
 done < "$LIST"
-finish "${tests% }" "$playwright" "Nothing that ships changed. Selected: ${tests% }"
+finish "${tests% }" "$playwright" "Testing what changed: ${tests% }"

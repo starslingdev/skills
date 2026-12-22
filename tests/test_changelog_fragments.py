@@ -318,9 +318,8 @@ _GATE = "python3 maintainers/scripts/assemble_changelog.py --check --diff-base H
 def test_ci_runs_the_gate_inside_both_suite_jobs(job_id):
     """The gate runs inside the jobs whose result the required `test` verdict reads,
     on every event, with nothing that could skip it or swallow its exit code.
-    `HEAD^1` is the base on every event: a pull request's test merge, a
-    merge-queue commit, and a push to main all have the tree they land on as
-    their first parent, and the checkout carries full history."""
+    `HEAD^1` is the base on every event: a pull request's test merge and
+    a merge-queue commit both have the tree they land on as their first parent, and the checkout carries full history."""
     yaml = pytest.importorskip("yaml")
     job = yaml.safe_load((_REPO / ".github/workflows/ci.yml").read_text())["jobs"][job_id]
     steps = [s for s in job["steps"] if s.get("run", "").strip() == _GATE]

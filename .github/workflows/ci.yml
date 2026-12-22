@@ -1,16 +1,15 @@
 name: CI
 
-# Runs the test suite on every push to main, every pull request, and every merge-queue
-# entry (`merge_group`). The suite is split
+# Every merge-queue entry (`merge_group`) runs the full test suite. A pull request runs only the
+# tests of what it changed (.github/scripts/select_tests.sh). Pushes to main run nothing here:
+# changes reach main only through the queue, which has already tested what lands. The suite is split
 # into two parts (`--shard K/2`, whole test files balanced by tests/shard_weights.json) that run
 # on two runners at once, each with four pytest workers; every test runs in exactly one part and
 # any failure fails the suite. A matrix job's result is `success` only when every part succeeded,
 # so the verdict below reads both parts through one `needs.<job>.result`.
-# A pull request that changes nothing a skill ships skips the tests of the skills it did not
-# touch (.github/scripts/select_tests.sh); the merge queue and pushes still run everything.
 # Locally, `pytest -v` runs the same suite sequentially for easier debugging.
 #
-# The suite runs as two mutually exclusive jobs: self-hosted for pushes, same-repo PRs and
+# The suite runs as two mutually exclusive jobs: self-hosted for same-repo PRs and
 # merge-queue entries (this repo dogfoods StarSling runners), GitHub-hosted for fork PRs (untrusted code never
 # executes on the self-hosted pool). The required branch-protection check is `test` — the
 # always-running verdict job at the bottom — NOT either suite job. GitHub counts a skipped
@@ -25,8 +24,6 @@ name: CI
 # maintainer, but the gate is not self-enforcing against a hostile PR — reviewing `.github/**`
 # and `tests/` changes on fork PRs is the actual control.
 on:
-  push:
-    branches: [main]
   pull_request:
   # The merge queue builds each entry on a temporary `gh-readonly-queue/main/...` branch of
   # THIS repository and waits for the required checks on it, so `test` must be produced here
@@ -49,8 +46,8 @@ permissions:
 jobs:
   test-self:
     name: test (self-hosted ${{ matrix.shard }}/2)
-    # Never execute untrusted fork-PR code on the self-hosted runner: run only for pushes,
-    # merge-queue entries, and pull requests whose head is this same repository. Fork PRs get the identical suite on
+    # Never execute untrusted fork-PR code on the self-hosted runner: run only for
+    # merge-queue entries and pull requests whose head is this same repository. Fork PRs get the identical suite on
     # GitHub-hosted runners via test-fork below.
     runs-on: starsling-ubuntu-26.04
     # Without this, a dead runner pool leaves the job queued (self-hosted jobs wait up to 24h)
@@ -60,7 +57,6 @@ jobs:
       matrix:
         shard: [1, 2]
     if: >-
-      github.event_name == 'push' ||
       github.event_name == 'merge_group' ||
       github.event.pull_request.head.repo.full_name == github.repository
     steps:
@@ -75,9 +71,8 @@ jobs:
           # The gate only reads code (it never pushes), so don't leave the job token in .git/config.
           persist-credentials: false
 
-      # A PR that changes nothing a skill ships skips the tests of the skills it did not touch;
-      # every other event and change gets the full suite. A step rather than a job in front of
-      # the suite, so no other PR waits for the answer.
+      # A PR runs the tests of what it changed; the merge queue runs the full suite. A step rather
+      # than a job in front of the suite, so no PR waits for the answer.
       - name: Pick the tests for this change
         id: scope
         env:
@@ -123,9 +118,9 @@ jobs:
 
       # Changelog fragments (skills/<skill>/changelog.d/README.md): validates every pending
       # fragment and refuses a hand edit of any skill's CHANGELOG.md. HEAD^1 is the tree this
-      # change lands on for every event (the PR test merge, a merge-queue commit, a push to
-      # main), and fetch-depth: 0 above guarantees it is present. Stdlib only, so it runs
-      # before the dependency install.
+      # change lands on for every event (the PR test merge, a merge-queue commit), and
+      # fetch-depth: 0 above guarantees it is present. Stdlib only, so it runs before the
+      # dependency install.
       - name: Changelog fragments gate
         run: python3 maintainers/scripts/assemble_changelog.py --check --diff-base HEAD^1
 
@@ -163,9 +158,8 @@ jobs:
           # .git/config — on a fork PR least of all.
           persist-credentials: false
 
-      # A PR that changes nothing a skill ships skips the tests of the skills it did not touch;
-      # every other event and change gets the full suite. A step rather than a job in front of
-      # the suite, so no other PR waits for the answer.
+      # A PR runs the tests of what it changed; the merge queue runs the full suite. A step rather
+      # than a job in front of the suite, so no PR waits for the answer.
       - name: Pick the tests for this change
         id: scope
         env:
@@ -204,9 +198,9 @@ jobs:
 
       # Changelog fragments (skills/<skill>/changelog.d/README.md): validates every pending
       # fragment and refuses a hand edit of any skill's CHANGELOG.md. HEAD^1 is the tree this
-      # change lands on for every event (the PR test merge, a merge-queue commit, a push to
-      # main), and fetch-depth: 0 above guarantees it is present. Stdlib only, so it runs
-      # before the dependency install.
+      # change lands on for every event (the PR test merge, a merge-queue commit), and
+      # fetch-depth: 0 above guarantees it is present. Stdlib only, so it runs before the
+      # dependency install.
       - name: Changelog fragments gate
         run: python3 maintainers/scripts/assemble_changelog.py --check --diff-base HEAD^1
 
