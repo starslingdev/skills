@@ -9,7 +9,10 @@ name: CI speedup guard
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    # Not `edited`: a title or description edit cannot change the answer. A new base branch
+    # can, and ci-speedup-guard-retarget.yml calls this workflow for that.
+    types: [opened, synchronize, reopened]
+  workflow_call:
 
 permissions:
   contents: read

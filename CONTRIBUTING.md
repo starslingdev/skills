@@ -22,6 +22,9 @@ Thanks for your interest in improving `ci-speedup`. Pull requests are welcome.
   runners with four workers each
   (`python3 -m pytest -v -n 4 --dist worksteal --shard K/2` in
   `.github/workflows/ci.yml`; every test runs in exactly one part).
+  A PR that changes only `README.md` runs just the tests in
+  `tests/readme_tests.txt`; add any new test that reads the README there. The
+  merge queue still runs the full suite.
   Tests live under `skills/ci-speedup/tests/`, `maintainers/ci-speedup/tests/`,
   and the repo-root `tests/`; the root `pyproject.toml` wires the paths so one
   `pytest -v` finds them all. A pre-commit hook (`.githooks/pre-commit`, enable

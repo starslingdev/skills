@@ -1,0 +1,5 @@
+tests/test_readme_links.py
+tests/test_no_ioc_shaped_literals.py
+tests/test_skill_install_surface.py::test_no_internal_identifier_in_tracked_files
+maintainers/tests/test_sync_pattern_companies.py
+skills/ci-secure/tests/test_chain_detectors.py::test_readme_counts_all_nine_gh_gated_checks

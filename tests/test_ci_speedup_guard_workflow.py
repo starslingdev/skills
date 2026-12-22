@@ -13,6 +13,7 @@ import pytest
 yaml = pytest.importorskip("yaml")
 REPO = Path(__file__).resolve().parents[1]
 PATH = REPO / ".github" / "workflows" / "ci-speedup-guard.yml"
+RETARGET = PATH.with_name("ci-speedup-guard-retarget.yml")
 
 
 @pytest.fixture(scope="module")
@@ -20,9 +21,26 @@ def workflow():
     return yaml.safe_load(PATH.read_text(encoding="utf-8"))
 
 
-def test_pull_request_trigger_is_unfiltered_and_includes_edited(workflow):
-    trigger = workflow[True]["pull_request"]
-    assert trigger == {"types": ["opened", "synchronize", "reopened", "edited"]}
+def test_guard_runs_on_new_commits_and_when_called_not_on_text_edits(workflow):
+    """`edited` fires on every title or description edit, which cannot change the
+    guard's answer. The one edit that can, a new base branch, has its own workflow."""
+    assert workflow[True] == {
+        "pull_request": {"types": ["opened", "synchronize", "reopened"]},
+        "workflow_call": None,
+    }
+
+
+def test_a_new_base_branch_reruns_the_guard():
+    """A separate workflow, not an `if:` on the guard's own jobs: a skipped run would
+    replace an earlier failure under the same check name on the pull request."""
+    doc = yaml.safe_load(RETARGET.read_text(encoding="utf-8"))
+    assert doc[True] == {"pull_request": {"types": ["edited"]}}
+    assert doc["permissions"] == {"contents": "read"}
+    assert doc["jobs"] == {"retarget": {
+        "name": "base branch changed",
+        "if": "github.event.changes.base != null",
+        "uses": "./.github/workflows/ci-speedup-guard.yml",
+    }}
 
 
 def test_scan_jobs_are_exact_internal_fork_complements(workflow):

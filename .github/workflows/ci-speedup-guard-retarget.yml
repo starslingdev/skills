@@ -1,0 +1,20 @@
+# Re-runs ci-speedup-guard when a pull request is pointed at a different base branch, the one
+# edit that changes what the guard compares. Title and description edits also fire `edited`;
+# for those the job below is skipped and no runner starts.
+#
+# A separate workflow on purpose. Skipping inside ci-speedup-guard.yml would report a newer
+# "skipped" result under the guard's own check name and hide an earlier failure.
+name: CI speedup guard (base branch change)
+
+on:
+  pull_request:
+    types: [edited]
+
+permissions:
+  contents: read
+
+jobs:
+  retarget:
+    name: base branch changed
+    if: github.event.changes.base != null
+    uses: ./.github/workflows/ci-speedup-guard.yml

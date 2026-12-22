@@ -6,6 +6,8 @@ name: CI
 # on two runners at once, each with four pytest workers; every test runs in exactly one part and
 # any failure fails the suite. A matrix job's result is `success` only when every part succeeded,
 # so the verdict below reads both parts through one `needs.<job>.result`.
+# A pull request that changes only README.md runs just the tests listed in
+# tests/readme_tests.txt; the merge queue still runs everything.
 # Locally, `pytest -v` runs the same suite sequentially for easier debugging.
 #
 # The suite runs as two mutually exclusive jobs: self-hosted for pushes, same-repo PRs and
@@ -73,6 +75,15 @@ jobs:
           # The gate only reads code (it never pushes), so don't leave the job token in .git/config.
           persist-credentials: false
 
+      # A PR that changes only README.md runs the README's own tests and skips the browser
+      # toolchain; every other event and change gets the full suite. A step rather than a job
+      # in front of the suite, so no other PR waits for the answer.
+      - name: Pick the tests for a README-only pull request
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: bash .github/scripts/readme_only_tests.sh
+
       - name: Set up Python
         uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
         with:
@@ -81,6 +92,7 @@ jobs:
       # Node is required for the dogfood-loop JS test: tests/test_dogfood_retry_node.py runs
       # dogfood-retry.test.mjs under `node` and hard-fails in CI if node is missing.
       - name: Set up Node
+        if: steps.scope.outputs.tests == ''
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "20"
@@ -88,6 +100,7 @@ jobs:
       # Playwright for Node and its Chromium, for the ci-wrapped video test
       # (skills/ci-wrapped/tests/video_probe.js), which fails rather than skips in CI without it.
       - name: Install Playwright
+        if: steps.scope.outputs.tests == ''
         run: |
           npm install --no-save --prefix "$RUNNER_TEMP/pw" playwright@1.66.0
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
@@ -122,7 +135,8 @@ jobs:
       - name: Run tests
         env:
           SHARD: ${{ matrix.shard }}
-        run: pytest -v -n 4 --dist worksteal --shard "${SHARD}/2"
+          README_TESTS: ${{ steps.scope.outputs.tests }}
+        run: pytest -v -n 4 --dist worksteal --shard "${SHARD}/2" ${README_TESTS}
 
   test-fork:
     name: test (fork ${{ matrix.shard }}/2)
@@ -149,12 +163,22 @@ jobs:
           # .git/config — on a fork PR least of all.
           persist-credentials: false
 
+      # A PR that changes only README.md runs the README's own tests and skips the browser
+      # toolchain; every other event and change gets the full suite. A step rather than a job
+      # in front of the suite, so no other PR waits for the answer.
+      - name: Pick the tests for a README-only pull request
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: bash .github/scripts/readme_only_tests.sh
+
       - name: Set up Python
         uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
         with:
           python-version: "3.12"
 
       - name: Set up Node
+        if: steps.scope.outputs.tests == ''
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "20"
@@ -162,6 +186,7 @@ jobs:
       # Playwright for Node and its Chromium, for the ci-wrapped video test
       # (skills/ci-wrapped/tests/video_probe.js), which fails rather than skips in CI without it.
       - name: Install Playwright
+        if: steps.scope.outputs.tests == ''
         run: |
           npm install --no-save --prefix "$RUNNER_TEMP/pw" playwright@1.66.0
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
@@ -191,7 +216,8 @@ jobs:
       - name: Run tests
         env:
           SHARD: ${{ matrix.shard }}
-        run: pytest -v -n 4 --dist worksteal --shard "${SHARD}/2"
+          README_TESTS: ${{ steps.scope.outputs.tests }}
+        run: pytest -v -n 4 --dist worksteal --shard "${SHARD}/2" ${README_TESTS}
 
   # ONE check name carries the verdict for fork and non-fork alike. The two suite jobs are
   # mutually exclusive, so a branch protection rule naming either of them directly is
