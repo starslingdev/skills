@@ -43,7 +43,7 @@ Checkout · 6. Conditional Execution · 7. Trigger and Scope · 8. Release Workf
 - **Category 4 — Parallelization**: needless `needs:` serialization, unsharded long jobs, a test worker count nobody measured (`OPT88`), the slowest platform compiling its own tests (`OPT89`).
 - **Category 5 — Actions and Checkout**: stale action pins, repeated setup, full-history checkout, submodule / Git LFS checkout payload, checkout stalls on the tail (`OPT80`).
 - **Category 6 — Conditional Execution**: merge_group step-vs-job conditions, draft-PR gating.
-- **Category 7 — Trigger and Scope**: missing path filters, no `--filter` on PR turbo, cron frequency, every PR paying for coverage that could run after merge (`OPT90`).
+- **Category 7 — Trigger and Scope**: missing path filters, no `--filter` on PR turbo, cron frequency, every PR paying for coverage that could run after merge (`OPT90`), the default branch repeating what the merge queue passed (`OPT125`).
 - **Category 8 — Release Workflow**: release-path caching + redundancy.
 - **Category 9 — Queue Times and Concurrency**: missing/!coarse concurrency groups; measured one-at-a-time capacity waits (`OPT97`) and repeated merge validation (`OPT98`).
 - **Category 10 — Timing Anomalies**: failure-rate / bimodal duration signals (advisory), and the same job measured faster on another runner class (`OPT81`), and infrastructure faults that fail whole runs (`OPT100`).
@@ -4476,7 +4476,7 @@ title_template: "Every pull request pays for coverage that could run after merge
 3. Keep one required status check on the PR path so branch protection stays simple, and do not leave a moved job listed as required, or PRs will wait on a check that never runs.
 4. Make a red post-merge run impossible to miss: it notifies an owner, and it blocks a release.
 
-**Guardrail**: moving coverage after merge means a regression can land on the default branch before it is caught. Keep that window short and owned: every merged commit must be covered (a post-merge or merge-queue run starts on every merge; a scheduled run tests the latest merged tree, so it must run often enough to keep the window short), its failures must reach someone, and a release must not ship a commit the full matrix has not passed. Never move a leg whose failures are often unique to it.
+**Guardrail**: moving coverage after merge means a regression can land on the default branch before it is caught. Keep that window short and owned: every merged commit must be covered (a post-merge or merge-queue run starts on every merge; a scheduled run tests the latest merged tree, so it must run often enough to keep the window short), its failures must reach someone, and a release must not ship a commit the full matrix has not passed. A full merge-queue run that every change must pass counts as this safety net and catches the regression before it lands; otherwise keep the post-merge or scheduled run. Never move a leg whose failures are often unique to it.
 
 **Measurable safety bar (REQUIRED)**: Evaluate at least the last N merged PRs and report the selectable share: how often the proposed PR subset would have preserved the full matrix's decision. Deliberately plant a defect aimed at a proposed post-merge-only leg and replay known red commits; the retained PR checks must catch every failure the team says must block a merge. Include changed tests, data-file edges and test neighbours when choosing the subset. If the evidence does not justify removing a leg from the merge gate, it is not a speedup.
 
@@ -4611,6 +4611,91 @@ the same SHA. Compare runner-minutes separately from merge wait.
       "detectors/opt117_run_polling_waiter.py:DOMINANT_WAIT_SHARE": 0.5,
       "detectors/opt117_run_polling_waiter.py:MIN_MEASURED_RUNS": 3,
       "detectors/opt117_run_polling_waiter.py:MAX_FAILURE_JOB_PROBES": 4
+    }
+  }
+}
+```
+
+---
+
+### OPT125 — Default branch re-runs what the merge queue already passed
+
+<!-- METADATA
+pattern: OPT125
+impact: MEDIUM
+class: data-driven
+detector: queue-tested-default-branch-runs
+affected_files: ".github/workflows/*.yml,.github/workflows/*.yaml"
+fix_strategy: drop-queue-tested-main-rerun
+title_template: "Default branch re-runs what the merge queue already passed"
+-->
+
+**TL;DR**: A merge queue tests the exact commit that lands on the default
+branch. When the same workflow also runs on `push` to that branch, it tests the
+same commit a second time, after the merge, and pays for it twice.
+
+**Detection heuristic**: The workflow runs on both `merge_group` and `push`.
+Pair each finished default-branch run with a passing queue run of the same
+workflow and the same commit. At least five runs must pair up
+(`MIN_REPEATED_RUNS`), and every default-branch run in the window must have its
+pair. One commit that landed without a passing queue run means the
+default-branch run may be the only test of that commit, so nothing is reported.
+Only pairs that ran the workflow file as it is now count: runs from before its
+last change are left out, and nothing is reported when the audit cannot tell.
+A queue with a readable, non-empty bypass list and release-like workflows are
+also left alone.
+
+Then compare the jobs of up to eight pairs (`MAX_COMPARED_RUNS`). A job counts
+as repeated only when the queue run passed it and ran every step the
+default-branch run executed. Deployment, release and publish jobs stay, and so
+does every job they wait on.
+
+**Reported without a saving**: The finding still appears, says what to confirm
+and claims no runner minutes for:
+
+- a queue whose bypass list could not be read (GitHub shows it only to people
+  who can edit the ruleset);
+- a job that may save a cache. A cache saved in the queue sits on a temporary
+  branch that pull requests cannot restore, so the default-branch run may be what
+  fills it ([OPT96](#opt96--cache-never-saved-on-the-default-branch));
+- a job that uses an action or reusable workflow the audit did not read;
+- a job whose steps read the event or branch name, in a command or in an `if`
+  condition (two steps with one name can run different tests per event);
+- a job that an unconfirmed job waits on, since it stays if that job stays;
+- a workflow that another workflow waits for through `workflow_run`.
+
+**Fix recipe (safest first)**:
+
+1. Confirm the merge queue is required and nobody can bypass it.
+2. Look for anything that reads the default-branch run: deployments, releases,
+   status badges, commit status checks, coverage baselines and artifacts.
+3. If the run fills a cache, keep a small job on `push` that only installs and
+   saves that cache.
+4. Remove the `push` trigger for the default branch, or skip only the repeated
+   jobs on that event when other jobs in the workflow must stay.
+5. Leave the queue run complete.
+
+**Guardrail**: The queue run becomes the only full test of what lands. Never
+narrow it to changed files while the default-branch run is gone. If the queue is
+turned off or made optional, restore the default-branch run in the same change.
+Suites that find flaky tests by running often lose one run per merge.
+
+**Sizing**: The merge wait does not change, because these runs start after the
+merge. The saving is the repeated jobs' own mean runner minutes per
+default-branch run, multiplied by the workflow's default-branch push runs in the
+last 30 days. An unreadable count leaves the saving unsized. When this pattern
+credits a saving, [OPT107](#opt107--default-branch-full-ci-runs-too-often-to-stay-current)
+(batching the same runs) is not reported for that workflow.
+
+**Risk**: **LOW** when the queue is required and the queue run is complete.
+
+```json report-defaults-contract
+{
+  "queue-tested-main-rerun": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt125_queue_tested_main_rerun.py:MIN_REPEATED_RUNS": 5,
+      "detectors/opt125_queue_tested_main_rerun.py:MAX_COMPARED_RUNS": 8
     }
   }
 }
@@ -5191,7 +5276,11 @@ or repeat identical work when assembled into the merged result.
 **Guardrail**: Keep every required check on the merged result. Scoping work
 is allowed; dropping required checks is not. A changed-set resolution error
 must run the full suite. Shared inputs must bypass scoping. Compare scoped and
-full results in parallel before rollout and preserve the full post-merge safety net.
+full results in parallel before rollout and preserve one full run as the safety
+net. A full merge-queue run that every change must pass counts as this safety net.
+Otherwise, and always when the queue run itself is scoped, keep a full run on the
+default branch. Never scope both: [OPT125](#opt125--default-branch-re-runs-what-the-merge-queue-already-passed)
+covers dropping the default-branch run when the queue run stays full.
 
 **Sizing**: Neither case receives wall-clock or runner-minute credit. Rebase
 churn is observed, and the queue and PR medians are measured; the affected-only
@@ -7355,7 +7444,7 @@ Use that same base for `turbo run build test --filter="...[$base]"`, `nx affecte
 
 For Vitest, include these repository-specific paths and globs in [`forceRerunTriggers`](https://vitest.dev/config/forcereruntriggers). Setting the option replaces Vitest's defaults (the `package.json` and Vitest/Vite config triggers), so keep them by spreading `configDefaults.forceRerunTriggers` from `vitest/config`, along with any triggers already configured. For other runners, use a path check before the selected run to decide whether to run everything. Treat an unreadable diff or an unclassifiable shared input as requiring the full run.
 
-**A full run after merge:** run the unscoped full suite on every push to the default branch, or at least on a schedule. Follow [OPT90's post-merge guardrail](#opt90--every-pull-request-pays-for-coverage-that-could-run-after-merge): every merged commit must be covered, failures must reach an owner, and a release must not ship a commit the full suite has not passed.
+**A full run after merge:** A full merge-queue run that every change must pass counts as this safety net, because it tests the exact commit that lands. Otherwise (no queue, a queue some people can bypass, or a queue run that is itself scoped), run the unscoped full suite on every push to the default branch, or at least on a schedule. Follow [OPT90's post-merge guardrail](#opt90--every-pull-request-pays-for-coverage-that-could-run-after-merge): every merged commit must be covered, failures must reach an owner, and a release must not ship a commit the full suite has not passed.
 
 **Test the skip logic once:**
 
@@ -7388,9 +7477,9 @@ five changes. Measure any saving for this recipe on the audited repository.
 2. **Distinguish a build error from a test failure.** A non-zero exit from graph resolution / compilation must fail the gate, separately from "the scoped tests ran and failed". Don't collapse both into one exit code the scoper can zero out.
 3. **Output-diff before adoption.** Before cutting over, run scoped and full in parallel and diff the artifact/coverage set; adopt only when they match on the dimensions that matter (built outputs, covered files).
 4. **Bypass scoping for shared inputs.** Every trigger in "Run everything when the ground shifts" must run the full set, even when the scoper reports no affected targets.
-5. **Keep an unscoped safety net after merge.** The full suite must run on every push to the default branch or at least on a schedule, with OPT90's post-merge guardrail enforced. Test the skip logic above before relying on it.
+5. **Keep an unscoped safety net.** The full suite must run in a merge queue every change must pass, or otherwise on every push to the default branch or at least on a schedule, with OPT90's post-merge guardrail enforced. Test the skip logic above before relying on it.
 
-**Conservative rollout (REQUIRED)**: Run the scoped job **in parallel with** the existing full job for **N runs** (≥1–2 weeks of PR traffic), comparing pass/fail and coverage on every PR. Cut over only after the scoped job has matched the full job across the diff distribution — including at least one PR that touches a shared/base package. Keep the unscoped full job on every push to the default branch or at least on a schedule even after cutover, under the post-merge guardrail above.
+**Conservative rollout (REQUIRED)**: Run the scoped job **in parallel with** the existing full job for **N runs** (≥1–2 weeks of PR traffic), comparing pass/fail and coverage on every PR. Cut over only after the scoped job has matched the full job across the diff distribution — including at least one PR that touches a shared/base package. Even after cutover, keep the unscoped full job in a merge queue every change must pass, or otherwise on every push to the default branch or at least on a schedule, under the guardrail above.
 
 **Measurable safety bar (REQUIRED)**: Evaluate at least the last N merged PRs and report the selectable share: how often the scoped set was smaller while still matching the full run. Deliberately plant a defect in a supposedly unaffected dependency and replay known red commits; the scoped gate must still turn red. Audit changed tests, data-file edges and test neighbours that may sit outside the declared dependency graph. If the scoped run cannot preserve these failures and the full result set, it is not a speedup.
 

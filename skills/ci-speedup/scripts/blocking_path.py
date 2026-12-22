@@ -12737,6 +12737,15 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
         body.append(_bmf_added_cost_line(
             "moving the step to its own job",
             "the new job's checkout and setup duration were not measured"))
+    if pat == "OPT125":
+        body += [
+            "Before removing anything, confirm that the merge queue is required and",
+            "cannot be bypassed, and that nothing reads the default-branch run: a",
+            "deployment, a release, a status badge, a commit status or a cache that",
+            "pull requests restore. Keep the jobs listed above as staying.",
+            "Leave the merge-queue run complete. If the queue is ever turned off, the",
+            "default-branch run must come back in the same change.",
+        ]
     body += [saving, "",
              "Read the catalog entry (background, fix recipe, and guardrail):",
              f"  {url}", ""]

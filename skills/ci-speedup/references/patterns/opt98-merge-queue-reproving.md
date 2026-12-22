@@ -62,7 +62,11 @@ or repeat identical work when assembled into the merged result.
 **Guardrail**: Keep every required check on the merged result. Scoping work
 is allowed; dropping required checks is not. A changed-set resolution error
 must run the full suite. Shared inputs must bypass scoping. Compare scoped and
-full results in parallel before rollout and preserve the full post-merge safety net.
+full results in parallel before rollout and preserve one full run as the safety
+net. A full merge-queue run that every change must pass counts as this safety net.
+Otherwise, and always when the queue run itself is scoped, keep a full run on the
+default branch. Never scope both: [OPT125](#opt125--default-branch-re-runs-what-the-merge-queue-already-passed)
+covers dropping the default-branch run when the queue run stays full.
 
 **Sizing**: Neither case receives wall-clock or runner-minute credit. Rebase
 churn is observed, and the queue and PR medians are measured; the affected-only
