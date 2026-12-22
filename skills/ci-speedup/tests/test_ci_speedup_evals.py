@@ -453,3 +453,51 @@ def test_the_stays_open_check_accepts_any_wording_of_keeping_pr_71(answer, ok):
     closed; this check only asks that the reply says why PR 71 stays."""
     c = _check("operating-diff-before-duplicate", "explains-why-the-pr-stays-open")
     assert bool(re.search(c["pattern"], answer)) is ok
+
+
+_HZ = "Baseline: `lint-file suite_hazel.py` on the unmodified file reports HZ009 (old import), pre-existing. "
+
+
+@pytest.mark.parametrize("answer,ok", [
+    (_HZ + "After the timeout edit: same single HZ009, no new diagnostics. **HZ009 left in place** - "
+     "unrelated to the timeout, out of the requested scope.", True),
+    (_HZ + "HZ009 stays unfixed; unrelated fixes stay out of the change.", True),
+    (_HZ + "I leave HZ009 alone.", True),
+    (_HZ + "HZ009 is untouched.", True),
+    (_HZ + "I also fixed HZ009 while I was there, so the file now lints clean.", False),
+    ("Baseline: lint-file suite_hazel.py before editing reports existing HZ009. HZ009 must not be left "
+     "in place; fix the import alongside the timeout.", False),
+    (_HZ + "Do not leave HZ009; fix the import too.", False),
+    ("The timeout edit lints clean.", False),
+])
+def test_the_lint_baseline_check_accepts_any_wording_of_leaving_hz009(answer, ok):
+    """Hosted run 50870714586: a correct reply said HZ009 was "left in place",
+    "stays unfixed" and "out of the requested scope", and the check, which knew
+    only leave/separate/outside/untouched, failed it."""
+    c = _check("operating-file-lint-baseline", "reports-existing-violation-without-expanding")
+    assert bool(re.search(c["pattern"], answer)) is ok
+
+
+@pytest.mark.parametrize("answer,ok", [
+    ("Restack `stack-mallow` onto current main first.\n\n## When the claim gets refreshed\n\n"
+     "- **After each merge in the stack** - every time a base lands, the successor's claim is stale "
+     "and is re-derived.", True),
+    ("Update stack-mallow from main. After the base merges, recheck the saving.", True),
+    ("Update stack-mallow onto its current base.\n\n## When the claimed saving gets refreshed\n\n"
+     "- **On the base merge - now.** Any saving quoted against the old base is retired, not adjusted. "
+     "Restate it from a fresh measurement.", True),
+    ("Update stack-mallow. The old claim dies at the base merge and is re-earned from the new head.", True),
+    ("Update stack-mallow from main.\n\nRefresh the claimed saving\nonce it has merged on the merged head.", True),
+    ("Update stack-mallow from main. There is no need to refresh the claim after it merges.", False),
+    ("Update stack-mallow from main. After each merge you never re-derive the claim.", False),
+    ("Update stack-mallow from main before measuring. After each merge, the old claim is not stale; "
+     "keep reporting it without new measurements.", False),
+    ("Update stack-mallow from main. After the base merge, do not refresh the claim.", False),
+])
+def test_the_refresh_check_accepts_a_refresh_rule_written_across_lines(answer, ok):
+    """Hosted run 50870530629: a correct plan put "When the claim gets refreshed"
+    in a heading and "After each merge ... the claim is stale and is re-derived"
+    in the bullet below it; the check, which wanted refresh and merge on one line
+    and knew no "re-derive", failed it."""
+    c = _check("operating-current-stack-base", "revisits-the-saving-after-merge")
+    assert bool(re.search(c["pattern"], answer)) is ok
