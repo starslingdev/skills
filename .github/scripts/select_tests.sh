@@ -23,7 +23,7 @@ full() { finish "" true "Running the full suite: $1"; }
 
 [ "${EVENT_NAME:-}" = "pull_request" ] || full "not a pull request."
 # HEAD is the PR test merge, so HEAD^1 is the tree the PR lands on and the diff is exactly what
-# the PR changes. Renames are listed as a delete plus an add, so moving a shipped file counts.
+# the PR changes. Renames are listed as a delete plus an add, so a move between skills touches both.
 git rev-parse --quiet --verify "HEAD^2" > /dev/null || full "HEAD is not a merge commit."
 changed="$(mktemp)"
 git diff --name-only --no-renames -z HEAD^1 HEAD > "$changed" || full "the diff failed."
@@ -40,7 +40,8 @@ while IFS= read -r -d '' path; do
     pyproject.toml | conftest.py | .gitattributes | .gitignore | tests/shard_weights.json | "$LIST" | \
       .github/workflows/ci.yml | .github/scripts/select_tests.sh)
       full "$path is shared by every test." ;;
-    maintainers/*) maintainers=true ;;
+    # A maintainer test checks that private loop captures are never committed.
+    maintainers/* | .ci-speedup-*) maintainers=true ;;
     skills/*)
       inside="${path#skills/}"
       name="${inside%%/*}"

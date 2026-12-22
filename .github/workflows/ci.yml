@@ -118,9 +118,9 @@ jobs:
 
       # Changelog fragments (skills/<skill>/changelog.d/README.md): validates every pending
       # fragment and refuses a hand edit of any skill's CHANGELOG.md. HEAD^1 is the tree this
-      # change lands on for every event (the PR test merge, a merge-queue commit, a push to
-      # main), and fetch-depth: 0 above guarantees it is present. Stdlib only, so it runs
-      # before the dependency install.
+      # change lands on for every event (the PR test merge, a merge-queue commit), and
+      # fetch-depth: 0 above guarantees it is present. Stdlib only, so it runs before the
+      # dependency install.
       - name: Changelog fragments gate
         run: python3 maintainers/scripts/assemble_changelog.py --check --diff-base HEAD^1
 
@@ -198,9 +198,9 @@ jobs:
 
       # Changelog fragments (skills/<skill>/changelog.d/README.md): validates every pending
       # fragment and refuses a hand edit of any skill's CHANGELOG.md. HEAD^1 is the tree this
-      # change lands on for every event (the PR test merge, a merge-queue commit, a push to
-      # main), and fetch-depth: 0 above guarantees it is present. Stdlib only, so it runs
-      # before the dependency install.
+      # change lands on for every event (the PR test merge, a merge-queue commit), and
+      # fetch-depth: 0 above guarantees it is present. Stdlib only, so it runs before the
+      # dependency install.
       - name: Changelog fragments gate
         run: python3 maintainers/scripts/assemble_changelog.py --check --diff-base HEAD^1
 

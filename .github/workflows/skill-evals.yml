@@ -1,6 +1,6 @@
 # Behavioral eval suites for the ci-secure and ci-speedup skills.
 #
-# The rest of CI tests the scanner: deterministic Python, every push, every PR. This tests the
+# The rest of CI tests the scanner: deterministic Python, on PRs and in the merge queue. This tests the
 # CONTRACT — the instructions in SKILL.md that a live agent reads and executes. A refactor can
 # leave every unit test green while changing what the agent actually does, and nothing else in
 # this repository would notice.

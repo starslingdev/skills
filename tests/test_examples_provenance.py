@@ -118,8 +118,7 @@ def _mainline_ref() -> tuple[str, str]:
     Resolution order, first hit wins:
       1. ``GITHUB_BASE_REF`` — the PR's target branch, as the remote-tracking ref or a
          local branch. Set only on ``pull_request`` runs.
-      2. ``origin/main`` / ``main`` / ``origin/HEAD`` — a normal clone, a worktree, and
-         the ``push``-to-main CI run (actions/checkout writes ``origin/main`` there).
+      2. ``origin/main`` / ``main`` / ``origin/HEAD`` — a normal clone or a worktree.
       3. The first parent of HEAD on a GitHub ``pull_request`` run. actions/checkout
          checks out ``refs/pull/N/merge`` and fetches ONLY that ref, so no
          ``origin/<base>`` exists in a PR job however deep the fetch; the merge commit

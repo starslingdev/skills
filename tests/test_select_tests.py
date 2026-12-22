@@ -118,7 +118,8 @@ def test_a_pull_request_runs_the_tests_of_what_it_changed(tmp_path, paths, skill
 
 
 @pytest.mark.parametrize("path", ["maintainers/scripts/run_skill_evals.py",
-                                  "maintainers/ci-speedup/golden/compare.py"])
+                                  "maintainers/ci-speedup/golden/compare.py",
+                                  ".ci-speedup-loop/decisions.jsonl"])
 def test_a_maintainers_change_runs_every_maintainer_test(tmp_path, path):
     tests, playwright = _select(_merge(tmp_path, _write(path)))
     assert (sorted(tests), playwright) == (_expected(maintainers=True), "false")
