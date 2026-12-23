@@ -7758,6 +7758,15 @@ def _size_finding(f: dict[str, Any], crit: dict[str, Any],
     Every branch that leaves `runner_min_saving` at None (unsized) also stamps
     a literally true `runner_min_unsized_reason`; a branch that sizes the
     effect to zero sets 0.0 (`tests/test_unsized_reason_guard.py`)."""
+    if f.get("opt2_setup_io_static") or f.get("setup_io_overlap"):
+        # Neither a source-only command match nor the sum of two serial step
+        # timings measures the net effect of changing the setup.
+        reason = f.get("runner_min_unsized_reason") or "the proposed setup change has not been measured"
+        f.update(wall_clock_p50_s=None, runner_min_saving=None, tier=2, realization="none",
+                 sizing_basis="uncredited", wall_clock_unsized_reason=reason,
+                 size_note=f"runner-minute effect: unsized ({reason})")
+        _unsized_runner_min(f, reason)
+        return
     registered_sizer = _REGISTERED_SIZERS.get(f.get("pattern"))
     if registered_sizer is not None:
         registered_sizer(f, crit, monthly_volume)
@@ -8296,7 +8305,7 @@ def _resolve_job_runner(job_key: str, job_runner: dict[str, str],
 def _stamp_sizing_basis(f: dict[str, Any]) -> None:
     """Stamp `sizing_basis` in place (never touches the pre-existing
     `measured_signal` — see _sizing_basis)."""
-    if f.get("sizing_basis") in {"measured", "modeled"}:
+    if f.get("opt2_setup_io_static") or f.get("sizing_basis") in {"measured", "modeled"}:
         return
     basis = _sizing_basis(f.get("pattern", ""))
     if basis is not None:
@@ -29622,8 +29631,8 @@ def _attach_cache_log_evidence(client: "GhClient", repo: str,
         logs get fetched."""
         sel = []
         for f in findings:
-            if f.get("bun_install_cache_missing"):
-                # Existing logs cannot measure the proposed cache's warm install.
+            if f.get("bun_install_cache_missing") or f.get("opt2_setup_io_static"):
+                # These leads need a measurement of the proposed setup change.
                 continue
             pat = f.get("pattern")
             if pat not in _CACHE_FAMILY and not f.get("static_cache_lint"):

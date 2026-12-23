@@ -4344,33 +4344,44 @@ def _detect_opt1(doc: dict, raw: str) -> list[Hit]:
 # ---- OPT2 — Uncached Large Downloads -----------------------------------------
 
 def _detect_opt2(doc: dict, raw: str) -> list[Hit]:
-    """`playwright install` with no preceding `actions/cache` step in the same
-    job (catalog OPT2 heuristic)."""
+    """A download without a preceding cache or a literal presence check."""
+    from detectors.opt122_overlap_setup_io import setup_download
+
     hits: list[Hit] = []
     for job_name, job in _jobs_from_doc(doc).items():
         if not isinstance(job, dict):
             continue
         leaves = job_walk(job).leaves
-        install = next((lf for lf in leaves if _PW_INSTALL_RE.search(_run(lf.step))), None)
-        if install is None:
-            continue
-        # The claim is "no preceding cache", so it fails CLOSED: any cache
-        # declared before the install counts, `background: true` included (it is
-        # usually awaited by a `wait:` / `wait-all:` before the install, and the
-        # YAML cannot show otherwise). Only a sibling in the install's own
-        # `parallel:` group is excluded: those two run at the same time, so the
-        # restore cannot have happened first. A cache in an EARLIER group counts.
-        if any("actions/cache" in _uses(lf.step)
-               and not (install.group is not None and lf.group == install.group)
-               for lf in leaves[:install.index]):
-            continue  # cached already
-        hits.append(Hit(
-            line=_line_of_in_job(raw, job_name, "playwright install"),
-            affected_jobs=[job_name],
-            evidence=(f"job `{job_name}` runs `playwright install` with no "
-                      f"preceding `actions/cache` step keyed on the Playwright version"),
-            match_text=job_name,
-        ))
+        # Keep the established Playwright lead when the job has several downloads.
+        candidates = sorted(leaves, key=lambda leaf: not _PW_INSTALL_RE.search(_run(leaf.step)))
+        for leaf in candidates:
+            command = _run(leaf.step).strip()
+            if _PW_INSTALL_RE.search(command):
+                what = "playwright install"
+            elif not leaf.step.get("if") and setup_download(command) in (
+                "Rust toolchain download", "APT index refresh and package install"
+            ):
+                what = command
+            else:
+                continue
+            # A cache in the current parallel group is not a prior restore.
+            # A cache in an earlier group can be awaited before this step.
+            if any("actions/cache" in _uses(prior.step)
+                   and not (leaf.group is not None and prior.group == leaf.group)
+                   for prior in leaves[:leaf.index]):
+                continue
+            if what == "playwright install":
+                evidence = (f"job `{job_name}` runs `playwright install` with no "
+                            "preceding `actions/cache` step keyed on the Playwright version")
+            else:
+                evidence = (f"job `{job_name}` runs `{what}` without a visible "
+                            "presence check or preceding cache restore")
+            hits.append(Hit(
+                line=_line_of_in_job(raw, job_name, what), affected_jobs=[job_name],
+                evidence=evidence, match_text=job_name,
+                facts={"opt2_setup_io_static": True} if what != "playwright install" else {},
+            ))
+            break
     return hits
 
 

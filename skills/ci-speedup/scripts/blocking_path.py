@@ -12616,6 +12616,10 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             f"Where: {locs}."]
     if ev:
         body.append(f"What ci-speedup saw: {ev}")
+    if pat == "OPT122":
+        from detectors.opt122_overlap_setup_io import SETUP_IO_RAILS
+
+        body.extend(SETUP_IO_RAILS)
     if workflow_builds:
         for recipe in dict.fromkeys(str(m["fix_strategy"]) for m in workflow_builds):
             body.append(recipe)
@@ -18036,7 +18040,9 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
     for entry in (doc.get("data_bundle") or {}).get("logs") or []:
         _p = _pole_for_entry(poles, entry)
         _d = _num(entry.get("duration_s"))
-        if _p is not None and (entry.get("detector_withheld_leaf") or entry.get("detector_step_observation")):
+        if _p is not None and (entry.get("detector_withheld_leaf")
+                               or entry.get("detector_step_observation")
+                               or entry.get("detector_setup_io_observation")):
             detector_step_notes[id(_p)] = entry
         if _p is not None and (entry.get("detector_lint_rule_observation")
                                or entry.get("detector_lint_rule_profile_missing")):
@@ -18729,9 +18735,23 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                         "", _flatten_cell(finding["evidence"]),
                         f"**Catalog fix recipe:** {_catalog_anchor(catalog_url, [finding])}", ""]
                     break
+        if detector_note.get("detector_setup_io_observation"):
+            for finding in all_findings:
+                if (finding.get("pattern") == "OPT122"
+                        and finding.get("workflow_file") == detector_note.get("workflow_file")
+                        and detector_note.get("job") in (finding.get("affected_jobs") or [])):
+                    detector_note_lines += [
+                        "**Setup overlap observation — OPT122**", "",
+                        _flatten_cell(finding["evidence"]), "",
+                        *_hygiene_prompt("OPT122", finding["title"], [finding],
+                                         _catalog_anchor(catalog_url, [finding])),
+                    ]
+                    break
         _lint_rule_observed = bool(
             lint_rule_notes.get(id(p), {}).get("detector_lint_rule_observation"))
-        _catalog_covered = _catalog_covered or bool(detector_note) or _lint_rule_observed
+        _catalog_covered = (_catalog_covered or bool(detector_note.get("detector_withheld_leaf"))
+                            or bool(detector_note.get("detector_step_observation"))
+                            or _lint_rule_observed)
         analysis_was_supplied = owner_key is not None and owner_key in analyses
         offered_analysis = analyses.get(owner_key) if analysis_was_supplied else None
         analysis = None
