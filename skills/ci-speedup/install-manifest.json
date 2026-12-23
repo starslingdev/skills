@@ -40,6 +40,7 @@
     "scripts/pattern_companies.py",
     "scripts/pr_lifecycle.py",
     "scripts/pr_sample_contract.py",
+    "scripts/pr_waterfall.py",
     "scripts/pytest_startup.py",
     "scripts/python_tool_swap.py",
     "scripts/record_timing.py",

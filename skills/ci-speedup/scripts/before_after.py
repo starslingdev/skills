@@ -241,6 +241,7 @@ def advance_verification(
     default_branch_cache: bool = False,
     environ: dict[str, str] | None = None,
     emit: Any = print,
+    waterfall: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Advance a persisted post-fix verification session.
 
@@ -248,6 +249,10 @@ def advance_verification(
     acceptance tests can prove the write boundary without network access.
     Repository writes are limited to context_path beside scratch artifacts.
     """
+    if waterfall is not None:
+        from pr_waterfall import render_waterfall, waterfall_options
+
+        waterfall_options(waterfall)
     env = os.environ if environ is None else environ
     try:
         target_runs = max(0, min(4, int(env.get("CI_SPEEDUP_VERIFY_RUNS", "2"))))
@@ -348,13 +353,25 @@ def advance_verification(
             "verification_log_api_budget": _VERIFY_LOG_JOB_CAP,
         }
 
-    def finish(payload: dict[str, Any]) -> dict[str, Any]:
+    def finish(payload: dict[str, Any],
+               verification_samples: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
         receipt = log_budget_receipt()
         if isinstance(before, list) and before:
             emit("Verification log reads: "
                  f"{receipt['verification_log_api_calls']}/"
                  f"{receipt['verification_log_api_budget']}"
                  f"{' (resumed)' if reused_baseline else ''}.")
+        if waterfall is not None and payload.get("status") == "complete":
+            window = "post-merge runs" if cache_sensitive or on_default_branch else "phase-7 runs"
+            candidates = waterfall.get("before", baseline_doc.get("verification_baseline"))
+            if not isinstance(candidates, list):
+                candidates = []
+            block = render_waterfall(
+                waterfall, before=candidates,
+                after=verification_samples, after_window=window,
+            )
+            payload["waterfall"] = block
+            emit(block)
         return {**payload, **receipt, "timing_source": timing_source}
 
     def write_context(payload: dict[str, Any]) -> None:
@@ -410,7 +427,7 @@ def advance_verification(
         return finish({"status": "complete", "head_sha": head,
                        "sample_count": len(saved.get("samples") or []),
                        "verdict": saved["verdict"], "reused": True,
-                       "discarded_moved_head": False})
+                       "discarded_moved_head": False}, saved.get("samples") or [])
 
     initial = saved.get("initial") if same_binding else None
     if not default_branch_cache and not isinstance(initial, dict):
@@ -652,7 +669,7 @@ def advance_verification(
     persist()
     return finish({"status": "complete", "head_sha": head,
                    "sample_count": len(samples), "verdict": verdict,
-                   "reused": False, "discarded_moved_head": moved})
+                   "reused": False, "discarded_moved_head": moved}, samples)
 
 
 class GhVerificationClient:
@@ -859,6 +876,7 @@ class GhVerificationClient:
                     "id": job.get("id"),
                     "name": str(job.get("name") or ""),
                     "workflow": workflow,
+                    "workflow_name": str(run.get("name") or ""),
                     "head_sha": head,
                     "run_attempt": attempt,
                     "created_at": job["created_at"],
