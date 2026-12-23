@@ -1164,6 +1164,53 @@ def _advisory_required_status(pole: dict[str, Any],
     return "required" if str(pole.get("check") or "") in required else "not-required"
 
 
+_SECONDARY_STEP_LIMIT = 3
+_SECONDARY_STEP_MIN_SHARE = 0.05
+
+
+def _secondary_step_observations(pole: dict[str, Any]) -> list[str]:
+    """Report substantial measured steps alongside the dominant step."""
+    job_p50 = _num(pole.get("job_p50_s")) or 0
+    if not math.isfinite(job_p50) or job_p50 <= 0 or not pole.get("dominant_step"):
+        return []
+    ranked = sorted((step for step in _as_list(pole.get("steps"))
+                     if isinstance(step, dict) and step.get("step")),
+                    key=lambda step: (-(_num(step.get("p50_s")) or 0), str(step["step"])))
+    # The dominant lever is the whole dominant CATEGORY over load-bearing steps (the
+    # crown in collect_runs skips boilerplate and control steps, and aggregates every
+    # same-category step into `<step> + N more`). Every member of it is already the
+    # drilled lever, so none is a secondary step.
+    # Raw names, exactly as the crown matches them (`_decompose_job_steps`).
+    names = {id(step): str(step["step"]) for step in ranked}
+    work = [step for step in ranked if not _NON_WORK_STEP_RE.match(names[id(step)])
+            and not _CONTROL_STEP_NAME_RE.match(names[id(step)])]
+    pool = work or [step for step in ranked if not _CONTROL_STEP_NAME_RE.match(names[id(step)])]
+    lever = {id(step) for step in pool if step.get("category") == pole.get("dominant_category")}
+    if not lever:
+        return []
+    rows = []
+    for step in ranked[:_SECONDARY_STEP_LIMIT]:
+        seconds = _num(step.get("p50_s")) or 0
+        if (id(step) in lever or _CONTROL_STEP_NAME_RE.match(names[id(step)])
+                or not math.isfinite(seconds)
+                or not job_p50 * _SECONDARY_STEP_MIN_SHARE <= seconds <= job_p50):
+            continue
+        if step.get("category") == "install":
+            hypothesis = "the cache state may change dependency install time."
+            experiment = ("compare the same lockfile and runner with a verified cache hit "
+                          "and a miss, measuring this step on both.")
+        else:
+            hypothesis = "one operation within this step may account for most of its time."
+            experiment = ("time the operations separately on the same commit, inputs and "
+                          "runner, then repeat to see which one consistently accounts for the time.")
+        rows.append(
+            f"- **Unexplained duration** {_safe_span(_flatten_cell(str(step['step'])))} "
+            f"takes {seconds:g}s at p50 ({seconds / job_p50:.0%} of the job p50). "
+            f"Hypothesis: {hypothesis} Experiment: {experiment}"
+        )
+    return rows + [""] if rows else []
+
+
 def _advisory_job_line(pole: dict[str, Any],
                        job_graph: dict[str, Any] | None,
                        required_status: str = "unknown") -> str:
@@ -18918,6 +18965,10 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                             _flatten_cell(finding["evidence"]),
                             f"**Catalog fix recipe:** {_catalog_anchor(catalog_url, [finding])}", ""]
                     break
+        if not _agg and _advisory_required_status(
+            p, doc.get("required_checks"), doc.get("required_checks_complete") is True,
+        ) == "required":
+            out += _secondary_step_observations(p)
         if _agg:
             # AGGREGATION GATE (issue #1): the section ENDS at the honest pointer. No
             # per-step drill and no "capture timing, then optimize this step" agent prompt

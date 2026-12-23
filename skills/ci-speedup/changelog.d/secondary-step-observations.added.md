@@ -1,0 +1,1 @@
+- **2026-12-18** — Show substantial secondary steps on required checks as measured observations, with hypotheses and a test for each (#629).
