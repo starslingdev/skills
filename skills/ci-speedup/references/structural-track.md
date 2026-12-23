@@ -77,6 +77,25 @@ a quick win — it flags a **behavioral/policy change needing the owner's sign-o
 (documenting the intent it changes) or returns an explicit "skip, here's why". The
 prompt carries this rule so the agent applies it without re-deriving it.
 
+## Checklist for a job split
+
+Use this checklist whenever a prompt offers to move required work to a new job
+or shard. The report's existing holdback rules still decide when that option
+is offered: under `--bmf`, once the runner-minute budget admits it, or for the
+Go list-then-run sharding recipe.
+
+1. Have a repository admin add the new checks to the required set in the
+   applicable ruleset or branch protection. Keep the old check protecting
+   merges until the new checks are active. Verify that a failing new job blocks
+   a merge.
+2. Update an existing aggregator's `needs:` list and keep its required check
+   name. It must propagate every new job's failure, skip or cancellation.
+3. Size each new runner for its own workload. Measure its CPU and memory
+   requirements before copying the parent job's runner size.
+4. Measure the new setup floor, including checkout, install, compilation
+   and any service startup repeated by the new job. Include the extra runner
+   minutes in the comparison.
+
 ## Verification bar
 
 A scoped local test is pre-flight evidence, not verification. A change is verified
