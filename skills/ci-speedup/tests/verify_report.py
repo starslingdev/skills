@@ -15705,11 +15705,13 @@ def check_era_chain_spine_bound_to_kept_era(report: str, findings_path: Path | N
                 continue
             present = _num(c.get("present_on"))
             p50 = _num(c.get("p50_s"))
+            if present is None or p50 is None or present != sampled:
+                continue
             # `_pr_makespan` clamps each interval to the check's p50, so with an even number of
             # PRs the median of the clamped spans is (lower middle + p50) / 2 and can sit below the
             # p50 (down to p50 / 2); only an odd count keeps the full floor.
             floor = p50 if int(sampled) % 2 else p50 / 2.0
-            if present is not None and p50 is not None and present == sampled and makespan < floor:
+            if makespan < floor:
                 return Check(name, False,
                              f"the makespan p50 ({makespan:g}s) is BELOW the kept (pre) era gate "
                              f"`{c.get('name')}` (p50 {p50:g}s), which ran on every one of the "

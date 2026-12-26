@@ -2170,3 +2170,22 @@ def test_spine_guard_tolerates_the_p50_clamp_on_an_even_pr_count(tmp_path):
         sampled_pr_count=8)
     chk = vr.check_era_chain_spine_bound_to_kept_era("# r\n", _write(tmp_path, doc), None)
     assert chk.ok and not chk.skipped, chk.detail
+
+
+@pytest.mark.parametrize("p50", [None, "n/a"])
+def test_spine_guard_tolerates_a_kept_check_without_a_usable_p50(tmp_path, p50):
+    """Leg 3: a kept check whose `p50_s` is missing or not a number has no floor to compare, so an
+    even `sampled_pr_count` must not raise; the guard skips that check like any missing timing."""
+    fact = {**_disclosed_pre_fact(), "kept_checks": ["test"], "other_era_checks": []}
+    check = {"name": "test", "workflow_file": _CI, "p50_s": 152.0, "present_on": 8, "pole_n": 8}
+    doc = _spine_doc(
+        fact, [check],
+        [{"sha": f"pre{d}", "chain": ["test"], "makespan_s": 150.0} for d in range(8)],
+        {"n": 8, "makespan_p50_s": 150.0, "modal_chain": ["test"], "chain_p50_s": 150.0},
+        sampled_pr_count=8)
+    if p50 is None:
+        del check["p50_s"]
+    else:
+        check["p50_s"] = p50
+    chk = vr.check_era_chain_spine_bound_to_kept_era("# r\n", _write(tmp_path, doc), None)
+    assert chk.ok and not chk.skipped, chk.detail
