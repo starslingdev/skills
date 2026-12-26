@@ -926,3 +926,25 @@ def test_opt107_renders_an_unsized_saving_when_the_30_day_count_is_unknown(
     check = vr.check_default_branch_push_lane_isolated(mutant, findings_path)
     assert not check.ok
     assert "no bill saving" in check.detail
+
+
+def test_single_job_push_lane_needs_no_next_longest_job(monkeypatch, tmp_path: Path):
+    doc = _collect(monkeypatch)
+    for fact in doc["default_branch_push_lane"]["facts"]:
+        fact.pop("next_longest_job", None)
+        for key in [k for k in fact if k.startswith("projection_")]:
+            fact.pop(key)
+
+    report, findings_path, _report_path = _write_artifacts(tmp_path, doc)
+    check = vr.check_default_branch_push_lane_isolated(report, findings_path)
+    assert check.ok and not check.skipped, check.detail
+
+
+def test_push_clock_is_matched_as_a_whole_clock_value():
+    assert vr._vr_clock_in("took 27s", "27s")
+    assert vr._vr_clock_in("gate 2m 00s (p90 27s)", "27s")
+    assert not vr._vr_clock_in("p50 6m 27s", "27s")
+    assert not vr._vr_clock_in("p90 0m 38s", "38s")
+    assert not vr._vr_clock_in("took 1.27s", "27s")
+    assert vr._vr_clock_in("6m 27s", "6m 27s")
+    assert not vr._vr_clock_in("16m 27s", "6m 27s")
