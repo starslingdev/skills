@@ -13558,6 +13558,13 @@ def _fmt_clock(seconds: float) -> str:
     return f"{s}s" if s < 60 else f"{s // 60}m {s % 60:02d}s"
 
 
+def _vr_clock_in(text: str, clock: str) -> bool:
+    """Whether `clock` appears in `text` as a whole clock value: `27s` is not in
+    `6m 27s`, and `38s` is not in `0m 38s` or `1.38s`."""
+    return re.search(
+        rf"(?<![\w.])(?<!\d[hm] ){re.escape(clock)}(?!\w)", text) is not None
+
+
 _START_DELAY_OFFSET_RE = re.compile(r"Started \*\*([^*]+)\*\* after the first job began \(median\)")
 _START_DELAY_LEVER_RE = re.compile(r"up to \*\*([^*]+)\*\* on the sampled dependency path")
 _START_DELAY_HEADLINE_RE = re.compile(
@@ -15698,7 +15705,11 @@ def check_era_chain_spine_bound_to_kept_era(report: str, findings_path: Path | N
                 continue
             present = _num(c.get("present_on"))
             p50 = _num(c.get("p50_s"))
-            if present is not None and p50 is not None and present == sampled and makespan < p50:
+            # `_pr_makespan` clamps each interval to the check's p50, so with an even number of
+            # PRs the median of the clamped spans is (lower middle + p50) / 2 and can sit below the
+            # p50 (down to p50 / 2); only an odd count keeps the full floor.
+            floor = p50 if int(sampled) % 2 else p50 / 2.0
+            if present is not None and p50 is not None and present == sampled and makespan < floor:
                 return Check(name, False,
                              f"the makespan p50 ({makespan:g}s) is BELOW the kept (pre) era gate "
                              f"`{c.get('name')}` (p50 {p50:g}s), which ran on every one of the "
@@ -18745,7 +18756,11 @@ def check_default_branch_push_lane_isolated(
     typical = min(facts, key=lambda fact: abs(float(fact["wall_s"]) - p50))
     slowest = _as_dict(typical.get("slowest_job"))
     next_job = _as_dict(typical.get("next_longest_job"))
+    # A one-job push has no next-longest job; the renderer omits it, so the
+    # verifier does not demand it.
     for label, job in (("slowest", slowest), ("next-longest", next_job)):
+        if label == "next-longest" and not job:
+            continue
         job_name = str(job.get("name") or "")
         if not job_name or f"`{_vr_push_label(job_name)}`" not in block:
             failures.append(f"lane omits the representative {label} job")
@@ -18924,11 +18939,11 @@ def check_default_branch_push_lane_isolated(
         (line for line in headline.splitlines() if "**Bottom line.**" in line), "")
     if any(pattern and pattern in bottom_line for pattern in push_patterns):
         failures.append("post-merge push finding leaked into the Bottom line")
-    if lane_clock_is_distinct and _fmt_clock(p50) in headline:
+    if lane_clock_is_distinct and _vr_clock_in(headline, _fmt_clock(p50)):
         failures.append("post-merge push timing leaked into the merge-gate headline")
-    if lane_clock_is_distinct and _fmt_clock(p50) in contents:
+    if lane_clock_is_distinct and _vr_clock_in(contents, _fmt_clock(p50)):
         failures.append("post-merge push timing leaked into the ranked critical-path spine")
-    if lane_clock_is_distinct and _fmt_clock(p50) in score_lines:
+    if lane_clock_is_distinct and _vr_clock_in(score_lines, _fmt_clock(p50)):
         failures.append("post-merge push timing leaked into a score")
     if isinstance(cp.get("default_branch_push_lane"), dict):
         failures.append("push lane is nested inside the merge-gate critical path")

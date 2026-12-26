@@ -2156,3 +2156,17 @@ def test_start_delay_graph_current_after_the_thin_flip(current, rule, eligible):
     facts = [] if rule is None else [{"workflow_file": _CI, "rule": rule,
                                       "kept_era": "pre" if rule == "disclosed_pre" else "post"}]
     assert cr._start_delay_graph_current(_CI, current, facts) is eligible
+
+
+def test_spine_guard_tolerates_the_p50_clamp_on_an_even_pr_count(tmp_path):
+    """Leg 3: `_pr_makespan` clamps each span to the check p50, so eight PRs with spans 120..180
+    (check p50 152) give a makespan p50 of 150. That is the kept era, not a blend."""
+    fact = {**_disclosed_pre_fact(), "kept_checks": ["test"], "other_era_checks": []}
+    doc = _spine_doc(
+        fact,
+        [{"name": "test", "workflow_file": _CI, "p50_s": 152.0, "present_on": 8, "pole_n": 8}],
+        [{"sha": f"pre{d}", "chain": ["test"], "makespan_s": 150.0} for d in range(8)],
+        {"n": 8, "makespan_p50_s": 150.0, "modal_chain": ["test"], "chain_p50_s": 150.0},
+        sampled_pr_count=8)
+    chk = vr.check_era_chain_spine_bound_to_kept_era("# r\n", _write(tmp_path, doc), None)
+    assert chk.ok and not chk.skipped, chk.detail
