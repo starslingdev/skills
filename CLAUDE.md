@@ -44,14 +44,14 @@ maintainers/                        # maintainer-only loop infra, OUTSIDE the in
     workflows/                      # the automated dogfood loop (ci-speedup-dogfood.js)
     tests/                          # tests for the above
 tests/                              # repo-level guard (install-surface invariant)
-pyproject.toml                      # pytest config; testpaths span the skill + maintainers/
+pyproject.toml                      # pytest config; testpaths span every skill + maintainers/
 .github/workflows/ci.yml            # full suite in the merge queue; a PR runs the tests of what it changed
 ```
 
 ## Working in this repo
 
 These rules apply to EVERY shipped skill — `ci-speedup`, `ci-score`,
-`ci-secure`, `sling` — not just the one they were first written for.
+`ci-secure`, `ci-wrapped`, `sling` — not just the one they were first written for.
 
 - **`skills/<skill>/SKILL.md` is that skill's authoritative spec.** Read it
   before editing anything else under the skill.
@@ -61,8 +61,9 @@ These rules apply to EVERY shipped skill — `ci-speedup`, `ci-score`,
   NOT ship to end users (loop prompts, drafting scripts, the dogfood workflow,
   runtime capture dirs) lives under `maintainers/<skill>/`, never under
   `skills/<skill>/`. One install-surface guard per skill under `tests/`
-  (`test_skill_install_surface.py` for ci-speedup, `test_ci_score_…` and
-  `test_ci_secure_install_surface.py` for the others) makes this a PASS/FAIL
+  (`test_skill_install_surface.py` for ci-speedup, `test_ci_score_…`,
+  `test_ci_secure_install_surface.py`, and `test_ci_wrapped_install_surface.py`
+  for the others) makes this a PASS/FAIL
   invariant — each fails if maintainer infra leaks back into its skill dir. — except `sling`, which ships no scripts and has no
   `maintainers/sling/` tree to leak from; the repo-wide internal-identifier
   guard covers it, and it gets a per-skill guard the day it grows either

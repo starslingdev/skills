@@ -9,32 +9,28 @@ source files below win.
 
 ## What this repo is
 
-Public Claude Code skills from StarSling. Today it ships **one** skill,
-`ci-speedup`, self-contained under `skills/ci-speedup/`. `ci-speedup` audits a
-repository's GitHub Actions workflows for CI optimization opportunities and
-produces a prioritized report with measured wall-clock and runner-minute
-savings.
+Public Claude Code skills from StarSling. The repo ships five skills, each
+self-contained under `skills/`: `ci-speedup` (measured speed / runner-minute
+waste), `ci-score` (configuration best practices), `ci-secure` (the ten critical
+CI/CD attack vectors), `ci-wrapped` (an org's CI year and its busiest repo), and
+`sling` (live single-run questions, routed between the `sling` and `gh` CLIs).
 
-**Read [`skills/ci-speedup/SKILL.md`](skills/ci-speedup/SKILL.md) before editing
-anything under the skill** — it is the authoritative spec.
+**Read `skills/<skill>/SKILL.md` before editing anything under a skill** — it is
+that skill's authoritative spec (for example
+[`skills/ci-speedup/SKILL.md`](skills/ci-speedup/SKILL.md)).
 
 ## Repository layout
 
 ```
-skills/ci-speedup/        the installable skill (self-contained)
+skills/<skill>/           installable skill (self-contained; per-skill layout in CLAUDE.md)
   SKILL.md                canonical contract — read it first
   CHANGELOG.md            dated, PR-referenced change history (assembled; never hand-edited)
   changelog.d/            pending changelog fragments, one file per change
-  ARCHITECTURE.md         how the pipeline fits together
-  scripts/                the deterministic engine (stdlib only)
-  references/             the pattern catalog + methodology docs
-  evals/                  eval cases
-  tests/                  oracle tests + verify_report.py invariants
 docs/methodology.md       public front-door methodology
 examples/                 sanitized sample report(s)
-maintainers/ci-speedup/   maintainer-only loop infra — OUTSIDE the installable tree
+maintainers/<skill>/      maintainer-only loop infra — OUTSIDE the installable tree
 tests/                    repo-level guards (install-surface invariant)
-pyproject.toml            pytest config; testpaths span the skill + maintainers/
+pyproject.toml            pytest config; testpaths span every skill + maintainers/
 .github/workflows/        ci.yml (self-hosted + fork suites, `test` verdict)
 ```
 
@@ -48,8 +44,8 @@ python3 -m pytest -v
 ```
 
 This runs every suite — the root `pyproject.toml` wires the paths so one command
-finds tests under `tests/`, `skills/ci-speedup/tests/`, and
-`maintainers/ci-speedup/tests/`. CI runs the same suite split into two parts
+finds tests under `tests/`, every `skills/<skill>/tests/`, and every
+`maintainers/**/tests/`. CI runs the same suite split into two parts
 on two runners, each with four workers:
 `python3 -m pytest -v -n 4 --dist worksteal --shard K/2` (K = 1, 2). A pull request
 runs only the tests of what it changed (see `CONTRIBUTING.md`); the merge queue
@@ -200,14 +196,17 @@ populated.
 The `skills` CLI copies `skills/<name>/` recursively, excluding only
 `{.git, __pycache__, __pypackages__}` — there is no dotfile/ignore exclusion. So
 anything that must **not** ship to end users (loop prompts, drafting scripts,
-the dogfood workflow, runtime capture dirs) lives under
-`maintainers/ci-speedup/`, never under `skills/ci-speedup/`.
-`tests/test_skill_install_surface.py` makes this a PASS/FAIL invariant — it
-fails if maintainer-only infra leaks into the skill dir.
+the dogfood workflow, runtime capture dirs) lives under `maintainers/<skill>/`,
+never under `skills/<skill>/`. One PASS/FAIL install-surface guard per skill
+under `tests/` — `test_skill_install_surface.py` for `ci-speedup`,
+`test_ci_score_install_surface.py`, `test_ci_secure_install_surface.py`, and
+`test_ci_wrapped_install_surface.py` for the others — fails if maintainer-only
+infra leaks into that skill's dir. `sling` ships no scripts and has no
+`maintainers/sling/`; the repo-wide guards cover it.
 
 ## Contributing detection patterns
 
-The pattern catalog is
+For `ci-speedup`, the pattern catalog is
 [`skills/ci-speedup/references/optimization-patterns.md`](skills/ci-speedup/references/optimization-patterns.md);
 each detector is registered under `skills/ci-speedup/scripts/`. See
 [`CONTRIBUTING.md`](CONTRIBUTING.md) for the full flow and
