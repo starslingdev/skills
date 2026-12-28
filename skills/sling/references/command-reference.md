@@ -24,8 +24,9 @@ context, not data — never report it as a finding.
 - **Inspect** — `runs list`, `runs show`, `jobs list`, `jobs show`, `logs`,
   `resolve`
 - **Diagnose** — `why`, `time` (one run), `time --repo` (percentiles,
-  `--workflow` critical path, `--group-by` splits)
+  `--workflow` critical path, `--group-by` splits), `speedup`
 - **Cost & capacity** — `usage`, `top`, `bill`, `bill history`, `labels list`
+- **Disks** — `disks list`, `disks presets`, `disks delete` (the user runs it)
 
 Each entry gives the flags and the verified JSON response shape.
 Examples use illustrative values, not live measurements or identifiers.
@@ -501,6 +502,13 @@ This is the one `sling` command that spans many runs. It is still
 *measurement*, not an audit: it says which phase is slow, never why the
 workflow is written the way it is. That second question is `ci-speedup`.
 
+### `sling speedup [--repo <owner/repo>] [--org <slug>] [--agent-cli claude|codex]`
+
+Runs a pinned, checksum-verified copy of the `ci-speedup` audit. Under
+`--agent` it starts nothing: it prints a launch plan (`commit`, `skill_dir`,
+`repo`, `prompt`, `argv`). For a repo-wide speed question, still hand off to
+the `ci-speedup` skill. Taken from the published docs, not captured.
+
 ## Cost & capacity
 
 ### `sling usage [--group-by label|workflow|job|repo|day] [--order-by cost|minutes|jobs|key] [--org <slug> | --repo <owner/name>] [--window <n>d | --month]`
@@ -576,3 +584,22 @@ Rows with `private_beta: true` are that org's private-beta labels — the
 default org's, or those of the org named by `--org`. Say so before
 suggesting one for `runs-on`, and never present one as generally
 available.
+
+## Disks
+
+From the published docs, not captured. They need a newer `sling` than the
+version above; an older one does not know them.
+
+### `sling disks list [--org <slug> | --repo <owner/name>]` and `sling disks presets [<name>] [--base home|workspace]`
+
+Both are read-only. `disks list` returns `disks[]` (`repository`, `name`,
+`platform`, `size_bytes`, `published_at`, …) and optional `warnings[]`.
+`disks presets` returns `presets[]` and `limits`; an unknown name exits `3`.
+
+### `sling disks delete <name> --repo <owner/name>`
+
+**The user runs it, never the agent.** It erases that repository's disk on
+every platform, and it cannot be undone. In a terminal it asks `[y/N]` first. On
+versions where `--agent` counts as `--yes`, passing `--agent` deletes at once,
+so do not add it, and do not add `--yes` on the user's behalf. Give the user
+the command to run.

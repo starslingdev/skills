@@ -44,7 +44,9 @@ _REFERENCES = sorted((_SKILL / "references").glob("*.md"))
 _COMMAND_REF = (_SKILL / "references" / "command-reference.md").read_text()
 
 _COMMANDS = {c for group in _SURFACE["groups"].values() for c in group}
-_USER_RUN = set(_SURFACE["local_only_user_runs"]["commands"])
+_LOCAL_USER_RUN = set(_SURFACE["local_only_user_runs"]["commands"])
+_REMOTE_USER_RUN = set(_SURFACE["remote_user_runs"]["commands"])
+_USER_RUN = _LOCAL_USER_RUN | _REMOTE_USER_RUN
 
 
 def _flat(text: str) -> str:
@@ -57,11 +59,12 @@ _BODY_FLAT = _flat(_BODY)
 
 
 def _user_run_command(row: dict) -> str | None:
-    """The user-run local command (`login`, `logout`, `update`) an eval row
-    names, or None when its command is anything else."""
-    command = row.get("command", "")
-    head = " ".join(command.split()[:2]).removeprefix("sling ")
-    return head if command.startswith("sling ") and head in _USER_RUN else None
+    """The user-run command (`login`, `logout`, `update`, `disks delete`) an
+    eval row names, or None when its command is anything else."""
+    command = row.get("command", "").removeprefix("sling ")
+    if command == row.get("command", ""):
+        return None
+    return next((c for c in _USER_RUN if command == c or command.startswith(c + " ")), None)
 
 # Command mentions are read out of CODE SPANS — inline backticks and fenced
 # blocks — not out of running prose. Two reasons, both learned the hard way:
@@ -266,6 +269,8 @@ def _named_for_a_state_change(name: str) -> bool:
     low = name.lower()
     if low == "labels list":  # Captured read-only catalog command; labels is a noun.
         return False
+    if low in _REMOTE_USER_RUN:  # Reviewed: StarSling data, not GitHub state; user-run.
+        return False
     tokens = set(low.split()) | set(low.replace("-", " ").split()) | {
         t.replace("-", "") for t in low.split()} | {low}
     return any(t in _MUTATING_NAME_WORDS
@@ -297,7 +302,10 @@ _VERB_RE = re.compile(
     + "|".join(sorted({re.escape(f) for v in _MUTATING_VERBS for f in _inflections(v)},
                       key=len, reverse=True))
     + r")(?![\w-])"
-    r"(?!\s+sling(?:\s+(?:from|itself|auto-update|updating|background)\b|\s*$))")
+    r"(?!\s+sling(?:\s+(?:from|itself|auto-update|updating|background)\b|\s*$))"
+    # A StarSling disk is not GitHub or CI state: deleting one is the user's
+    # `sling disks delete`, pinned by its own test.
+    r"(?!\s+(?:(?:the|a|our|my|this|that)\s+)?(?:[\w-]+\s+)?disks?\b)")
 # A clause that opens as a question asks ABOUT a state change ("why did the job
 # abort", "when did the run start"); it does not ask for one.
 _QUESTION_OPENER = re.compile(
@@ -451,12 +459,14 @@ def test_no_github_state_change_claim_matches_the_captured_surface():
     assert set(cls) == _COMMANDS, (
         f"command(s) with no reviewed classification: {sorted(_COMMANDS - set(cls))}; "
         f"classified but not captured: {sorted(set(cls) - _COMMANDS)}")
-    allowed = {"read_only", "local_only", "local_only_user_runs"}
+    allowed = {"read_only", "local_only", "local_only_user_runs", "remote_user_runs"}
     assert set(cls.values()) <= allowed, (
         f"unknown classification(s) {sorted(set(cls.values()) - allowed)}; a GitHub "
         f"state change has no class here because the contract would change with it")
-    assert {c for c, v in cls.items() if v == "local_only_user_runs"} == _USER_RUN, (
+    assert {c for c, v in cls.items() if v == "local_only_user_runs"} == _LOCAL_USER_RUN, (
         "classification and local_only_user_runs disagree about who runs what")
+    assert {c for c, v in cls.items() if v == "remote_user_runs"} == _REMOTE_USER_RUN, (
+        "classification and remote_user_runs disagree about who runs what")
     # The description carries the CONSEQUENCE (state changes route to gh); the
     # mechanism lives in the body. It must be the backticked `gh`, in the same
     # clause: a bare "gh" also matches inside "GitHub".
@@ -494,6 +504,25 @@ def test_local_only_commands_are_routed_to_the_user():
     assert table, "the routing table no longer covers `sling update`"
     assert all(ln.split("|")[2].strip() == "the user" for ln in table), (
         "a routing-table row puts `sling update` in someone else's hands than the user's")
+
+
+def test_an_agent_is_never_directed_to_delete_a_disk():
+    """`sling disks delete` erases the user's disk, and released versions take
+    `--agent` as consent. This skill tells agents to pass `--agent` on every
+    data command, so without an explicit ban the two rules together delete."""
+    assert _SURFACE["classification"]["disks delete"] == "remote_user_runs"
+    assert "**never run `sling disks delete`**" in _BODY_FLAT
+    rows = [r for r in _routing_table_rows() if "disks delete" in " ".join(r)]
+    assert rows and all(r[1] == "the user" for r in rows), rows
+    for row in _ROUTING["routings"]:
+        if "disks delete" in row.get("command", ""):
+            assert row["route"] == "user", row["prompt"]
+    assert any("disks delete" in r.get("command", "") for r in _ROUTING["routings"])
+    # No span an agent could copy may pair the command with a consent flag.
+    for name, text in _shipped_text():
+        for line in _code_lines(text):
+            assert not re.search(r"disks delete\b.*--(?:agent|yes|json)\b", line), (
+                f"{name} shows a disk delete that skips the prompt: {line!r}")
 
 
 def test_scope_flag_rules_match_the_captured_surface():

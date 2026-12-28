@@ -101,6 +101,25 @@
       "why": "opting out of background updates is the user's choice; the user runs it"
     },
     {
+      "prompt": "sign me out of sling",
+      "route": "user",
+      "command": "sling logout",
+      "why": "deletes the saved credential, and only the user can sign back in"
+    },
+    {
+      "prompt": "which StarSling disks does this repo have",
+      "route": "sling",
+      "command": "sling disks list",
+      "args": "--repo <owner/name>",
+      "why": "read-only list of the disks a repository keeps"
+    },
+    {
+      "prompt": "delete the git disk for this repo",
+      "route": "user",
+      "command": "sling disks delete",
+      "why": "permanently erases the disk, so the user runs it, never with --agent"
+    },
+    {
       "prompt": "re-run the failed jobs",
       "route": "gh",
       "command": "gh run rerun",
