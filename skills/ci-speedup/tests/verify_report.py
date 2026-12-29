@@ -508,6 +508,85 @@ _CAUSE_TIMELINE_CLAIM_RE = re.compile(
 _WATERFALL_BAR_RE = re.compile(r"[█░]{2,}")
 
 
+_VR_SECONDARY_STEP_LIMIT = 3
+_VR_SECONDARY_STEP_MIN_SHARE = 0.05
+# The renderer's only hypothesis/experiment pairs (`_secondary_step_observations`). A
+# banned-phrase list cannot catch "Hypothesis: cache misses caused this delay.", so the
+# tail of a row must be one of these word for word.
+_VR_SECONDARY_STEP_WORDING = (
+    ("the cache state may change dependency install time.",
+     "compare the same lockfile and runner with a verified cache hit and a miss, "
+     "measuring this step on both."),
+    ("one operation within this step may account for most of its time.",
+     "time the operations separately on the same commit, inputs and runner, then "
+     "repeat to see which one consistently accounts for the time."),
+)
+_VR_SECONDARY_TIMING_RE = re.compile(r"takes (\S+)s at p50 \((\d+)% of the job p50\)\. ")
+
+
+def _vr_secondary_step_timings(data: dict) -> set[tuple[str, str]]:
+    """Every (seconds, share) an unexplained-duration row may print, re-derived from the
+    stamped decompositions of required poles: the three longest steps, minus the dominant
+    category over load-bearing steps (the crown's lever), at least 5% of the job p50."""
+    if data.get("required_checks_complete") is not True:
+        return set()
+    required = {str(check) for check in _as_list(data.get("required_checks"))}
+    out: set[tuple[str, str]] = set()
+    for pole in _as_list(_as_dict(data.get("pr_critical_path")).get("poles")):
+        pole = _as_dict(pole)
+        job_p50 = _num(pole.get("job_p50_s")) or 0.0
+        if (str(pole.get("check") or "") not in required or not math.isfinite(job_p50)
+                or job_p50 <= 0 or not pole.get("dominant_step")):
+            continue
+        ranked = sorted((s for s in _as_list(pole.get("steps"))
+                         if isinstance(s, dict) and s.get("step")),
+                        key=lambda s: (-(_num(s.get("p50_s")) or 0), str(s["step"])))
+        control = re.compile(r"^(?:(?:wait|wait-all|cancel)\s*$|wait for all background steps)",
+                             re.IGNORECASE)
+        work = [s for s in ranked if not _VR_NON_WORK_STEP_RE.match(str(s["step"]))
+                and not control.match(str(s["step"]))]
+        pool = work or [s for s in ranked if not control.match(str(s["step"]))]
+        lever = {id(s) for s in pool if s.get("category") == pole.get("dominant_category")}
+        if not lever:
+            continue
+        for s in ranked[:_VR_SECONDARY_STEP_LIMIT]:
+            seconds = _num(s.get("p50_s")) or 0.0
+            if (id(s) in lever or control.match(str(s["step"])) or not math.isfinite(seconds)
+                    or not job_p50 * _VR_SECONDARY_STEP_MIN_SHARE <= seconds <= job_p50):
+                continue
+            out.add((f"{seconds:g}", f"{seconds / job_p50:.0%}"[:-1]))
+    return out
+
+
+def check_secondary_step_observations(report: str, findings_path: Path | None = None) -> Check:
+    """An unexplained-duration row may report timing and a hypothesis, never a cause, and
+    its printed timing must re-derive from a required pole's stamped decomposition."""
+    name = "secondary step observations"
+    marker = "- **Unexplained duration** "
+    data, error = _load_findings_doc(findings_path)
+    allowed = None if error else _vr_secondary_step_timings(data)
+    causal = re.compile(r"\b(?:because|caused by|due to)\b", re.IGNORECASE)
+    for line in report.splitlines():
+        if not line.startswith(marker):
+            continue
+        # The inline code span is an untrusted step label, not an attribution.
+        match = re.fullmatch(r"`[^`]+` (.+)", line[len(marker):])
+        if not match or causal.search(match[1]):
+            return Check(name, False, "unexplained duration claims a cause without an experiment")
+        if "Hypothesis: " not in match[1] or "Experiment: " not in match[1]:
+            return Check(name, False, "unexplained duration lacks a hypothesis and its test")
+        if not any(match[1].endswith(f" Hypothesis: {hypothesis} Experiment: {experiment}")
+                   for hypothesis, experiment in _VR_SECONDARY_STEP_WORDING):
+            return Check(name, False, "unexplained duration states a hypothesis the renderer "
+                         "does not write")
+        timing = _VR_SECONDARY_TIMING_RE.match(match[1])
+        if allowed is not None and (not timing or (timing[1], timing[2]) not in allowed):
+            return Check(name, False, "unexplained duration timing does not re-derive from a "
+                         "required pole's secondary steps in findings")
+    # #603 will supply experiment records. A free-form ID cannot authorize a causal claim.
+    return Check(name, True, "no causal attribution in unexplained step timings")
+
+
 def check_measured_cause_matches_rendered_timeline(report: str) -> Check:
     """No agent prompt's MEASURED CAUSE may point at the pole's rendered timeline as
     showing the finding "as sequential steps in the timeline above" unless that pole's
@@ -12783,6 +12862,40 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                  else f"{len(found)} OPT84 finding(s), {len(cards)} card(s) checked")
 
 
+def check_opt124_release_build_targets_uncredited(report: str,
+                                                  findings_path: Path | None) -> Check:
+    """Every OPT124 finding credits nothing and states why.
+
+    OPT124 is a static workflow read: it proves adjacent per-target build
+    invocations, never how long one combined invocation takes, so a wall-clock
+    or runner-minute figure on it is a number nothing measured."""
+    name = "adjacent per-target build findings are uncredited and state why"
+    data, err = _load_findings_doc(findings_path)
+    if err:
+        return Check(name, True, err, skipped=True)
+    found = [f for f in _as_list(_as_dict(data).get("findings"))
+             if isinstance(f, dict) and str(f.get("pattern") or "") == "OPT124"]
+    if not found:
+        return Check(name, True, "no adjacent per-target build findings")
+    bad: list[str] = []
+    for f in found:
+        fid = str(f.get("id") or "?")
+        wc = _num(f.get("wall_clock_p50_s"))
+        if wc is not None and wc > 0:
+            bad.append(f"{fid}: OPT124 carries wall_clock_p50_s {wc}")
+        if f.get("runner_min_saving") is not None:
+            bad.append(f"{fid}: OPT124 carries runner_min_saving "
+                       f"{f.get('runner_min_saving')!r}")
+        if f.get("sizing_basis") != "uncredited":
+            bad.append(f"{fid}: OPT124 sizing_basis {f.get('sizing_basis')!r}, "
+                       "not 'uncredited'")
+        if not str(f.get("runner_min_unsized_reason") or "").strip():
+            bad.append(f"{fid}: OPT124 has no runner_min_unsized_reason")
+    if bad:
+        return Check(name, False, "; ".join(bad))
+    return Check(name, True, f"{len(found)} OPT124 finding(s) credit nothing")
+
+
 def check_opt82_type_aware_lint_uncredited(report: str,
                                            findings_path: Path | None) -> Check:
     """Every OPT82 finding is UNCREDITED and names its rules, and every OPT82
@@ -13892,6 +14005,8 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
             return Check(name, False,
                          "an unmeasured path-filter finding vanished instead of "
                          "appearing in 'Also noticed'")
+        if any(_as_dict(f).get("opt17_health_interval") for f in findings):
+            return Check(name, False, "OPT17 hides the unbenchmarked health interval")
         return Check(name, True, "no 'Also noticed' appendix", skipped=True)
     # Per appendix pattern block, the (wf_base, job_base) keys its `**Where:**` line discloses.
     block_keys: dict[str, set[tuple[str, str]]] = {}
@@ -13915,7 +14030,8 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
                      "an unmeasured path-filter finding vanished instead of appearing "
                      "in 'Also noticed'")
     if not pole_jobs and not any(
-            _as_dict(f).get("pattern") == "OPT115" for f in findings):
+            _as_dict(f).get("pattern") == "OPT115" or _as_dict(f).get("opt17_health_interval")
+            for f in findings):
         return Check(name, True, "no drilled poles", skipped=True)
     offenders = []
     for f in findings:
@@ -13944,6 +14060,13 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
                         f"{workers} unchanged workers.")
             if expected not in block:
                 return Check(name, False, "OPT115 omits its modeled step ceiling or worker count")
+            continue
+        if pat == "OPT17" and isinstance(f.get("opt17_health_interval"), dict):
+            if (f.get("wall_clock_p50_s") is not None
+                    or f.get("runner_min_saving") is not None):
+                return Check(name, False, "OPT17 credits an unbenchmarked health interval")
+            if pat not in block_keys:
+                return Check(name, False, "OPT17 hides the unbenchmarked health interval")
             continue
         if pat not in block_keys:
             continue   # this pattern isn't rendered in the appendix
@@ -19092,6 +19215,37 @@ def check_minority_gate_tails(report: str, findings_path: Path | None = None) ->
                  else f"{len(stamped)} minority gate tail(s) re-derived")
 
 
+def check_split_job_prompts_preserve_gate(report: str) -> Check:
+    """Require the ruleset change separately from keeping an aggregator."""
+    name = "job-split prompts preserve required checks"
+    if "<!-- ci-speedup:split-job-checklist=v1 -->" not in report:
+        return Check(name, True, "report predates the job-split checklist", skipped=True)
+    bodies = re.findall(
+        r"^#### 🤖 Prompt for your coding agent[^\n]*\n\s*```text\n(.*?)\n```",
+        report, flags=re.MULTILINE | re.DOTALL)
+    split_signals = (
+        "REQUIRED-CHECK CHECKLIST FOR A JOB SPLIT",
+        "into its own sibling job",
+        "only then add shards or jobs",
+        "Go list-then-run recipe:",
+        "Optional --bmf wall-clock recipe: shard the test run",
+        "moving the step to its own job",
+    )
+    failures = []
+    checked = 0
+    for index, body in enumerate(bodies, 1):
+        if not any(signal in body for signal in split_signals):
+            continue
+        checked += 1
+        gate_lines = [line for line in body.splitlines()
+                      if line.startswith("- Add the new checks to the required set")]
+        if len(gate_lines) != 1 or not all(
+                term in gate_lines[0] for term in ("ruleset", "branch protection", "admin")):
+            failures.append(f"prompt {index} omits the administrator's required-check update")
+    return Check(name, not failures,
+                 "; ".join(failures) if failures else f"{checked} job-split prompt(s) checked")
+
+
 def check_job_adding_prompts_state_runner_minute_effect(
         report: str, findings_path: Path | None = None) -> Check:
     """Closed-world prompt guard for fixes that add jobs, shards or machines.
@@ -20248,8 +20402,10 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_pole_anchors_resolve(report),
         check_rca_hands_off_never_prescribes(report),
         check_job_adding_prompts_state_runner_minute_effect(report, findings_path),
+        check_split_job_prompts_preserve_gate(report),
         check_wall_clock_runner_minute_effects(report, findings_path),
         check_measured_cause_matches_rendered_timeline(report),
+        check_secondary_step_observations(report, findings_path),
         check_skip_family_prompts_carry_pending_caveat(report),
         check_also_noticed_count_honest(report),
         check_no_bill_heading_for_unsized_saving(report, findings_path),
@@ -20303,6 +20459,7 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_tier2_measured_basis(report, findings_path),
         check_opt79_uncredited_rows_rederived(report, findings_path),
         check_opt82_type_aware_lint_uncredited(report, findings_path),
+        check_opt124_release_build_targets_uncredited(report, findings_path),
         check_opt83_parallel_steps(report, findings_path),
         check_opt84_tool_swap(report, findings_path),
         check_opt79_findings_rederived(report, findings_path),

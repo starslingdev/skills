@@ -6285,10 +6285,6 @@ _LEGACY_SIZING: dict[str, dict[str, Any]] = {
     "OPT16": {"model": "direct", "default_s": 10.0},  # within-job duplicate commands
     # Docker family.
     "OPT18": {"model": "direct", "default_s": 10.0},  # all containers started
-    # OPT19 is sized inline by scan.py from the MEASURED per-run sleep total
-    # (summed sleep_ms across test source). "measured" preserves it rather than
-    # overwriting with a flat default.
-    "OPT19": {"model": "measured"},  # test source sleep dominance
     "OPT20": {"model": "runner-min-only", "hit_rate": 0.0},  # unpinned docker tags — reliability
     # Parallelization (non fast-path).
     "OPT21": {"model": "measured"},  # unnecessary needs: edge path delta
@@ -7763,6 +7759,15 @@ def _size_finding(f: dict[str, Any], crit: dict[str, Any],
     Every branch that leaves `runner_min_saving` at None (unsized) also stamps
     a literally true `runner_min_unsized_reason`; a branch that sizes the
     effect to zero sets 0.0 (`tests/test_unsized_reason_guard.py`)."""
+    if f.get("opt2_setup_io_static") or f.get("setup_io_overlap"):
+        # Neither a source-only command match nor the sum of two serial step
+        # timings measures the net effect of changing the setup.
+        reason = f.get("runner_min_unsized_reason") or "the proposed setup change has not been measured"
+        f.update(wall_clock_p50_s=None, runner_min_saving=None, tier=2, realization="none",
+                 sizing_basis="uncredited", wall_clock_unsized_reason=reason,
+                 size_note=f"runner-minute effect: unsized ({reason})")
+        _unsized_runner_min(f, reason)
+        return
     registered_sizer = _REGISTERED_SIZERS.get(f.get("pattern"))
     if registered_sizer is not None:
         registered_sizer(f, crit, monthly_volume)
@@ -7785,6 +7790,12 @@ def _size_finding(f: dict[str, Any], crit: dict[str, Any],
             }
     if f.get("mutable_shard_timings_static"):
         return  # Pinning a timing record does not establish a measured saving.
+    if f.get("opt17_health_interval"):
+        reason = "a shorter health interval was not benchmarked"
+        f.update(wall_clock_p50_s=None, runner_min_saving=None, tier=2,
+                 realization="none", size_note=f"runner-minute saving: unsized ({reason})")
+        _unsized_runner_min(f, reason)
+        return
     if f.get("positional_splitter_static"):
         # Source proves an unstable assignment rule, not a duration or current
         # imbalance. Any runner-minute saving (fewer shard timeouts and reruns)
@@ -8301,7 +8312,8 @@ def _resolve_job_runner(job_key: str, job_runner: dict[str, str],
 def _stamp_sizing_basis(f: dict[str, Any]) -> None:
     """Stamp `sizing_basis` in place (never touches the pre-existing
     `measured_signal` — see _sizing_basis)."""
-    if f.get("sizing_basis") in {"measured", "modeled"}:
+    if (f.get("sizing_basis") in {"measured", "modeled"}
+            or f.get("opt17_health_interval") or f.get("opt2_setup_io_static")):
         return
     basis = _sizing_basis(f.get("pattern", ""))
     if basis is not None:
@@ -10654,6 +10666,35 @@ def _fetch_required_checks(
         frozenset(names), complete, classic_read, rulesets_read)
 
 
+def _merge_queue_bypass(client: "GhClient", repo: str, branch: str | None) -> bool | None:
+    """Whether anyone may merge to `branch` around its merge queue (OPT125).
+
+    GitHub returns a ruleset's `bypass_actors` only to callers who can edit it, so
+    an absent list is None (unknown), never "nobody". One enforced queue rule with
+    an empty list is enough: no other ruleset can loosen it."""
+    if not branch:
+        return None
+    rulesets = client.json(f"repos/{repo}/rulesets?includes_parents=true", allow_missing=True)
+    answers: list[bool | None] = []
+    for row in rulesets if isinstance(rulesets, list) else []:
+        rid = row.get("id") if isinstance(row, dict) else None
+        detail = (client.json(f"repos/{repo}/rulesets/{rid}", allow_missing=True)
+                  if rid is not None else None)
+        if not isinstance(detail, dict):
+            answers.append(None)
+            continue
+        if ((detail.get("enforcement") or "active") != "active"
+                or not _ruleset_ref_in_scope(detail, branch)
+                or not any(isinstance(rule, dict) and rule.get("type") == "merge_queue"
+                           for rule in detail.get("rules") or [])):
+            continue
+        actors = detail.get("bypass_actors")
+        answers.append(bool(actors) if isinstance(actors, list) else None)
+    if False in answers:
+        return False
+    return True if answers and None not in answers else None
+
+
 _OPT98_MIN_MERGES_PER_DAY = 30      # C1: below this the up-to-date rule is cheap
 _OPT98_MIN_RUNS = 15                # C2: successful first-attempt runs per event (as OPT97)
 _OPT98_REPROVE_RATIO = .8           # C2: queue median at least this share of the PR median
@@ -11255,8 +11296,9 @@ _STRUCTURAL_META: dict[str, dict[str, Any]] = {
             "test-failure exit; output-diff scoped vs full before adoption"),
         "rollout": (
             "run scoped + full in parallel for N runs (>=1-2 weeks of PRs) and "
-            "compare pass/fail + coverage before adoption; keep the full job on "
-            "the default branch and merge queue after adoption"),
+            "compare pass/fail + coverage before adoption; after adoption keep the "
+            "full job in a merge queue every change must pass, or otherwise on the "
+            "default branch or a schedule"),
     },
     "OPT71": {
         "severity": "HIGH", "risk": "MEDIUM",
@@ -20465,7 +20507,8 @@ def _opt107_side_effect_job_names(wf_doc: dict[str, Any]) -> set[str]:
             run, uses = step.get("run"), step.get("uses")
             if ((isinstance(run, str) and _OPT107_SIDE_EFFECT_STEP_RE.search(run))
                     or (isinstance(uses, str)
-                        and _OPT107_SIDE_EFFECT_USES_RE.search(uses))):
+                        # The action, never its ref: `@release/v1` is a version.
+                        and _OPT107_SIDE_EFFECT_USES_RE.search(uses.split("@", 1)[0]))):
                 side_effect = True
         if side_effect:
             names.update(label.strip().lower() for label in labels if label.strip())
@@ -29636,8 +29679,8 @@ def _attach_cache_log_evidence(client: "GhClient", repo: str,
         logs get fetched."""
         sel = []
         for f in findings:
-            if f.get("bun_install_cache_missing"):
-                # Existing logs cannot measure the proposed cache's warm install.
+            if f.get("bun_install_cache_missing") or f.get("opt2_setup_io_static"):
+                # These leads need a measurement of the proposed setup change.
                 continue
             pat = f.get("pattern")
             if pat not in _CACHE_FAMILY and not f.get("static_cache_lint"):
@@ -33774,6 +33817,100 @@ def _persist_pole_logs(
         logger.debug("saved pole log for %s -> %s (closest to P50 of %d qualifying "
                      "runs)", job, fn, len(qual))
     return manifest
+
+
+_OPT17_HEALTH_INTERVAL_TOLERANCE_S = 1
+_OPT17_EXAMPLE_HEALTH_INTERVAL_S = 1
+_OPT17_STEP_TIMESTAMP_PRECISION_S = 1
+
+
+def _opt17_readiness_wait(log: str, service: str, start: _dt.datetime,
+                          finish: _dt.datetime) -> float | None:
+    """Join GitHub's service wait markers to the Initialize containers span."""
+    opener = "##[group]Waiting for all services to be ready"
+    if opener not in log:
+        return None
+    # The Jobs API stamps steps in whole seconds while log lines keep fractions,
+    # so a line inside the step's final second sorts after `completed_at`.
+    finish = finish + _dt.timedelta(seconds=_OPT17_STEP_TIMESTAMP_PRECISION_S)
+    records, _, _ = _opt80_log_records(log)
+    groups = [i for i, (when, line) in enumerate(records)
+              if start <= when <= finish and line == opener]
+    if len(groups) != 1:
+        return None
+    waiting = None
+    healthy = None
+    wait_line = _re.compile(_re.escape(service) +
+                            r" service is starting, waiting [1-9][0-9]* seconds before checking again\.")
+    for when, line in records[groups[0] + 1:]:
+        if when > finish or line.startswith("##[group]"):
+            return None
+        if line == "##[endgroup]":
+            if waiting is not None and healthy is not None and waiting < healthy <= when:
+                return (healthy - waiting).total_seconds()
+            return None
+        if wait_line.fullmatch(line) and start <= when and healthy is None:
+            waiting = when if waiting is None else waiting
+        elif line == f"{service} service is healthy." and healthy is None:
+            healthy = when
+        else:
+            return None
+    return None
+
+
+def _ground_opt17_health_intervals(
+    findings: list[dict[str, Any]], pole_logs: list[dict[str, Any]], data_dir: Path,
+    workflows: dict[str, Any], jobs_by_workflow: dict[str, list], required: frozenset[str],
+) -> None:
+    """Use existing captured logs. Keep the observation and any ceiling uncredited."""
+    health_findings = [f for f in findings
+                       if (f.get("opt17_health_interval") or {}).get("source") == "actions"]
+    if not health_findings:
+        return
+    for entry in pole_logs:
+        workflow, job_name = entry.get("workflow_file"), entry.get("job")
+        jobs = (workflows.get(workflow) or {}).get("jobs")
+        yaml_job = _opt83_match_yaml_job(jobs, str(job_name)) if isinstance(jobs, dict) else None
+        services = yaml_job[1].get("services") if yaml_job is not None else None
+        if not isinstance(services, dict) or len(services) != 1:
+            continue
+        matching = [f for f in health_findings if f["workflow_file"] == workflow
+                    and f["affected_jobs"] == [yaml_job[0]]]
+        if len(matching) != 1 or not entry.get("file"):
+            continue
+        sampled_job = next((job for run in jobs_by_workflow.get(workflow, []) for job in run
+                            if job.get("id") == entry.get("job_id")), None)
+        if sampled_job is None or sampled_job.get("conclusion") != "success":
+            continue
+        init_steps = [step for step in sampled_job.get("steps") or []
+                      if step.get("name") == "Initialize containers"
+                      and step.get("conclusion") == "success"]
+        if len(init_steps) != 1 or (span := _step_span(init_steps[0], sampled_job)) is None:
+            continue
+        try:
+            log = (data_dir / entry["file"]).read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        finding = matching[0]
+        fact = finding["opt17_health_interval"]
+        observed = _opt17_readiness_wait(log, fact["service"], *span)
+        interval = fact["interval_s"]
+        if observed is None:
+            continue
+        multiple = max(1, round(observed / interval))
+        if abs(observed - multiple * interval) > _OPT17_HEALTH_INTERVAL_TOLERANCE_S:
+            continue
+        fact["observed_wait_s"] = round(observed, 2)
+        finding["evidence"] += (
+            f" In the captured run, Initialize containers spent {observed:.2f}s "
+            "waiting for the service to report healthy.")
+        if entry.get("check") in required:
+            ceiling = round(min(observed, interval) - _OPT17_EXAMPLE_HEALTH_INTERVAL_S, 2)
+            fact["example_ceiling_s"] = ceiling
+            finding["evidence"] += (
+                f" A {_OPT17_EXAMPLE_HEALTH_INTERVAL_S:g}s interval could remove up to "
+                f"{ceiling:g}s of one polling window if the same probe succeeds earlier. "
+                "A paired benchmark is needed.")
 
 
 def _detect_opt13_build_in_scripts(
@@ -40728,6 +40865,14 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         jobs_fetch_failures += failures
         return [jobs for _, jobs in kept]
 
+    def _default_branch_push_volume(wf_path: str) -> int | None:
+        wf_id = (wf_by_path.get(wf_path) or {}).get("id")
+        if wf_id is None or not default_branch:
+            return None
+        doc = client.json(_push_volume_endpoint(repo, wf_id, default_branch, created_before))
+        total = doc.get("total_count") if isinstance(doc, dict) else None
+        return total if isinstance(total, int) and not isinstance(total, bool) else None
+
     append_collected_findings(findings, CollectedRuns(
         root=root, workflows=_wf_docs, runs=sampled_runs_by_wf,
         jobs=jobs_per_run_by_wf, volumes=vol_by_wf,
@@ -40740,8 +40885,15 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         config_eras={wf: (config_era_boundary_by_wf.get(wf), content_era_by_wf.get(wf))
                      for wf in config_era_boundary_checked},
         all_status_runs=all_status_runs_by_wf, cached_jobs=_cached_run_jobs,
-        sample_jobs=_sample_detector_jobs,
+        sample_jobs=_sample_detector_jobs, default_branch=default_branch,
+        queue_bypass=lambda: _merge_queue_bypass(client, repo, default_branch),
+        push_volume=_default_branch_push_volume,
     ))
+    # Removing the repeated runs already covers batching them: credit one, not both.
+    _queue_repeats = {f["workflow_file"] for f in findings
+                      if f.get("pattern") == "OPT125" and f.get("runner_min_saving")}
+    findings[:] = [f for f in findings if not (
+        f.get("pattern") == "OPT107" and f.get("workflow_file") in _queue_repeats)]
     _opt96_check_default_branch(findings_doc, default_branch)
     _ground_opt96(findings, drill_poles or poles, _wf_docs,
                   fetch_gaps={str(g.get("workflow_file")) for g in _sample_gaps()})
@@ -40768,6 +40920,12 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # other finding.
     if with_logs:
         _attach_cache_log_evidence(client, repo, findings, jobs_per_run_by_wf)
+        if data_dir is not None and pole_logs and not workflow_yaml_skew:
+            _ground_opt17_health_intervals(
+                findings, pole_logs, data_dir, _wf_docs, jobs_per_run_by_wf,
+                req_names if required_checks is not None and required_checks.complete
+                else frozenset(),
+            )
 
     # A cache log distribution belongs to the same workflow/job finding even
     # when the finding is not OPT96. Reuse the already-fetched pole logs; this

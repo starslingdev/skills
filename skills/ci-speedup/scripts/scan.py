@@ -2464,6 +2464,176 @@ _DOCKER_CONTEXT_RE = re.compile(
 )
 
 
+_OPT17_MIN_HEALTH_INTERVAL_S = 5
+_OPT17_DIRECTORY_CHANGE_RE = re.compile(
+    r"(?:^|[\s;&|(])(?:cd|pushd|popd|chdir|Set-Location)(?=\s|$|[;&|)])")
+
+
+def _opt17_health_seconds(value: Any) -> float | None:
+    """Read literal Docker durations, including compound values such as 1m30s."""
+    if not isinstance(value, str) or len(value) > 40:
+        return None
+    units = {"h": 3600, "m": 60, "s": 1, "ms": .001,
+             "us": 1e-6, "µs": 1e-6, "μs": 1e-6, "ns": 1e-9}
+    parts = re.findall(r"([0-9]+(?:\.[0-9]+)?)(ms|us|µs|μs|ns|h|m|s)", value)
+    if not parts or "".join(number + unit for number, unit in parts) != value:
+        return None
+    return sum(float(number) * units[unit] for number, unit in parts)
+
+
+def _opt17_service_interval(options: Any) -> float | None:
+    if not isinstance(options, str):
+        return None
+    try:
+        args = iter(shlex.split(options))
+    except ValueError:
+        return None
+    intervals = []
+    probe = False
+    for token in args:
+        key, equals, value = token.partition("=")
+        if key == "--no-healthcheck" and value != "false":
+            return None
+        if key == "--health-cmd":
+            # Without a probe command the interval only applies to an image
+            # HEALTHCHECK, which the workflow does not show.
+            probe = bool(value) if equals else bool(next(args, ""))
+        elif key == "--health-interval":
+            intervals.append(value if equals else next(args, ""))
+        elif not equals and key in {
+            "--health-cmd", "--health-retries", "--health-timeout", "--health-start-period",
+            "--health-start-interval", "--env", "-e", "--label", "-l", "--name", "--hostname",
+            "--volume", "-v", "--mount", "--publish", "-p", "--network",
+        }:
+            next(args, None)
+    return _opt17_health_seconds(intervals[0]) if probe and len(intervals) == 1 else None
+
+
+def _opt17_compose_intervals(root: Path, cwd: str, command: str
+                             ) -> list[tuple[str, float]]:
+    """Read the explicit Compose project a literal blocking startup waits on."""
+    import yaml
+
+    if (not command.lstrip().startswith(("docker ", "docker-compose "))
+            or cwd.startswith("/") or re.search(r"[$`;&|<>\\]", command + cwd)):
+        return []
+    try:
+        tokens = shlex.split(command, comments=True)
+    except ValueError:
+        return []
+    if tokens[:2] == ["docker", "compose"]:
+        args = tokens[2:]
+    elif tokens[:1] == ["docker-compose"]:
+        args = tokens[1:]
+    else:
+        return []
+    base = root / cwd
+    explicit = args[:1] in (["-f"], ["--file"]) and len(args) >= 2
+    names = [args[1]] if explicit else [
+        "compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"]
+    args = args[2:] if explicit else args
+    if args[:1] != ["up"] or "--wait" not in args[1:]:
+        return []
+    operands = []
+    rest = iter(args[1:])
+    for token in rest:
+        if token in {"-d", "--detach", "--wait", "--no-build"}:
+            continue
+        if token == "--wait-timeout" and next(rest, "").isdigit():
+            continue
+        if re.fullmatch(r"[\w.][\w.-]*", token):
+            operands.append(token)
+        else:
+            return []
+    paths = [base / name for name in names if (base / name).is_file()]
+    if (len(paths) != 1 or not _inside_scan_root(paths[0])
+            or (base / ".env").exists() or (not explicit and any(
+                (base / name).exists() for name in (
+                    "compose.override.yaml", "compose.override.yml",
+                    "docker-compose.override.yaml", "docker-compose.override.yml")))):
+        return []
+    try:
+        text = _read_config_text(paths[0])
+        config = yaml.safe_load(text) if text else None
+    except (OSError, ValueError, yaml.YAMLError):
+        return []
+    services = config.get("services") if isinstance(config, dict) and "include" not in config else None
+    if not isinstance(services, dict) or set(operands) - services.keys():
+        return []
+    intervals = []
+    for name in operands or services:
+        service = services[name]
+        if not isinstance(service, dict) or "extends" in service or (
+                service.get("profiles") and not operands):
+            continue
+        health = service.get("healthcheck")
+        if not isinstance(health, dict) or health.get("disable", False) is not False:
+            continue
+        test = health.get("test")
+        if not test or isinstance(test, list) and test[:1] == ["NONE"]:
+            continue  # No probe in the file: any image HEALTHCHECK is not visible.
+        interval = _opt17_health_seconds(health.get("interval"))
+        if interval is not None:
+            intervals.append((str(name), interval))
+    return intervals
+
+
+def _opt17_health_hits(doc: dict, raw: str, lanes: list[str], root: Path,
+                       default_branch: str) -> list[Hit]:
+    events = set(lanes) & {"pull_request", "pull_request_target", "merge_group"}
+    hits: list[Hit] = []
+    for job_name, job in _jobs_from_doc(doc).items():
+        if not isinstance(job, dict):
+            continue
+        reachable = {event for event in events if _opt96_condition_allows(
+            job.get("if"), event, default_branch)}
+        if not reachable:
+            continue
+        seen: set[tuple[str, str, float]] = set()
+
+        def add(source: str, service: str, seconds: float | None, line: int) -> None:
+            if seconds is None or seconds < _OPT17_MIN_HEALTH_INTERVAL_S:
+                return
+            key = (source, service, seconds)
+            if key in seen:
+                return
+            seen.add(key)
+            finding = {"source": source, "service": service, "interval_s": seconds}
+            platform = "GitHub Actions" if source == "actions" else "Docker Compose"
+            hits.append(Hit(
+                line=line, affected_jobs=[job_name],
+                evidence=f"The {platform} service health probe is scheduled every {seconds:g}s.",
+                match_text=f"{job_name}#{source}-health-probe-{len(seen)}",
+                facts={"title": "Service readiness may wait for a slow health probe",
+                       "opt17_health_interval": finding, "realization": "none",
+                       "wall_clock_unsized_reason":
+                           "a shorter health interval was not benchmarked",
+                       "runner_min_unsized_reason":
+                           "a shorter health interval was not benchmarked"},
+            ))
+
+        services = job.get("services")
+        if isinstance(services, dict):
+            for name, service in services.items():
+                if isinstance(service, dict):
+                    add("actions", str(name), _opt17_service_interval(service.get("options")),
+                        _line_of_in_job(raw, job_name, f"{name}:"))
+        for step in _steps(job):
+            if not any(_opt96_condition_allows(step.get("if"), event, default_branch)
+                       for event in reachable):
+                continue
+            if any(isinstance(env, dict) and {"COMPOSE_FILE", "COMPOSE_PROFILES"} & env.keys()
+                   for env in (doc.get("env"), job.get("env"), step.get("env"))):
+                continue
+            cwd = _script_working_directory(job, step, doc)
+            for line in _run(step).splitlines():
+                if _OPT17_DIRECTORY_CHANGE_RE.search(line):
+                    break  # Later lines run from a directory the scan cannot follow.
+                for service, interval in _opt17_compose_intervals(root, cwd, line):
+                    add("compose", service, interval, _line_of_in_job(raw, job_name, line.strip()))
+    return hits
+
+
 def _detect_opt17(doc: dict, raw: str) -> list[Hit]:
     """`run:` blocks containing a `sleep N` of 5+ seconds — classic
     sleep-based container readiness wait.
@@ -4344,33 +4514,44 @@ def _detect_opt1(doc: dict, raw: str) -> list[Hit]:
 # ---- OPT2 — Uncached Large Downloads -----------------------------------------
 
 def _detect_opt2(doc: dict, raw: str) -> list[Hit]:
-    """`playwright install` with no preceding `actions/cache` step in the same
-    job (catalog OPT2 heuristic)."""
+    """A download without a preceding cache or a literal presence check."""
+    from detectors.opt122_overlap_setup_io import setup_download
+
     hits: list[Hit] = []
     for job_name, job in _jobs_from_doc(doc).items():
         if not isinstance(job, dict):
             continue
         leaves = job_walk(job).leaves
-        install = next((lf for lf in leaves if _PW_INSTALL_RE.search(_run(lf.step))), None)
-        if install is None:
-            continue
-        # The claim is "no preceding cache", so it fails CLOSED: any cache
-        # declared before the install counts, `background: true` included (it is
-        # usually awaited by a `wait:` / `wait-all:` before the install, and the
-        # YAML cannot show otherwise). Only a sibling in the install's own
-        # `parallel:` group is excluded: those two run at the same time, so the
-        # restore cannot have happened first. A cache in an EARLIER group counts.
-        if any("actions/cache" in _uses(lf.step)
-               and not (install.group is not None and lf.group == install.group)
-               for lf in leaves[:install.index]):
-            continue  # cached already
-        hits.append(Hit(
-            line=_line_of_in_job(raw, job_name, "playwright install"),
-            affected_jobs=[job_name],
-            evidence=(f"job `{job_name}` runs `playwright install` with no "
-                      f"preceding `actions/cache` step keyed on the Playwright version"),
-            match_text=job_name,
-        ))
+        # Keep the established Playwright lead when the job has several downloads.
+        candidates = sorted(leaves, key=lambda leaf: not _PW_INSTALL_RE.search(_run(leaf.step)))
+        for leaf in candidates:
+            command = _run(leaf.step).strip()
+            if _PW_INSTALL_RE.search(command):
+                what = "playwright install"
+            elif not leaf.step.get("if") and setup_download(command) in (
+                "Rust toolchain download", "APT index refresh and package install"
+            ):
+                what = command
+            else:
+                continue
+            # A cache in the current parallel group is not a prior restore.
+            # A cache in an earlier group can be awaited before this step.
+            if any("actions/cache" in _uses(prior.step)
+                   and not (leaf.group is not None and prior.group == leaf.group)
+                   for prior in leaves[:leaf.index]):
+                continue
+            if what == "playwright install":
+                evidence = (f"job `{job_name}` runs `playwright install` with no "
+                            "preceding `actions/cache` step keyed on the Playwright version")
+            else:
+                evidence = (f"job `{job_name}` runs `{what}` without a visible "
+                            "presence check or preceding cache restore")
+            hits.append(Hit(
+                line=_line_of_in_job(raw, job_name, what), affected_jobs=[job_name],
+                evidence=evidence, match_text=job_name,
+                facts={"opt2_setup_io_static": True} if what != "playwright install" else {},
+            ))
+            break
     return hits
 
 
@@ -8813,7 +8994,7 @@ _DETECTORS = registered_mapping((
 # The pre-registry catalog, including declarative and manual rows. Remove an
 # old id when it is migrated. New ids are owned by their own module.
 _LEGACY_PATTERN_IDS = frozenset(
-    f"OPT{number}" for number in range(1, 115) if number not in (10, 13, 23, 67, 92, 95, 99))  # report-defaults: internal
+    f"OPT{number}" for number in range(1, 115) if number not in (10, 13, 19, 23, 67, 92, 95, 99))  # report-defaults: internal
 
 
 def validate_pattern_ownership(catalog_ids: set[str],
@@ -13761,6 +13942,9 @@ def scan(root: Path, catalog_path: Path, default_branch: str | None = None) -> d
                     doc, raw, root=root, default_branch=default_branch))
             elif entry.pattern == "OPT16":
                 hits = list(_detect_opt16(doc, raw, package_scripts=type_aware_lint))
+            elif entry.pattern == "OPT17":
+                hits = _detect_opt17(doc, raw) + _opt17_health_hits(
+                    doc, raw, workflow_lanes.get(rel, []), root, default_branch or "main")
             elif fn is not None:
                 hits = list(fn(doc, raw))
             elif entry.match or entry.yaml_path:

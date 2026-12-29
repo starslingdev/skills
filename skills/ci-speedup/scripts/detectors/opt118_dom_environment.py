@@ -163,7 +163,12 @@ def _config(root: Path, cwd: Path, tool: str, args: list[str]) -> tuple[str | No
     return "node", "runner default"
 
 
-def _declared_cwd(context: CollectedRuns, entry: dict, command: str) -> Path | None:
+def _declared_cwd(context: CollectedRuns, entry: dict, command: str,
+                  script: list[str] | None = None) -> Path | None:
+    """The working directory of the one step whose `run` is `command`.
+
+    A multi-line `run: |` step logs only its first line in the `Run` header; pass
+    the echoed script lines as `script` to match that step by its whole body."""
     from scan import _script_working_directory
     from workflow_steps import job_leaf_steps
 
@@ -187,7 +192,13 @@ def _declared_cwd(context: CollectedRuns, entry: dict, command: str) -> Path | N
                          and _matrix_base_raw(str(job["name"])) == base))]
     if len(keys) != 1:
         return None
-    steps = [step for step in job_leaf_steps(keys[0]) if str(step.get("run") or "").strip() == command]
+    def _body(run: Any) -> list[str]:
+        return [line.strip() for line in str(run or "").splitlines() if line.strip()]
+
+    wanted = [line.strip() for line in script if line.strip()] if script is not None else None
+    steps = [step for step in job_leaf_steps(keys[0])
+             if (_body(step.get("run")) == wanted if wanted is not None
+                 else str(step.get("run") or "").strip() == command)]
     if len(steps) != 1:
         return None
     relative = _script_working_directory(keys[0], steps[0], workflow)
