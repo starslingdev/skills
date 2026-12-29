@@ -100,6 +100,7 @@ _EXPECTED_PARSE_LOG_LEAF_ORDER = (
     "test-isolated-serial",
     "test-loop-serial",
     "vendored-lib-build",
+    "bun-workspace-queue",
     # The withheld OPT78 card never hides a measured leaf; it outranks only the
     # observation-only cache-restore leaf.
     "pytest-startup-bound",
