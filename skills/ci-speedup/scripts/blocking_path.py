@@ -972,7 +972,12 @@ def _floor_note(pole: dict[str, Any],
     # `pole − the file-backed name` (else a universal managed check between them inflates it).
     # floor_next is None when there's no FILE-BACKED floor to NAME → no coherent note.
     exact_floor = pole.get("_per_pr_floor")
+    # A modal-chain member is excluded: its per-PR rows floor it against the
+    # longest OTHER check on each PR, which counts its serial `needs:` partner
+    # as a concurrent sibling. It renders the chain-stage branch below, or no
+    # note when the guards suppress it (cell 7), like `_pole_addressable`.
     if (isinstance(exact_floor, dict) and pole_p > 0
+            and not isinstance(pole.get("_chain_member"), dict)
             and exact_floor.get("completion_known") is True):
         exact_max = _required_ladder_capped(
             pole, max(_num(exact_floor.get("max_saving_s")) or 0.0, 0.0))
@@ -7218,6 +7223,12 @@ _OPT123_POLE_POINTER = ("(no log-level detector fired, but a **catalog observati
                         "one lint rule dominates the captured step; uncredited) matched this "
                         "pole's lint step - see its **Catalog observation - OPT123** block "
                         "above.)")
+# A log detector matched, but off the pole's dominant work (ARCHITECTURE §12.4b):
+# not a coverage gap, and render declines a gap-fill for it, so the waterfall must
+# not print the open-gap note that verify_report reads as a gap-fill demand.
+_OFFCATEGORY_POLE_POINTER = ("(a log detector matched this job's log, but not its dominant "
+                             "step - see the **Secondary observation** below; the dominant "
+                             "step is the one to investigate.)")
 
 
 def _stamp_job_matches(row: dict[str, Any], targets: list[str]) -> bool:
@@ -7391,6 +7402,7 @@ def _pole_waterfall_body(pole: dict[str, Any], leaf: dict[str, Any] | None,
                      opt79_present: bool = False,
                      opt82_present: bool = False,
                      opt123_present: bool = False,
+                     offcategory_present: bool = False,
                      steps_overlap: "str | None" = None,
                      steps_dropped: bool = False,
                      generic_structural: "tuple[str, ...]" = ()) -> list[str]:
@@ -7419,7 +7431,11 @@ def _pole_waterfall_body(pole: dict[str, Any], leaf: dict[str, Any] | None,
 
     `generic_structural`: the pole's only catalog matches are these generic structural
     patterns (`_GENERIC_STRUCTURAL_PATTERNS`) and a log was captured, so it reads as the
-    coverage gap it is (the phase-4a trigger), naming the pattern that did match."""
+    coverage gap it is (the phase-4a trigger), naming the pattern that did match.
+
+    `offcategory_present`: a log detector matched but was demoted off-category
+    (ARCHITECTURE §12.4b), so the pole is not a coverage gap and render declines a
+    gap-fill for it; the body points at the secondary observation instead."""
     # The coverage-gap notes, shared by both render paths. A generic structural match is named
     # so the note does not contradict its card below, but it never suppresses the trigger.
     _gen = ", ".join(generic_structural)
@@ -7579,6 +7595,8 @@ def _pole_waterfall_body(pole: dict[str, Any], leaf: dict[str, Any] | None,
             lines += ["", "   " + _OPT82_POLE_POINTER]
         elif log_present and leaf is None and opt123_present:
             lines += ["", "   " + _OPT123_POLE_POINTER]
+        elif log_present and leaf is None and offcategory_present:
+            lines += ["", "   " + _OFFCATEGORY_POLE_POINTER]
         elif log_present and leaf is None:
             # A log WAS captured but no detector recognized it - surface that loudly
             # rather than silently showing the timeline with no drill (a missed root
@@ -7649,6 +7667,8 @@ def _pole_waterfall_body(pole: dict[str, Any], leaf: dict[str, Any] | None,
             lines += ["", _OPT82_POLE_POINTER]
         elif opt123_present and leaf is None:
             lines += ["", _OPT123_POLE_POINTER]
+        elif offcategory_present and leaf is None and log_present:
+            lines += ["", _OFFCATEGORY_POLE_POINTER]
         elif not log_present:
             _target = "this job" if steps_dropped else f"`{dom}`"
             lines += ["", f"(no captured log for this job — run with `--log "
@@ -12624,6 +12644,10 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             "assertions, and workload unchanged. Reset clock state after each test.",
             "Confirm the wait with a profile or controlled timing comparison before claiming savings.",
         ))
+    if pat == "OPT122":
+        from detectors.opt122_overlap_setup_io import SETUP_IO_RAILS
+
+        body.extend(SETUP_IO_RAILS)
     if workflow_builds:
         for recipe in dict.fromkeys(str(m["fix_strategy"]) for m in workflow_builds):
             body.append(recipe)
@@ -12745,6 +12769,15 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
         body.append(_bmf_added_cost_line(
             "moving the step to its own job",
             "the new job's checkout and setup duration were not measured"))
+    if pat == "OPT125":
+        body += [
+            "Before removing anything, confirm that the merge queue is required and",
+            "cannot be bypassed, and that nothing reads the default-branch run: a",
+            "deployment, a release, a status badge, a commit status or a cache that",
+            "pull requests restore. Keep the jobs listed above as staying.",
+            "Leave the merge-queue run complete. If the queue is ever turned off, the",
+            "default-branch run must come back in the same change.",
+        ]
     body += [saving, "",
              "Read the catalog entry (background, fix recipe, and guardrail):",
              f"  {url}", ""]
@@ -18046,7 +18079,8 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         _d = _num(entry.get("duration_s"))
         if _p is not None and (entry.get("detector_withheld_leaf")
                                or entry.get("detector_step_observation")
-                               or entry.get("detector_timer_cadence_observation")):
+                               or entry.get("detector_timer_cadence_observation")
+                               or entry.get("detector_setup_io_observation")):
             detector_step_notes[id(_p)] = entry
         if _p is not None and (entry.get("detector_lint_rule_observation")
                                or entry.get("detector_lint_rule_profile_missing")):
@@ -18767,11 +18801,23 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                 detector_note_lines += _hygiene_prompt(
                     "OPT19", finding["title"], [finding], _catalog_anchor(catalog_url, [finding]))
                 break
-        _catalog_covered = (_catalog_covered or bool(detector_note.get("detector_withheld_leaf"))
-                            or bool(detector_note.get("detector_step_observation")))
+        if detector_note.get("detector_setup_io_observation"):
+            for finding in all_findings:
+                if (finding.get("pattern") == "OPT122"
+                        and finding.get("workflow_file") == detector_note.get("workflow_file")
+                        and detector_note.get("job") in (finding.get("affected_jobs") or [])):
+                    detector_note_lines += [
+                        "**Setup overlap observation — OPT122**", "",
+                        _flatten_cell(finding["evidence"]), "",
+                        *_hygiene_prompt("OPT122", finding["title"], [finding],
+                                         _catalog_anchor(catalog_url, [finding])),
+                    ]
+                    break
         _lint_rule_observed = bool(
             lint_rule_notes.get(id(p), {}).get("detector_lint_rule_observation"))
-        _catalog_covered = _catalog_covered or _lint_rule_observed
+        _catalog_covered = (_catalog_covered or bool(detector_note.get("detector_withheld_leaf"))
+                            or bool(detector_note.get("detector_step_observation"))
+                            or _lint_rule_observed)
         analysis_was_supplied = owner_key is not None and owner_key in analyses
         offered_analysis = analyses.get(owner_key) if analysis_was_supplied else None
         analysis = None
@@ -19034,6 +19080,10 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                                             opt79_present=bool(_opt79_pole_covers(opt79_pole)),
                                             opt82_present=bool(opt82_pole),
                                             opt123_present=_lint_rule_observed,
+                                            # The same predicate that declines --analysis.
+                                            offcategory_present=(
+                                                not generic_structural
+                                                and _catalog_leaf(offcat_leaf) is not None),
                                             steps_overlap=_pole_steps_overlap(
                                                 p, doc)),
                 "```", ""]
