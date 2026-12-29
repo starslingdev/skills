@@ -1,0 +1,1 @@
+- **2026-12-18** — Flag adjacent Cargo, Go, and .NET build commands with matching options and different targets as uncredited batching candidates (#631).
