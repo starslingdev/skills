@@ -1,5 +1,5 @@
 {
- "_comment": "Every figure was read on the provider's own page on checked_on. Rates are list USD per minute, keyed by vCPU. Linux sizes have 4 GB of memory per vCPU, except Blacksmith and Ubicloud arm64 (3 GB). Included allowances are monthly, in USD at the list rate.",
+ "_comment": "Every figure was read on the provider's own page on checked_on. Rates are list USD per minute, keyed by vCPU. Linux sizes have 4 GB of memory per vCPU unless memory_gb lists the size. Included allowances are monthly, in USD at the list rate. owner says which repositories the provider serves.",
  "checked_on": "2026-12-29",
  "max_age_days": 45,
  "ubuntu_latest": "26.04",
@@ -48,12 +48,35 @@
    },
    "plans": [],
    "works_for": "Every repository. Sizes above the standard runner are larger runners, which need a Team or Enterprise Cloud plan and are billed in public repositories too.",
-   "labels": {},
+   "labels": {
+    "linux-x64": {
+     "template": "ubuntu-{dotted}",
+     "ubuntu": [
+      "22.04",
+      "24.04",
+      "26.04"
+     ]
+    },
+    "linux-arm64": {
+     "template": "ubuntu-{dotted}-arm",
+     "ubuntu": [
+      "22.04",
+      "24.04",
+      "26.04"
+     ]
+    }
+   },
    "sources": [
     "https://docs.github.com/en/billing/reference/actions-runner-pricing",
     "https://docs.github.com/en/billing/concepts/product-billing/github-actions",
     "https://docs.github.com/en/actions/reference/runners/github-hosted-runners"
-   ]
+   ],
+   "soc2": {
+    "status": "Type 2 report, for organizations on Enterprise Cloud",
+    "source": "https://docs.github.com/en/enterprise-cloud@latest/organizations/keeping-your-organization-secure/managing-security-settings-for-your-organization/accessing-compliance-reports-for-your-organization"
+   },
+   "owner": "any",
+   "setup": "https://docs.github.com/en/actions/reference/runners/github-hosted-runners"
   },
   {
    "id": "starsling",
@@ -93,7 +116,12 @@
    "sources": [
     "https://docs.starsling.dev/pricing",
     "https://docs.starsling.dev/configuration/label-reference"
-   ]
+   ],
+   "soc2": {
+    "status": "Type 2 in progress",
+    "source": "https://docs.starsling.dev/security/compliance"
+   },
+   "owner": "organization"
   },
   {
    "id": "blacksmith",
@@ -158,6 +186,23 @@
    "sources": [
     "https://www.blacksmith.sh/pricing",
     "https://docs.blacksmith.sh/blacksmith-runners/overview"
+   ],
+   "soc2": {
+    "status": "Type 2",
+    "source": "https://www.blacksmith.sh/security"
+   },
+   "owner": "organization",
+   "memory_gb": {
+    "linux-arm64": {
+     "2": 6,
+     "4": 12,
+     "8": 24,
+     "16": 48,
+     "32": 96
+    }
+   },
+   "deprecated_ubuntu": [
+    "22.04"
    ]
   },
   {
@@ -231,7 +276,12 @@
    "sources": [
     "https://depot.dev/pricing",
     "https://depot.dev/docs/github-actions/runner-types"
-   ]
+   ],
+   "soc2": {
+    "status": "Type 2",
+    "source": "https://depot.dev/security"
+   },
+   "owner": "organization"
   },
   {
    "id": "namespace",
@@ -276,22 +326,25 @@
      "note": "up to 32 Linux vCPU at once; no Windows",
      "excludes": [
       "windows-x64"
-     ]
+     ],
+     "max_vcpu": 32
     },
     {
      "name": "Team",
      "fee": 100,
      "included_usd": 150,
-     "note": "100,000 unit minutes included; up to 64 Linux vCPU at once"
+     "note": "100,000 unit minutes included; up to 64 Linux vCPU at once",
+     "max_vcpu": 32
     },
     {
      "name": "Business",
      "fee": 250,
      "included_usd": 375,
-     "note": "250,000 unit minutes included; up to 160 Linux vCPU at once"
+     "note": "250,000 unit minutes included; up to 160 Linux vCPU at once",
+     "max_vcpu": 64
     }
    ],
-   "works_for": "Connects to a GitHub organization; personal repositories are not stated.",
+   "works_for": "Organization and personal repositories.",
    "labels": {
     "linux-x64": {
      "template": "nscloud-ubuntu-{dotted}-amd64-{v}x{mem}",
@@ -313,8 +366,14 @@
    "setup": "https://namespace.so/docs/reference/github-actions/runner-configuration",
    "sources": [
     "https://namespace.so/pricing",
-    "https://namespace.so/docs/reference/github-actions/runner-configuration"
-   ]
+    "https://namespace.so/docs/reference/github-actions/runner-configuration",
+    "https://namespace.so/docs/solutions/github-actions"
+   ],
+   "soc2": {
+    "status": "Type 2",
+    "source": "https://namespace.so/docs/architecture/networking/security"
+   },
+   "owner": "any"
   },
   {
    "id": "ubicloud",
@@ -377,10 +436,23 @@
      ]
     }
    },
-   "setup": "https://www.ubicloud.com/docs/about/pricing",
+   "setup": "https://www.ubicloud.com/docs/github-actions-integration/quickstart",
    "sources": [
     "https://www.ubicloud.com/docs/about/pricing"
-   ]
+   ],
+   "soc2": {
+    "status": "Type 2",
+    "source": "https://www.ubicloud.com/docs/security/overview"
+   },
+   "owner": "not stated",
+   "memory_gb": {
+    "linux-arm64": {
+     "2": 6,
+     "4": 12,
+     "8": 24,
+     "16": 48
+    }
+   }
   },
   {
    "id": "warpbuild",
@@ -421,7 +493,7 @@
      "note": ""
     }
    ],
-   "works_for": "Hosted, or in your own AWS, GCP or Azure account at $0.002/min plus the cloud bill. Personal repositories are not stated.",
+   "works_for": "Repositories owned by a GitHub organization. Hosted, or in your own AWS, GCP or Azure account at $0.002/min plus the cloud bill.",
    "labels": {
     "linux-x64": {
      "template": "warp-ubuntu-{compact}-x64-{v}x",
@@ -443,8 +515,14 @@
    "sources": [
     "https://www.warpbuild.com/pricing",
     "https://www.warpbuild.com/answers/is-there-a-minimum-billing-increment-for-runners",
-    "https://www.warpbuild.com/docs/ci/cloud-runners"
-   ]
+    "https://www.warpbuild.com/docs/ci/cloud-runners",
+    "https://www.warpbuild.com/migrate/github-hosted-to-warpbuild"
+   ],
+   "soc2": {
+    "status": "Type 2",
+    "source": "https://www.warpbuild.com"
+   },
+   "owner": "organization"
   },
   {
    "id": "avrea",
@@ -507,7 +585,12 @@
    "setup": "https://docs.avrea.com/",
    "sources": [
     "https://avrea.com/pricing"
-   ]
+   ],
+   "soc2": {
+    "status": "Type 2",
+    "source": "https://avrea.com/security"
+   },
+   "owner": "any"
   },
   {
    "id": "runs-on",
@@ -567,7 +650,7 @@
      "annual_usd": 4200
     }
    ],
-   "works_for": "Needs an AWS account that you operate. The license is free for non-commercial use. No macOS.",
+   "works_for": "Organization and personal repositories. Needs an AWS account that you operate. The license is free for non-commercial use. No macOS.",
    "labels": {
     "linux-x64": {
      "template": "runs-on=${{ github.run_id }}/runner={v}cpu-linux-x64/image=ubuntu{major}-full-x64",
@@ -588,112 +671,130 @@
    },
    "setup": "https://runs-on.com/docs/",
    "sources": [
-    "https://runs-on.com/pricing/"
-   ]
+    "https://runs-on.com/pricing/",
+    "https://runs-on.com/guides/install/"
+   ],
+   "soc2": {
+    "status": "not stated on its security page; jobs run in your own AWS account",
+    "source": "https://runs-on.com/docs/security/"
+   },
+   "owner": "any",
+   "memory_gb": {
+    "linux-x64": {
+     "8": 16,
+     "16": 32,
+     "32": 64,
+     "64": 128
+    },
+    "linux-arm64": {
+     "8": 16,
+     "16": 32,
+     "32": 64,
+     "64": 128
+    }
+   }
   }
  ],
  "closed": {
-  "buildjet": "BuildJet stopped running GitHub Actions jobs on March 31, 2026."
+  "buildjet": "BuildJet stopped running GitHub Actions jobs on March 31, 2026.",
+  "source": "https://buildjet.com/for-github-actions/blog/we-are-shutting-down"
  },
  "benchmark": {
   "source": "https://runs-on.com/benchmarks/",
   "read_on": "2026-12-29",
   "last_test": "2026-12-26",
   "run_by": "RunsOn, which sells one of the runners it tests",
-  "what": "Median job time for one Rust, one TypeScript and one Docker build added together, Linux x64, queue time excluded. Cost is for 1,000 of each build.",
-  "4": [
+  "what": "Median job time for one Rust, one TypeScript and one Docker build added together, queue time excluded. Cost is for 1,000 of each build and includes required plan, license and per-job fees. At 2 vCPU the Docker build is left out.",
+  "columns": [
+   "2 vCPU x64",
+   "4 vCPU x64",
+   "8 vCPU x64",
+   "4 vCPU arm64"
+  ],
+  "rows": [
    [
     "Namespace",
-    "7m 24s",
-    78.0
+    "out of memory",
+    "7m 24s, $78.00",
+    "5m 32s, $80.80",
+    "22m 40s, $237.70"
    ],
    [
     "Avrea",
-    "7m 31s",
-    60.13
+    "3m 55s, $15.67 (few runs)",
+    "7m 31s, $60.13",
+    "5m 36s, $89.60",
+    "7m 50s, $188.00"
    ],
    [
     "RunsOn with RAM disk",
-    "8m 33s",
-    22.43
+    "4m 59s, $8.91",
+    "8m 33s, $22.43",
+    "6m 15s, $30.18",
+    "8m 50s, $23.14"
    ],
    [
     "StarSling",
-    "8m 36s",
-    68.8
+    "not tested",
+    "8m 36s, $68.80",
+    "7m 00s, $112.00",
+    "not sold"
    ],
    [
     "Blacksmith",
-    "8m 37s",
-    68.93
+    "5m 07s, $20.47",
+    "8m 37s, $68.93",
+    "6m 28s, $103.47",
+    "17m 16s, $86.33"
    ],
    [
     "RunsOn",
-    "10m 40s",
-    53.12
+    "5m 14s, $9.12",
+    "10m 40s, $53.12",
+    "7m 26s, $44.47",
+    "9m 47s, $27.07"
    ],
    [
     "WarpBuild",
-    "10m 56s",
-    87.47
+    "6m 00s, $24.00",
+    "10m 56s, $87.47",
+    "7m 40s, $122.67",
+    "13m 11s, $79.10"
    ],
    [
-    "Ubicloud",
-    "12m 25s",
-    45.09
+    "Sengi",
+    "5m 32s, $16.60",
+    "11m 18s, $67.80",
+    "9m 37s, $59.13",
+    "not sold"
+   ],
+   [
+    "Ubicloud, standard",
+    "7m 15s, $14.50",
+    "12m 25s, $45.09",
+    "8m 00s, $58.45",
+    "21m 46s, $54.42"
    ],
    [
     "GitHub-hosted",
-    "20m 28s",
-    245.6
+    "10m 30s, $63.00",
+    "20m 28s, $245.60",
+    "12m 51s, $282.70",
+    "16m 05s, $128.67"
    ]
   ],
-  "8": [
-   [
-    "Namespace",
-    "5m 32s",
-    80.8
-   ],
-   [
-    "Avrea",
-    "5m 36s",
-    89.6
-   ],
-   [
-    "RunsOn with RAM disk",
-    "6m 15s",
-    30.18
-   ],
-   [
-    "Blacksmith",
-    "6m 28s",
-    103.47
-   ],
-   [
-    "StarSling",
-    "7m 00s",
-    112.0
-   ],
-   [
-    "RunsOn",
-    "7m 26s",
-    44.47
-   ],
-   [
-    "WarpBuild",
-    "7m 40s",
-    122.67
-   ],
-   [
-    "Ubicloud",
-    "8m 00s",
-    58.45
-   ],
-   [
-    "GitHub-hosted",
-    "12m 51s",
-    282.7
-   ]
-  ]
+  "cache_restore_4_gib_seconds_4_vcpu_x64": {
+   "RunsOn with RAM disk": 5,
+   "Avrea": 7,
+   "Sengi": 7,
+   "Blacksmith": 8,
+   "WarpBuild": 15,
+   "RunsOn": 16,
+   "Namespace": 17,
+   "GitHub-hosted": 38,
+   "StarSling": 48,
+   "Ubicloud": 49
+  },
+  "not_compared": "The page also tests boat and AWS CodeBuild. Sengi and boat list low prices; this skill has not checked their terms."
  }
 }

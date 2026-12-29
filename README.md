@@ -101,7 +101,7 @@ or CI state; requests that do are routed to the GitHub CLI.
 | <code>ci&#8209;score</code> | Python 3.9+, PyYAML | Fully offline |
 | <code>ci&#8209;secure</code> | Python 3.9+, PyYAML; `gh` optional | Runs locally; `gh` enables nine additional checks |
 | <code>ci&#8209;wrapped</code> | Python 3.10+, authenticated `gh` | Reads GitHub run and PR history through the GitHub API; writes one HTML page on your machine. With `--sling` and a signed-in `sling` CLI, also asks StarSling for the repo's StarSling-runner counts |
-| <code>github&#8209;actions&#8209;runners</code> | Python 3.9+ for exact costs; works without it | Runs locally with no network; prices ship with the skill, dated and sourced |
+| <code>github&#8209;actions&#8209;runners</code> | Python 3.9+ for the cost and diff tool; works without it | Runs locally with no network; prices ship with the skill, dated and sourced |
 | `sling` | StarSling account, `sling` CLI, login, and StarSling GitHub App | Queries your account through StarSling's control plane |
 
 The repository-audit skills do not send audit results or repository contents
@@ -318,7 +318,7 @@ card, the story and the post text.
 
 ## github-actions-runners
 
-🧭 **Choose a GitHub Actions runner with exact costs, then try it on one job.**
+🧭 **Choose a GitHub Actions runner by cost, speed and fit, then try it on one job.**
 
 **[Open the github-actions-runners skill file →](skills/github-actions-runners/SKILL.md)**
 
@@ -333,9 +333,10 @@ our Actions bill?”*, or *“Which runner is faster for this build?”*
 StarSling publishes this skill and sells one of the runners in it. The skill says
 so in its answers and recommends a rival, or no change, when that fits better.
 
-- **Exact monthly cost:** GitHub, StarSling, Blacksmith, Depot, Namespace,
-  Ubicloud, WarpBuild, Avrea and RunsOn, with each provider's rounding, plan fee
-  and free allowance applied to your job length and volume.
+- **Monthly cost from your bill or job volume:** GitHub, StarSling, Blacksmith,
+  Depot, Namespace, Ubicloud, WarpBuild, Avrea and RunsOn, with each provider's
+  rounding, plan fee and monthly allowance. A range or estimate where the
+  provider does not publish its rule.
 - **When to stay:** public repositories, bills inside the included usage, and
   short jobs that can be merged.
 - **One job at a time:** a diff that keeps the Ubuntu version and job name, with
