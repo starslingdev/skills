@@ -7,6 +7,7 @@
   that adds no runner minutes, changes no runner size and keeps every check. The
   answer shows the edit, why, a plain "not measured" label, what to check before
   merging, and then the offer of the measured audit with the step that unlocks it.
-  It states no saving that was not measured. With `gh` working, the measured audit
+  It states no saving that was not measured; `references/no-run-history.md` holds
+  the choosing rules and an example. With `gh` working, the measured audit
   and its target confirmation are unchanged. A new eval (entry 21) runs this case
   with a signed-out `gh`.
