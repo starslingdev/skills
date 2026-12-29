@@ -1,5 +1,5 @@
 - **2026-12-29** — Without run history, the skill now answers with one first change
-  instead of stopping to ask (#645). This is issue 644. When `gh` is missing or not signed in, cannot
+  instead of stopping to ask (#645). When `gh` is missing or not signed in, cannot
   read the target repository, or the checkout has no GitHub remote, phase 1 no
   longer stops for permission or asks to confirm an unambiguous target: it runs
   `scan.py --audit-default-tip` (or reads the workflow files when the scanner
