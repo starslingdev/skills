@@ -522,8 +522,8 @@ Adding a new pattern is a three-part edit:
    each file's `class` frontmatter (`DOC_CLAIMS` in the script names every
    sentence it owns). Never hand-edit the compiled file or those counts: they are
    generated, and `build_catalog.py --check` (run by
-   `maintainers/ci-speedup/tests/test_build_catalog.py`, so on every PR and
-   merge-queue entry) turns red on drift. When two PRs each add a pattern, the
+   `maintainers/ci-speedup/tests/test_build_catalog.py`, so on every PR
+   that touches ci-speedup and every merge-queue entry) turns red on drift. When two PRs each add a pattern, the
    second can merge cleanly with a count that is now one short (both sides wrote
    the same number) or conflict on an id list; either way it is mechanical: merge
    `main`, take either side of a conflicted count line, rerun the build and commit.

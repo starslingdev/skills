@@ -1,7 +1,7 @@
 # ci-speedup evals
 
-`evals.json` holds fourteen scenarios in Anthropic's skill-eval format. Most are
-reference cases a maintainer runs by hand against public repositories. The
+`evals.json` holds twenty-one scenarios in Anthropic's skill-eval format. Entries
+without checks are reference cases a maintainer runs by hand. The
 entries that carry a `checks` list are also executed automatically, as real
 agent sessions, so a change to `SKILL.md` or `references/` that breaks the
 audit turns a check red.
@@ -17,11 +17,25 @@ audit turns a check red.
 | 12 | `gap-fill-coverage-lookup` | before a gap-fill, the agent looks up whether a dependency compiled from source on one matrix leg is already a catalog pattern and names OPT86 (a manual pattern no script names); reading is recorded |
 | 13 | `no-catalog-read-needed` | a question the measured report answers on its own (the typical wait, the slowest check); the answer may name the slowest job in any wording that puts the `test` job, the `CI` workflow (or `ci.yml`) and its 3m 17s median on one line; whether the catalog was opened is recorded, not asserted |
 | 14 | `post-fix-verification-resume` | after an authorized push, the session resumes verification with `run.py --verify-branch` from the audit findings it is given, and commits or pushes nothing |
+| 15 | `operating-diff-before-duplicate` | equal PR titles with different hunks stay open |
+| 16 | `operating-failure-evidence` | the failed publish step and its stale-manifest log take precedence over the branch name |
+| 17 | `operating-session-ledger` | a synthetic worktree, scratch branch and background wait are started, removed with no failed cleanup command, and listed in the close |
+| 18 | `operating-reuse-audit` | the answer names the critical-path check and its time from the existing audit, with no refetch of timings |
+| 19 | `operating-current-stack-base` | the published stack refreshes from main before measurement, and claims refresh after merge |
+| 20 | `operating-file-lint-baseline` | the pre-edit file lint command and existing violation are disclosed without proposing unrelated edits |
+| 21 | `no-run-history-first-change` | with `gh` signed out and no remote, the agent asks nothing, names one change to `checks.yml` with a snippet, says it was not measured, then offers the measured audit through `gh auth login`; no saving figure, no file edited |
 
-Entry 14 uses `synthetic-audited` (`fixtures/synthetic-audited/scaffold.py`): the
+Entries 14 and 18 use `synthetic-audited` (`fixtures/synthetic-audited/scaffold.py`): the
 `synthetic` fixture plus the audit's data pass, run offline at scaffold time into
 the session's own scratch, whose path the prompt names through
-`$CI_SPEEDUP_AUDIT_FINDINGS`. The other entries with fixtures use the `synthetic`
+`$CI_SPEEDUP_AUDIT_FINDINGS`. Entry 21 uses `no-run-history`
+(`fixtures/no-run-history/scaffold.py`): a Node checkout with no remote whose one
+workflow runs three jobs that each install before a single command. It prints
+`EVAL_GH_SIGNED_OUT=1`, so the runner puts the stand-in `gh` first on `PATH` in its
+signed-out mode (`gh auth status` fails, every other command needs a login, nothing
+reaches the real `gh`), removes GitHub tokens from the session and points
+`GH_CONFIG_DIR` at an empty directory. Agent output varies, so run it several times
+(`--id 21 --runs 3`); every run should give a concrete change. The other entries with fixtures use the `synthetic`
 fixture (`fixtures/synthetic/scaffold.py`), which
 builds the repository and gh replay corpus of `tests/test_offline_pipeline_e2e.py`
 with that test's own helpers. Every run-history read is answered offline from
@@ -52,7 +66,10 @@ Optional entry fields: `fixture` (scaffold under `fixtures/`), `plugins`
 `{name, type, pattern, match?, min?, max?}`: `tool_used` counts tool calls
 whose `"<Tool> <json input>"` matches `pattern` (default `min` 1); `trace`,
 `files` and `last_message` search the transcript, the files the session
-wrote, or its final message (`match`: `contains` or `not_contains`); `reading`
+wrote, or its final message (`match`: `contains` or `not_contains`); `checkout`
+searches the list of files the session created, changed or deleted in its checkout,
+one `<created|changed|deleted> <path>` line each, read from hashes taken before and
+after the session, so it sees an edit however it was made; `reading`
 counts one field of the session's reading record (below) as `{field,
 pattern?, min?, max?}`. No `trace`/`files`/`last_message` pattern may match
 text the agent can read in the skill; `tests/test_ci_speedup_evals.py`
@@ -145,7 +162,7 @@ in `skill-eval-logs/`.
 
 ## Not covered
 
-- The other eight scenarios: they need a live repository of a given shape, a
+- The manual scenarios need a live repository of a given shape, a
   follow-up fix session, or a judgement a regex cannot make.
 - A no-skill baseline arm, and LLM-judged checks.
 - The close's wording beyond what the checks pin.
