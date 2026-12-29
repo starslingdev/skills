@@ -178,7 +178,7 @@ def _imports(root: Path, path: Path, source: str) -> Iterable[Path]:
                     break
 
 
-def _source_sites(root: Path, test: Path, cadence: int) -> list[dict[str, Any]]:
+def _source_sites(root: Path, test: Path, cadence: float) -> list[dict[str, Any]]:
     source = _read_source(test)
     sites = []
     for path in dict.fromkeys([test, *_imports(root, test, source)]):
@@ -203,7 +203,7 @@ def _source_sites(root: Path, test: Path, cadence: int) -> list[dict[str, Any]]:
 
 def _clusters(
     rows: list[TimedTest], root: Path, cwd: Path,
-) -> Iterable[tuple[Path, int, list[TimedTest]]]:
+) -> Iterable[tuple[Path, float, list[TimedTest]]]:
     by_file: dict[Path, dict[str, TimedTest]] = defaultdict(dict)
     resolved: dict[str, Path | None] = {}
     for row in rows:
@@ -214,13 +214,23 @@ def _clusters(
         if path := resolved[row.file]:
             by_file[path].setdefault(row.name, row)
     for path, tests in by_file.items():
-        periods = {round(row.seconds) for row in tests.values()
-                   if abs(round(row.seconds) - row.seconds) <= CADENCE_TOLERANCE_S}
-        for cadence in sorted(periods):
+        # Prefer the simplest period that explains the same observed tests.
+        # Try decimal precision in order so a 5.01s call can still support 5s.
+        periods = dict.fromkeys(
+            rounded
+            for precision in (0, 1, 2, 3)
+            for seconds in sorted({row.seconds for row in tests.values()}, reverse=True)
+            if (rounded := round(seconds, precision)) >= MIN_CADENCE_S
+            and abs(rounded - seconds) <= CADENCE_TOLERANCE_S
+        )
+        seen = set()
+        for cadence in periods:
             matching = [row for row in tests.values()
                         if abs(round(row.seconds / cadence) * cadence - row.seconds) <= CADENCE_TOLERANCE_S]
+            members = tuple(row.name for row in matching)
             multiples = {round(row.seconds / cadence) for row in matching}
-            if len(matching) >= MIN_MATCHED_TESTS and 1 in multiples and len(multiples) > 1:
+            if len(matching) >= MIN_MATCHED_TESTS and 1 in multiples and len(multiples) > 1 and members not in seen:
+                seen.add(members)
                 yield path, cadence, matching
 
 
@@ -283,7 +293,7 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
         sites = _source_sites(root, test, cadence)
         source = test.relative_to(root).as_posix()
         evidence = (
-            f"{len(matched)} test calls in `{source}` cluster at multiples of a {cadence}s cadence. "
+            f"{len(matched)} test calls in `{source}` cluster at multiples of a {cadence:g}s cadence. "
             "Confirm the waiting code before changing the clock."
         )
         row = _new_finding(

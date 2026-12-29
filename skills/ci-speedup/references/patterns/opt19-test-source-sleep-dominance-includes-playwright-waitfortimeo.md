@@ -65,7 +65,7 @@ this shape in a completed pytest duration table, Bun's native per-test
 output, or a Jest/Vitest JSON result printed in the log. Each comparison
 uses one invocation and one resolvable test file. At least three distinct
 test calls must align within 50 ms of integer multiples of the same
-whole-second cadence of at least one second, including one full interval
+cadence of at least one second, including fractional intervals, with one full interval
 and a longer multiple. Setup and teardown rows, replayed results,
 unreadable paths and steps that change directory do not supply that
 evidence.

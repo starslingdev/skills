@@ -236,3 +236,18 @@ def _replay(tmp_path, monkeypatch, *, runner="pytest", shape=""):
     doc, report, checks = run_fixture(fixture, monkeypatch, scratch)
     assert [check for check in checks if not check.ok and not check.skipped] == []
     return [row for row in doc["findings"] if row.get("real_timer_cadence")], report
+
+
+def test_fractional_cadence_matches_a_direct_import(tmp_path):
+    test_file = tmp_path / "test_heartbeat.py"
+    test_file.write_text("from heartbeat import LEASE_INTERVAL_S\n", encoding="utf-8")
+    (tmp_path / "heartbeat.py").write_text("LEASE_INTERVAL_S = 1.5\n", encoding="utf-8")
+    rows = [TimedTest(test_file.name, f"case_{i}", seconds)
+            for i, seconds in enumerate((1.51, 1.52, 3.03))]
+    cluster = next(iter(_clusters(rows, tmp_path, tmp_path)), None)
+    assert cluster is not None, "fractional timer intervals must remain eligible"
+    path, cadence, matched = cluster
+    assert cadence == 1.5
+    assert len(matched) == len(rows)
+    assert _source_sites(tmp_path, path, cadence) == [
+        {"file": "heartbeat.py", "line": 1, "name": "LEASE_INTERVAL_S"}]

@@ -438,7 +438,12 @@ def _main(argv: list[str] | None, cleanup: list) -> int:
     parser.add_argument(
         "--verify-cache-sensitive", action="store_true",
         help="Use three distinct default-branch pushes instead of warm reruns.")
+    parser.add_argument(
+        "--verify-default-branch-cache", action="store_true",
+        help="Defer a cache available only through the default branch until after merge.")
     args = parser.parse_args(argv)
+    if args.verify_default_branch_cache and not args.verify_branch:
+        parser.error("--verify-default-branch-cache requires --verify-branch")
     if args.min_sample_days is not None and args.min_sample_days < 1:
         parser.error("--min-sample-days must be a positive integer")
     if not math.isfinite(args.minute_budget) or args.minute_budget < 0:
@@ -574,6 +579,7 @@ def _main(argv: list[str] | None, cleanup: list) -> int:
             context_path=context_path,
             changed_files=list(args.verify_changed_file),
             cache_sensitive=bool(args.verify_cache_sensitive),
+            **({"default_branch_cache": True} if args.verify_default_branch_cache else {}),
         )
         if account_weekly is not None:
             result["account_weekly"] = account_weekly
