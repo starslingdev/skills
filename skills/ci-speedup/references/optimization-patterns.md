@@ -43,7 +43,7 @@ Checkout · 6. Conditional Execution · 7. Trigger and Scope · 8. Release Workf
 - **Category 4 — Parallelization**: needless `needs:` serialization, unsharded long jobs, a test worker count nobody measured (`OPT88`), the slowest platform compiling its own tests (`OPT89`).
 - **Category 5 — Actions and Checkout**: stale action pins, repeated setup, full-history checkout, submodule / Git LFS checkout payload, checkout stalls on the tail (`OPT80`).
 - **Category 6 — Conditional Execution**: merge_group step-vs-job conditions, draft-PR gating.
-- **Category 7 — Trigger and Scope**: missing path filters, no `--filter` on PR turbo, cron frequency, every PR paying for coverage that could run after merge (`OPT90`).
+- **Category 7 — Trigger and Scope**: missing path filters, no `--filter` on PR turbo, cron frequency, every PR paying for coverage that could run after merge (`OPT90`), the default branch repeating what the merge queue passed (`OPT125`).
 - **Category 8 — Release Workflow**: release-path caching + redundancy.
 - **Category 9 — Queue Times and Concurrency**: missing/!coarse concurrency groups; measured one-at-a-time capacity waits (`OPT97`) and repeated merge validation (`OPT98`).
 - **Category 10 — Timing Anomalies**: failure-rate / bimodal duration signals (advisory), and the same job measured faster on another runner class (`OPT81`), and infrastructure faults that fail whole runs (`OPT100`).
@@ -117,7 +117,8 @@ title_template: "Uncached Large Downloads"
 **Detection heuristic**:
 
 - Look for `npx playwright install` without a preceding `actions/cache` step keyed on the Playwright version
-- Look for SDK/toolchain download steps without caching
+- Recognize a literal `rustup target add` or `rustup toolchain install` without an earlier cache restore or presence guard.
+- A literal `apt-get update && apt-get install` of `jq`, `unzip`, or `ca-certificates` is a lead when no check for the requested package is present. Multi-package and computed requests stay unclassified.
 
 ```bash
 # Check if playwright install is preceded by a cache restore
@@ -125,6 +126,14 @@ title_template: "Uncached Large Downloads"
 ```
 
 **Fix**: Add `actions/cache` with a version-pinned key before the install step, or use the tool's built-in cache mechanism (e.g., Playwright's `PLAYWRIGHT_BROWSERS_PATH`).
+Verify that a restored toolchain contains the requested target and fall back
+to the download on a miss. Check whether the requested APT package is
+already installed before updating the lists; retain version constraints
+and security-update policy. Command forms checked against the Rustup
+[1.28.2 user guide](https://rust-lang.github.io/rustup/cross-compilation.html)
+and Debian [APT 3.0.3](https://manpages.debian.org/trixie/apt/apt-get.8.en.html).
+A static match carries no timing estimate. OPT122 covers measured overlap
+of independent steps.
 
 ---
 
@@ -2295,13 +2304,13 @@ is byte content, hashing or archive shape.
 pattern: OPT17
 impact: MEDIUM
 class: static
-detector: regex
+detector: bespoke
 affected_files: ".github/workflows/*.yml,.github/workflows/*.yaml"
 fix_strategy: sleep-based-container-readiness
 title_template: "Sleep-Based Container Readiness"
 -->
 
-**Anti-pattern**: Using `sleep N` to wait for Docker containers to become ready instead of proper healthchecks.
+**Anti-pattern**: Waiting with `sleep N`, or checking service readiness much less often than the service needs to start.
 
 **Detection heuristic**:
 
@@ -2311,9 +2320,61 @@ grep -rn 'sleep [0-9]' .github/workflows/
 grep -rn 'sleep [0-9]' docker-compose*.yml
 ```
 
+For PR-facing jobs, the static scan also flags an explicit service
+`--health-interval` of at least 5 seconds and the same interval in a local
+Compose file used by `docker compose up --wait`. It reads the selected
+services and withholds for a disabled probe or an unresolved Compose input.
+The interval must sit beside a probe command the file declares
+(`--health-cmd`, or a Compose `healthcheck.test`), since an image's own
+HEALTHCHECK is not visible in the repository. A step that changes directory
+before the startup is also withheld. A detached startup without a readiness
+wait is outside this check.
+
+For an Actions job with one service, compare the Jobs API's
+`Initialize containers` step with its own timestamped service-wait lines.
+The pending-to-healthy time must be within one second of a positive multiple
+of the configured interval. The wait may end up to one second after the step's
+`completed_at`, which the Jobs API reports in whole seconds. Image pulls and network creation fall outside
+that wait. The Actions runner also polls Docker's health status with its
+own backoff, so the observation cannot establish when an earlier probe
+would have passed.
+
+**Sizing**: Leave both savings axes uncredited until a paired benchmark
+times the original and changed interval on equivalent jobs (#603). On a
+required check with matching logs, show a conditional ceiling for one polling
+window. The example subtracts a 1s interval from the current interval,
+capped by the observed wait. Savings totals exclude that example.
+
 **Fix**: Add healthchecks to `docker-compose.yml` services and use `--wait` flag with `docker compose up`. Starting the service as a `background: true` step and stopping it with a `cancel:` step is a native pattern for a service the job runs itself (the `cancel:` is needed because the job waits for every background step before cleanup, so a service that never exits would hold the job open) (self-hosted runners: 2.336.0 or later; OPT77's fix covers the runner requirement), but it does not make the service ready: the steps that use it still need a readiness probe, not a fixed `sleep`.
 
 **Real-world example (better-auth)**: PR #8010 replaced `sleep 10` with Docker healthchecks across all adapter integration jobs.
+
+**Review the poll interval.** Docker CLI 29.10.2 documents
+[`--health-interval`, `--health-start-interval`, `--health-start-period` and
+`--health-retries`](https://docs.docker.com/reference/cli/docker/container/run/).
+Compose 5.8.1 documents the [service healthcheck settings](https://docs.docker.com/reference/compose-file/services/#healthcheck)
+and [the `up --wait` readiness boundary](https://docs.docker.com/reference/cli/docker/compose/up/).
+Keep the same health probe. Check how start-period failures are ignored,
+which interval applies during the start period, and how many failed checks
+are allowed afterward. If shortening the interval also shortens the time
+until an unhealthy verdict, adjust the startup grace period or retries to
+preserve that budget and test a slow start and a genuinely unhealthy service.
+Benchmark the whole job on the same runner class because the runner's polling
+schedule and other required checks can limit the improvement.
+
+```json report-defaults-contract
+{
+  "health-poll-interval": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "scan.py:_OPT17_MIN_HEALTH_INTERVAL_S": 5,
+      "collect_runs.py:_OPT17_HEALTH_INTERVAL_TOLERANCE_S": 1,
+      "collect_runs.py:_OPT17_EXAMPLE_HEALTH_INTERVAL_S": 1,
+      "collect_runs.py:_OPT17_STEP_TIMESTAMP_PRECISION_S": 1
+    }
+  }
+}
+```
 
 ---
 
@@ -2407,6 +2468,59 @@ The Go routes fail closed. A test-body sleep counts only when its duration is a 
 Public examples cut a detached-seed matrix under `-race` from 558.58 s to 297.99 s (one local run each side) in [openclaw/crabbox#2969](https://github.com/openclaw/crabbox/pull/2969), move fixture waits to virtual time in [openclaw/crabbox#2455](https://github.com/openclaw/crabbox/pull/2455), and remove the race exit sleep only for synchronous helper children in [openclaw/crabbox#1761](https://github.com/openclaw/crabbox/pull/1761).
 
 **Real-world example (mastra golden 2026-04-09)**: 37 `page.waitForTimeout()` calls across `packages/playground/e2e/tests/` totaling 65,500ms per full run. On E2E kitchen-sink (2,368 runs/mo × 65.5s/run) this is 2,585 min/mo. Initial detection required grepping `page.waitForTimeout` in the `packages/playground/e2e/` scope — looking only at `stores/*.test.ts` misses it entirely.
+
+#### Measured test timer cadence
+
+A test can wait on production heartbeats, leases or polling intervals
+without a sleep call in its own source. The drilled test step can expose
+this shape in a completed pytest duration table, Bun's native per-test
+output, or a Jest/Vitest JSON result printed in the log. Each comparison
+uses one invocation and one resolvable test file. At least three distinct
+test calls must align within 50 ms of integer multiples of the same
+cadence of at least one second, including fractional intervals, with one full interval
+and a longer multiple. Setup and teardown rows, replayed results,
+unreadable paths and steps that change directory do not supply that
+evidence.
+
+Use pytest 9.2.0 `--durations=0`, Bun 1.5.0's standard test reporter,
+Jest 30.5.2 `--json`, or Vitest 5.1.2 `--reporter=json` to capture the
+timings. Bun's ordinary reporter already prints per-test elapsed time.
+Those results measure elapsed time. They do not identify CPU time or
+prove which code waited. Jest prints its `--json` result to standard
+output unless `--outputFile` is set. Vitest 5.1.2's JSON reporter writes
+`.vitest/json/output.json` unless `outputFile` is set, and the log shows
+only that path. When the result is in a file, print it in the same test
+step, for example with `cat .vitest/json/output.json`, so the audit can
+read it. See the [pytest duration report](https://docs.pytest.org/en/stable/how-to/usage.html#profiling-test-execution-duration),
+[Bun reporters](https://bun.com/docs/test/reporters), [Jest CLI](https://jestjs.io/docs/cli#--json),
+and [Vitest JSON reporter](https://vitest.dev/guide/reporters#json-reporter).
+
+Inspect the named test file and its direct imports for interval, lease,
+timeout and poll constants of the observed size, including the equivalent
+in milliseconds. Treat matching source as a lead. Confirm the wait with
+a profile or a controlled timing comparison. Inject the clock or cadence
+for the affected tests, retaining the production default and deadline
+assertions. Reset test clock state after each test. No saving is credited
+before the proposed change is measured (#603).
+
+```json report-defaults-contract
+{
+  "opt19-timer-cadence-minimums": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt19_test_timer_cadence.py:MIN_MATCHED_TESTS": 3,
+      "detectors/opt19_test_timer_cadence.py:MIN_CADENCE_S": 1,
+      "detectors/opt19_test_timer_cadence.py:CADENCE_TOLERANCE_S": 0.05
+    }
+  },
+  "opt19-timer-cadence-display-cap": {
+    "decision": "rendered-row-caps",
+    "sources": {
+      "detectors/opt19_test_timer_cadence.py:_MAX_TESTS_SHOWN": 8
+    }
+  }
+}
+```
 
 ---
 
@@ -2685,7 +2799,7 @@ title_template: "Long Test Job Without Sharding"
 
 Go has no native suite-shard flag. For one dominant package, first list its test names with `go test -list`, using the same build tags and flags (`-race`, `-tags`) as the run, then partition that exact list exhaustively and disjointly and give each matrix leg an anchored `-run` expression applied to that package only. Every other package the step tests runs unfiltered in exactly one leg, so every test still runs exactly once. Keep the old required check name on an `always()` aggregate job that fails unless every leg succeeded. A coverage gate additionally needs one atomic profile per shard, artifact upload from every leg, profile merging only after all legs succeed, and the unchanged threshold applied to the merged profile. Public examples split a race suite into four legs in [openclaw/crabbox#2455](https://github.com/openclaw/crabbox/pull/2455), split a normal CLI test run into four partitions in [openclaw/crabbox#2875](https://github.com/openclaw/crabbox/pull/2875), and cut a coverage gate from 20m06s to 10m13s while increasing summed coverage runner time about 46.5% in [openclaw/crabbox#2810](https://github.com/openclaw/crabbox/pull/2810).
 
-**Required-checks caveat**: if the job you're sharding is a **required status check** (a merge gate — which the long pole usually is), the new shard jobs must be added to branch protection as required checks (or the ruleset equivalent), or the sharded-out test work silently stops gating merges — everything stays green while the gate no longer actually runs it. The split isn't complete until the new jobs gate the merge, and re-establishing that gating is usually an admin-only step. If the split routes the old check's work behind a `needs:` edge and an aggregator, see OPT75's [dependency-failure skip caveat](#opt75--long-pole-optimize-or-relocate-the-dominant-step) — a dependent skipped by a failed dependency reports skipped, not failed, so the aggregator must run with `always()` (not `!cancelled()`, which a cancelled run skips) and propagate every `needs.<job>.result`, and keeping the required check name on that aggregator re-gates the merge without an admin.
+**Required-checks caveat**: if the job you're sharding is a **required status check** (a merge gate — which the long pole usually is), the new shard jobs must be added to branch protection as required checks (or the ruleset equivalent), or the sharded-out test work silently stops gating merges — everything stays green while the gate no longer actually runs it. The split isn't complete until the new jobs gate the merge, and re-establishing that gating is usually an admin-only step. If the split routes the old check's work behind a `needs:` edge and an aggregator, see OPT75's [dependency-failure skip caveat](#opt75--long-pole-optimize-or-relocate-the-dominant-step) — a dependent skipped by a failed dependency reports skipped, not failed, so the aggregator must run with `always()` (not `!cancelled()`, which a cancelled run skips) and propagate every `needs.<job>.result`, and keep the aggregator's required check name and update its `needs:` for every new shard. Have an admin update the required set in the ruleset or branch protection. Size each new job for its own workload and measure the added setup floor. See "Checklist for a job split" in `references/structural-track.md`.
 
 **Wall-clock vs runner-minutes**: Sharding splits only the measured test execution across **PARALLEL** jobs. First subtract compilation and other pre-test work that every shard repeats. A compiled-language step with no measurable compile/test split is a measure-first opportunity with no credited saving. For `N` shards, repeated pre-test work adds roughly **(N−1) × the pre-test floor** in runner-minutes. Sharding can still lower **wall-clock** when enough test payload remains, but the bill axis must include that repeated floor. Note diminishing returns: sharding floors at the per-job fixed overhead, so it must be **stacked** with cache fixes that attack that overhead (warm build cache, dependency cache, browser-binary cache) — past a certain shard count the setup tax dominates and adding shards stops moving wall-clock. See `wall-clock-methodology.md` §7.
 
@@ -2822,7 +2936,7 @@ fix_strategy: measure-test-concurrency
 title_template: "Test concurrency is set by guess, not measurement"
 -->
 
-**Narrowly auto-detected for Jest.** When a workflow invokes Jest and its nearest configuration pins `maxWorkers` to an absolute number or a percentage below 100%, the static pass emits this uncredited measurement note. Other tools and unpinned Jest worker counts still require the measured review below.
+**Auto-detected for Jest and Bun.** A workflow invoking Jest with a configured `maxWorkers` below 100% gets an uncredited measurement note. A literal `bun test` invocation, including one reached through a package script, gets the same note when the runner label declares more than two cores and there is no file-worker flag. A runner label without an explicit core count leaves this case to measured review. A filtered workspace test command gets a separate note to check for package queueing.
 
 **TL;DR**: The slowest test job runs with a worker count nobody measured: one worker on a runner with several cores, a fixed cap carried over from an older runner, or "as many as there are cores" where memory or a shared service is the real limit. Time two or three settings on the real runner class and keep the fastest. More workers is not always faster.
 
@@ -2853,10 +2967,31 @@ Common settings can leave cores idle, but each is evidence to measure rather tha
 | Static analysis tool | An analysis tool may have its own worker flag and memory ceiling | Does its configured worker count match the runner rather than the build tool's setting? |
 | pytest `--dist load` / `--dist worksteal` | Distribution policy can dominate balance when test durations vary | Which policy and worker count minimize the measured tail? |
 | Jest `maxWorkers` | Jest chooses its own process count unless `maxWorkers` pins it | Does the actual CI worker count fit available memory? |
+| Bun `test` without `--parallel` | Files run serially in one process by default | Can more file workers improve wall time while preserving every case and its isolation? |
+| Bun `run --filter '*' test` | Workspace dependencies impose order. Independent packages may already overlap | Do the package logs show a cascade, and does explicit workspace parallel mode improve it while preserving dependencies and failures? |
 | CPython `regrtest -j` | The regrtest harness has a separate multiprocess setting | Which measured `-j` value preserves isolation and failure reporting? |
 | `meson test --num-processes` | Meson controls concurrent test processes independently of compilation | Which value respects suites marked serial and resource limits? |
 
 The table carries no seconds and no modeled saving. Time the settings on the repository's real runner class and workload.
+
+**Bun 1.4.5.** The [parallel test docs](https://bun.com/docs/test/parallel)
+describe `--parallel[=N]` for file workers. It implies `--isolate` (a
+fresh global per file), and `--no-isolate` opts out, which requires a
+state-sharing check. The [test runner docs](https://bun.com/docs/test)
+describe `--max-concurrency`, which limits cases running concurrently
+inside a file. `--shard=i/n` splits files across machines, while
+`--timings=<path>` supplies recorded file durations for scheduling.
+Use the version pinned by CI and review the [parallel-test safety checklist](https://github.com/starslingdev/skills/issues/602) before changing worker counts. The matched-run
+[measurement work](https://github.com/starslingdev/skills/issues/603) can supply the comparison needed to credit a saving.
+
+The [workspace filter docs](https://bun.com/docs/pm/filter) describe
+`bun run --parallel --filter '*' test` separately from test-file workers.
+Treat a package's test banner after the previous package exits as an
+observation worth investigating. Check dependency and resource independence
+before proposing a different schedule. See [OPT83](#opt83--independent-steps-on-the-long-pole-run-one-after-another)
+for the same independence question across workflow steps and
+[OPT115](#opt115--one-test-file-sets-a-parallel-test-steps-wall-time)
+for a dominant file after parallel execution is measured.
 
 **Fix recipe**:
 
@@ -2909,6 +3044,16 @@ next timed file's time. Jest leaves files under its slow-test threshold
 untimed; those count as shorter than every timed file. Withhold for unknown
 worker counts, a file row that cannot be read, duplicate rows, and a step that
 cannot be matched to one timeline entry.
+
+**Bun 1.4.5.** The [Bun test docs](https://bun.com/docs/test/parallel)
+describe whole-file wall durations in the JSON that
+`--update-timings` writes to `--timings=<path>`. OPT115 can
+read that JSON when the same parallel test step prints it after
+updating it. It checks Bun's parallel banner and completed file list,
+and ignores older rows for files absent from the current run. The
+timing suffixes on individual test-result lines measure cases and are
+insufficient to size whole files. Review the [parallel-test safety
+checklist](https://github.com/starslingdev/skills/issues/602) before splitting a file or changing isolation.
 
 **Modeled sizing**: Keep time outside the longest file's active window in the
 estimate. Redistributed tests take at least the larger of total file time
@@ -4476,7 +4621,7 @@ title_template: "Every pull request pays for coverage that could run after merge
 3. Keep one required status check on the PR path so branch protection stays simple, and do not leave a moved job listed as required, or PRs will wait on a check that never runs.
 4. Make a red post-merge run impossible to miss: it notifies an owner, and it blocks a release.
 
-**Guardrail**: moving coverage after merge means a regression can land on the default branch before it is caught. Keep that window short and owned: every merged commit must be covered (a post-merge or merge-queue run starts on every merge; a scheduled run tests the latest merged tree, so it must run often enough to keep the window short), its failures must reach someone, and a release must not ship a commit the full matrix has not passed. Never move a leg whose failures are often unique to it.
+**Guardrail**: moving coverage after merge means a regression can land on the default branch before it is caught. Keep that window short and owned: every merged commit must be covered (a post-merge or merge-queue run starts on every merge; a scheduled run tests the latest merged tree, so it must run often enough to keep the window short), its failures must reach someone, and a release must not ship a commit the full matrix has not passed. A full merge-queue run that every change must pass counts as this safety net and catches the regression before it lands; otherwise keep the post-merge or scheduled run. Never move a leg whose failures are often unique to it.
 
 **Measurable safety bar (REQUIRED)**: Evaluate at least the last N merged PRs and report the selectable share: how often the proposed PR subset would have preserved the full matrix's decision. Deliberately plant a defect aimed at a proposed post-merge-only leg and replay known red commits; the retained PR checks must catch every failure the team says must block a merge. Include changed tests, data-file edges and test neighbours when choosing the subset. If the evidence does not justify removing a leg from the merge gate, it is not a speedup.
 
@@ -4618,6 +4763,91 @@ the same SHA. Compare runner-minutes separately from merge wait.
 
 ---
 
+### OPT125 — Default branch re-runs what the merge queue already passed
+
+<!-- METADATA
+pattern: OPT125
+impact: MEDIUM
+class: data-driven
+detector: queue-tested-default-branch-runs
+affected_files: ".github/workflows/*.yml,.github/workflows/*.yaml"
+fix_strategy: drop-queue-tested-main-rerun
+title_template: "Default branch re-runs what the merge queue already passed"
+-->
+
+**TL;DR**: A merge queue tests the exact commit that lands on the default
+branch. When the same workflow also runs on `push` to that branch, it tests the
+same commit a second time, after the merge, and pays for it twice.
+
+**Detection heuristic**: The workflow runs on both `merge_group` and `push`.
+Pair each finished default-branch run with a passing queue run of the same
+workflow and the same commit. At least five runs must pair up
+(`MIN_REPEATED_RUNS`), and every default-branch run in the window must have its
+pair. One commit that landed without a passing queue run means the
+default-branch run may be the only test of that commit, so nothing is reported.
+Only pairs that ran the workflow file as it is now count: runs from before its
+last change are left out, and nothing is reported when the audit cannot tell.
+A queue with a readable, non-empty bypass list and release-like workflows are
+also left alone.
+
+Then compare the jobs of up to eight pairs (`MAX_COMPARED_RUNS`). A job counts
+as repeated only when the queue run passed it and ran every step the
+default-branch run executed. Deployment, release and publish jobs stay, and so
+does every job they wait on.
+
+**Reported without a saving**: The finding still appears, says what to confirm
+and claims no runner minutes for:
+
+- a queue whose bypass list could not be read (GitHub shows it only to people
+  who can edit the ruleset);
+- a job that may save a cache. A cache saved in the queue sits on a temporary
+  branch that pull requests cannot restore, so the default-branch run may be what
+  fills it ([OPT96](#opt96--cache-never-saved-on-the-default-branch));
+- a job that uses an action or reusable workflow the audit did not read;
+- a job whose steps read the event or branch name, in a command or in an `if`
+  condition (two steps with one name can run different tests per event);
+- a job that an unconfirmed job waits on, since it stays if that job stays;
+- a workflow that another workflow waits for through `workflow_run`.
+
+**Fix recipe (safest first)**:
+
+1. Confirm the merge queue is required and nobody can bypass it.
+2. Look for anything that reads the default-branch run: deployments, releases,
+   status badges, commit status checks, coverage baselines and artifacts.
+3. If the run fills a cache, keep a small job on `push` that only installs and
+   saves that cache.
+4. Remove the `push` trigger for the default branch, or skip only the repeated
+   jobs on that event when other jobs in the workflow must stay.
+5. Leave the queue run complete.
+
+**Guardrail**: The queue run becomes the only full test of what lands. Never
+narrow it to changed files while the default-branch run is gone. If the queue is
+turned off or made optional, restore the default-branch run in the same change.
+Suites that find flaky tests by running often lose one run per merge.
+
+**Sizing**: The merge wait does not change, because these runs start after the
+merge. The saving is the repeated jobs' own mean runner minutes per
+default-branch run, multiplied by the workflow's default-branch push runs in the
+last 30 days. An unreadable count leaves the saving unsized. When this pattern
+credits a saving, [OPT107](#opt107--default-branch-full-ci-runs-too-often-to-stay-current)
+(batching the same runs) is not reported for that workflow.
+
+**Risk**: **LOW** when the queue is required and the queue run is complete.
+
+```json report-defaults-contract
+{
+  "queue-tested-main-rerun": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt125_queue_tested_main_rerun.py:MIN_REPEATED_RUNS": 5,
+      "detectors/opt125_queue_tested_main_rerun.py:MAX_COMPARED_RUNS": 8
+    }
+  }
+}
+```
+
+---
+
 ## Category 8: Release Workflow
 
 ---
@@ -4676,6 +4906,52 @@ grep -rn 'TURBO_CACHE' .github/workflows/release*
 **Real-world example (better-auth)**: release.yml still has `TURBO_CACHE: remote:rw` (PR #7950 only fixed ci.yml).
 
 ---
+
+---
+
+### OPT124 — Adjacent build invocations differ only by target
+
+<!-- METADATA
+pattern: OPT124
+impact: MEDIUM
+class: static
+detector: adjacent-release-build-targets
+affected_files: ".github/workflows/*.yml,.github/workflows/*.yaml"
+fix_strategy: batch-matching-release-build-targets
+title_template: "Adjacent build invocations differ only by target"
+-->
+
+**Detection:** Two or more adjacent literal build steps in the same job, or a
+single `&&` chain, select distinct targets using the same tool, options, shell
+and effective working directory (a step's own value, else the job's or the
+workflow's `defaults.run`). Look for Cargo binary or package selectors, Go
+package arguments with a matching output directory and unique default binary
+names on a runner and `GOOS` known not to be Windows, and literal .NET project
+paths. Leave the candidate unclassified when the commands
+use shell substitutions, different environments or conditions, custom
+output names, or flags whose effects are unknown.
+
+**Fix recipe:** Preserve the original targets, build options, output layout
+and failure behavior. Batch repeated `cargo build --release --bin <name>`
+calls by repeating `--bin` on one invocation. Do the same for repeated
+`-p`. When the selected binaries or packages belong to different workspace
+members, check Cargo feature unification first: one invocation resolves the
+features of every selected package together. For Go mains with unique default names, pass the same package list
+to `go build -o dist/` so the tool still writes executables to a directory.
+For .NET, use a solution containing exactly the intended projects and build
+configuration. `dotnet build` takes one project or solution path.
+
+**Sizing:** Keep both savings uncredited until a paired run builds and
+verifies the same artifacts with the same toolchain and cache condition. The
+paired experiment harness is tracked in #603.
+
+**References:** [Cargo build options: repeatable `--bin` and `-p`](https://doc.rust-lang.org/cargo/commands/cargo-build.html),
+[Go 1.27 build output rules](https://pkg.go.dev/cmd/go#hdr-Compile_packages_and_dependencies),
+[.NET 6 SDK and later build command](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-build).
+
+**Relations:** OPT85 covers repeated startup inside a step and can use runtime
+evidence to size a ceiling. Here the workflow shows adjacent build invocations
+with compatible arguments, but timing is unavailable from the static scan.
 
 ---
 
@@ -5191,7 +5467,11 @@ or repeat identical work when assembled into the merged result.
 **Guardrail**: Keep every required check on the merged result. Scoping work
 is allowed; dropping required checks is not. A changed-set resolution error
 must run the full suite. Shared inputs must bypass scoping. Compare scoped and
-full results in parallel before rollout and preserve the full post-merge safety net.
+full results in parallel before rollout and preserve one full run as the safety
+net. A full merge-queue run that every change must pass counts as this safety net.
+Otherwise, and always when the queue run itself is scoped, keep a full run on the
+default branch. Never scope both: [OPT125](#opt125--default-branch-re-runs-what-the-merge-queue-already-passed)
+covers dropping the default-branch run when the queue run stays full.
 
 **Sizing**: Neither case receives wall-clock or runner-minute credit. Rebase
 churn is observed, and the queue and PR medians are measured; the affected-only
@@ -5423,7 +5703,7 @@ fix_strategy: same-job-faster-on-another-runner
 title_template: "The Same Job Is Measurably Faster on Another Runner"
 -->
 
-> **Disclosure (rendered on every OPT81 card, prompt and this entry).** The publisher of this skill sells CI runners. This finding compares your own runs on runner classes you already use (A1), or names a class of lever and asks you to benchmark before believing any number (A2); it never prices a runner.
+> **Disclosure on comparisons without a verified price.** The publisher of this skill sells CI runners. This finding compares your own runs on runner classes you already use (A1), or names a class of lever and asks you to benchmark before believing any number (A2); it never prices a runner.
 
 **TL;DR**: Your own run history already shows one job running on two kinds of runner, and it is clearly faster on one of them (A1), or shows two explicit sizes of one class completing the same work within 5% so an ordinary route can be downsized. Or, when nothing cheaper is left for a slow compute job on a standard runner, the report names a different or larger runner class as the last lever it can name and asks you to benchmark it (A2).
 
@@ -5454,7 +5734,7 @@ Credit: the measured gap counts as wall-clock **only** when the job is its workf
 
 The finding stamps `cheaper_levers_checked` — what was examined and why none applied — and the card shows it, rendered literally (each lever, the patterns it examined, and its outcome), so the reader sees what was checked and what was not. It renders inside the pole's section, after the pole's own prompt and any OPT75 decomposition, never in the headline or any total.
 
-**Fix recipe (A1)**: Find out why some runs of the job use the slower label — a fork pull request, an event or a matrix condition can select it on purpose (runner labels other than the standard ones are often unavailable to fork pull requests). If nothing requires it, move the job to the faster label it already uses, keeping every step it runs today. Check the cost with whoever pays for CI: the two classes bill differently, and this skill does not know your rates.
+**Fix recipe (A1)**: Find out why some runs of the job use the slower label — a fork pull request, an event or a matrix condition can select it on purpose (runner labels other than the standard ones are often unavailable to fork pull requests). If nothing requires it, move the job to the faster label it already uses, keeping every step it runs today. Check the cost with whoever pays for CI. Use the published rates only for verified GitHub-hosted SKUs.
 
 **Fix recipe (A2)** — exactly two options, and nothing else:
 
@@ -5469,7 +5749,15 @@ Benchmark required either way: run the job on the candidate runner beside its cu
 
 **Withheld, not silent**: every gate is tallied per audit, on the findings document (`opt81_withheld_by_gate`). A candidate the audit measured and could not decide — an unclassifiable label, too few samples on two labels, three or more qualifying labels, two labels that ran in different periods, differing step lists, or a pole whose step timings could not be read — is listed under `opt81_withheld_candidates` and stated in plain English on the report's `runner class: held back` row.
 
-**Pricing**: this entry never prices a runner and states no price, no per-minute rate figure and no rate ratio, the downsize extension included. It is not a revival of the retired OPT66 (the removed published-rate ceiling); OPT81 compares measured durations only.
+**Pricing:** A measured A1 move between known GitHub billing SKUs can carry
+a separate cost estimate from its completed sampled jobs. Price each job
+after rounding its billed minutes. Compare both posted rates and state the
+maximum billed minutes on the new runner that would break even. Price is
+unavailable when the labels cannot be tied to those SKUs or visibility
+cannot be established. A2 and unpriced downsize advice stay uncredited.
+Do not switch where the measured move would exceed the report budget
+without asking the repository owner. OPT66 refers to the retired
+published-rate ceiling.
 
 ---
 
@@ -7355,7 +7643,7 @@ Use that same base for `turbo run build test --filter="...[$base]"`, `nx affecte
 
 For Vitest, include these repository-specific paths and globs in [`forceRerunTriggers`](https://vitest.dev/config/forcereruntriggers). Setting the option replaces Vitest's defaults (the `package.json` and Vitest/Vite config triggers), so keep them by spreading `configDefaults.forceRerunTriggers` from `vitest/config`, along with any triggers already configured. For other runners, use a path check before the selected run to decide whether to run everything. Treat an unreadable diff or an unclassifiable shared input as requiring the full run.
 
-**A full run after merge:** run the unscoped full suite on every push to the default branch, or at least on a schedule. Follow [OPT90's post-merge guardrail](#opt90--every-pull-request-pays-for-coverage-that-could-run-after-merge): every merged commit must be covered, failures must reach an owner, and a release must not ship a commit the full suite has not passed.
+**A full run after merge:** A full merge-queue run that every change must pass counts as this safety net, because it tests the exact commit that lands. Otherwise (no queue, a queue some people can bypass, or a queue run that is itself scoped), run the unscoped full suite on every push to the default branch, or at least on a schedule. Follow [OPT90's post-merge guardrail](#opt90--every-pull-request-pays-for-coverage-that-could-run-after-merge): every merged commit must be covered, failures must reach an owner, and a release must not ship a commit the full suite has not passed.
 
 **Test the skip logic once:**
 
@@ -7388,9 +7676,9 @@ five changes. Measure any saving for this recipe on the audited repository.
 2. **Distinguish a build error from a test failure.** A non-zero exit from graph resolution / compilation must fail the gate, separately from "the scoped tests ran and failed". Don't collapse both into one exit code the scoper can zero out.
 3. **Output-diff before adoption.** Before cutting over, run scoped and full in parallel and diff the artifact/coverage set; adopt only when they match on the dimensions that matter (built outputs, covered files).
 4. **Bypass scoping for shared inputs.** Every trigger in "Run everything when the ground shifts" must run the full set, even when the scoper reports no affected targets.
-5. **Keep an unscoped safety net after merge.** The full suite must run on every push to the default branch or at least on a schedule, with OPT90's post-merge guardrail enforced. Test the skip logic above before relying on it.
+5. **Keep an unscoped safety net.** The full suite must run in a merge queue every change must pass, or otherwise on every push to the default branch or at least on a schedule, with OPT90's post-merge guardrail enforced. Test the skip logic above before relying on it.
 
-**Conservative rollout (REQUIRED)**: Run the scoped job **in parallel with** the existing full job for **N runs** (≥1–2 weeks of PR traffic), comparing pass/fail and coverage on every PR. Cut over only after the scoped job has matched the full job across the diff distribution — including at least one PR that touches a shared/base package. Keep the unscoped full job on every push to the default branch or at least on a schedule even after cutover, under the post-merge guardrail above.
+**Conservative rollout (REQUIRED)**: Run the scoped job **in parallel with** the existing full job for **N runs** (≥1–2 weeks of PR traffic), comparing pass/fail and coverage on every PR. Cut over only after the scoped job has matched the full job across the diff distribution — including at least one PR that touches a shared/base package. Even after cutover, keep the unscoped full job in a merge queue every change must pass, or otherwise on every push to the default branch or at least on a schedule, under the guardrail above.
 
 **Measurable safety bar (REQUIRED)**: Evaluate at least the last N merged PRs and report the selectable share: how often the scoped set was smaller while still matching the full run. Deliberately plant a defect in a supposedly unaffected dependency and replay known red commits; the scoped gate must still turn red. Audit changed tests, data-file edges and test neighbours that may sit outside the declared dependency graph. If the scoped run cannot preserve these failures and the full result set, it is not a speedup.
 
@@ -7768,6 +8056,8 @@ fix_strategy: run-independent-pole-steps-in-parallel
 title_template: "Independent steps on the long pole run one after another"
 -->
 
+For package suites inside one Bun workspace step, see [OPT88](#opt88--test-concurrency-is-a-guess-not-a-measurement). Check which packages wait on dependencies and the [parallel-test safety checklist](https://github.com/starslingdev/skills/issues/602) before changing the package schedule.
+
 **TL;DR**: The slowest job gating the merge runs several independent compute steps (say lint, typecheck and unit tests) one after another on one runner. When they can safely share the runner, grouping them side by side has an uncredited upper bound. When two Go test steps each need the runner's cores, move one into a sibling job, preserve the required check through a strict aggregator, and report both the measured merge-wait saving and the added runner-minute cost.
 
 **Anti-pattern**: A drilled long-pole job whose measured step decomposition shows two or more heavy compute steps, adjacent in the workflow file, none of which depends on another's output.
@@ -7821,6 +8111,12 @@ steps:
 ```
 
 **Separate-job extension for Go tests that cannot share one runner**: move one candidate unchanged into a sibling job that runs beside the remaining work. Duplicate the measured setup it needs. Add one final aggregator with `if: always()` and `needs:` on every sibling; it succeeds only when every upstream `result` is `success`, and it keeps the required check name branch protection already expects. A local container or background service is not this recipe because it is not reachable from the sibling runner; that shape remains held back. The split is also held back, with its reason, when a later step or a job output may read what the moved step writes (a coverage gate or report upload would lose its input), when a step before the candidates is not setup, checkout or install (the sibling's duplicated work is then unmeasured), and when the job is a matrix (setup repeats in every cell).
+
+When the original job gates merges, have an admin add the new check names
+to the required set in the branch's ruleset or branch protection. Update the
+aggregator's `needs:` and retain its failure behavior. Measure the new job's
+CPU and memory needs on its own workload and include its new setup floor in
+the runner-minute cost. See "Checklist for a job split" in `references/structural-track.md`.
 
 The extension sizes merge wait, re-derived from measured step p50s, as up to the serial candidate sum minus the slower of (a) the remaining candidates in the original job and (b) the moved candidate plus measured setup; the aggregator job's own pickup comes off it. Its runner-minute effect is an **added cost** stated as a floor, at least +(duplicated setup) runner-min per run, since the aggregator job and per-job minute rounding add more, and it states that the workflow uses one additional concurrent runner. Public evidence: openclaw/crabbox#2645 split a Windows gate; openclaw/crabbox#1722 moved an all-module pass beside the race job; openclaw/crabbox#1639 moved coverage out of the serial Go job.
 
@@ -8213,5 +8509,72 @@ title_template: "Tests wait on a slow external dependency they do not verify"
 - openai/evals commit [feed6c75](https://github.com/openai/evals/commit/feed6c75d47bdfb9ec0c8eea3ce9932934d47324) (2023-03-18), "Change CI to use a dummy model call": the workflow that smoke-tests each new eval stopped passing an API key and ran every new eval against `dummy-chat` and `dummy-completion` models with `--max_samples 10`, instead of a live model. No timing was published, and the 2023 run history is no longer retrievable.
 
 **Risk**: **HIGH**. A stub can hide a real integration failure. Never list as a quick win.
+
+---
+
+### OPT122 — Setup I/O runs before an independent install
+
+<!-- METADATA
+pattern: OPT122
+impact: MEDIUM
+class: structural
+detector: setup-io-overlap
+risk: MEDIUM
+affected_files: ".github/workflows/*.yml,.github/workflows/*.yaml"
+fix_strategy: overlap-setup-io
+title_template: "Setup I/O runs before an independent install"
+-->
+
+**Detection:** Look at the drilled job's actual completed step spans for a
+contiguous sequence of unconditional setup steps followed by dependency
+installation. Each takes at least five seconds and runs in order. The workflow and captured runner command groups
+must agree on a literal Docker image pull, Rustup target or toolchain
+download, or a supported APT refresh and small-package install, followed by
+a separate `npm ci --ignore-scripts`. Lifecycle scripts can read or change
+other setup state, so a general dependency install is insufficient. Withhold
+when the steps, commands or spans cannot be matched uniquely, when the
+workflow has environment or shell overrides, when steps already overlap,
+when changing certificate trust could affect registry access, or when a
+container startup is combined with the pull. OPT83 separately
+handles moving a recognized database startup alongside an install.
+
+**Sizing:** The shorter of the total measured setup time and the measured
+install time is an upper bound on potential overlap in this capture, not a credited saving. Parallel I/O can compete
+for bandwidth or CPU. Runner-minute and merge-wait effects stay unsized
+until a same-runner comparison isolates them (#603).
+
+**Fix recipe:**
+
+1. Keep every prerequisite before the background operation. Measure
+   whether the download can overlap with the independent install on the
+   same runner. Keep database startup and readiness checks in the foreground.
+2. Capture each background process's PID and wait for its exit status
+   before use. A background failure must fail the job. Preserve failures
+   from the other steps and clean up background work if a prerequisite fails.
+3. Before reusing a Rust toolchain, check that the exact requested toolchain
+   and target are available. Download on a cache miss or invalid restore.
+   For APT, check the requested package is installed before refreshing
+   package lists. Leave any security updates or version requirements intact.
+4. Compare step intervals and total job time for the same workload and runner.
+   Keep the required checks and tests unchanged.
+
+**Command references:** [Docker image pull](https://docs.docker.com/reference/cli/docker/image/pull/)
+(CLI 28.5.2), [Rustup cross-compilation](https://rust-lang.github.io/rustup/cross-compilation.html)
+and [toolchains](https://rust-lang.github.io/rustup/concepts/toolchains.html)
+(1.28.2), [apt-get](https://manpages.debian.org/trixie/apt/apt-get.8.en.html)
+(3.0.3), and [npm ci](https://docs.npmjs.com/cli/v11/commands/npm-ci/)
+(11.6.2). These sources document the command behavior, without quantifying
+the saving on a given repository.
+
+```json report-defaults-contract
+{
+  "setup-io-overlap-step-floor": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt122_overlap_setup_io.py:MIN_IO_STEP_S": 5
+    }
+  }
+}
+```
 
 ---

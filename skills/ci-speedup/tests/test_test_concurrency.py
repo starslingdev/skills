@@ -2,7 +2,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
+import re
+
+import pytest
+
+import pytest
 
 import blocking_path as bp
 import scan
@@ -592,3 +598,241 @@ def test_opt88_documents_common_idle_core_defaults_without_sizing() -> None:
     assert "seconds" not in table.lower()
     assert not any(token.endswith("s") and token[:-1].isdigit()
                    for token in table.replace("|", " ").split())
+
+
+def test_bun_workspace_log_exposes_a_cascade_without_credit():
+    def log(second_start):
+        return "\n".join([
+            "2026-11-06T00:00:00.000Z ##[group]Run bun run --filter '*' test",
+            "2026-11-06T00:00:00.000Z bun run --filter '*' test",
+            "2026-11-06T00:00:00.000Z ##[endgroup]",
+            "2026-11-06T00:00:01.000Z @pkg/a test: bun test v1.4.5 (cafefeed)",
+            "2026-11-06T00:00:20.000Z @pkg/a test: Exited with code 0",
+            f"2026-11-06T00:00:{second_start}.000Z @pkg/b test: bun test v1.4.5 (cafefeed)",
+            "2026-11-06T00:00:42.000Z @pkg/b test: Exited with code 0",
+        ])
+
+    leaf = bp._parse_log(log("21"))
+    assert leaf is not None, "expected Bun workspace queueing from the captured log"
+    assert leaf["fix_key"] == "bun-workspace-queue"
+    assert leaf["magnitude"] is None
+    assert leaf["uncredited"] is True
+    constraints = bp._fix_meta_for_leaf(leaf)["constraints"]
+    assert "share state, files, ports or external keys" in constraints
+    assert not re.search(r"#\d", constraints), constraints
+    assert bp._parse_log(log("10")) is None
+
+
+_BUN_FILES = ("src/a.test.ts", "src/b.test.ts", "src/c.test.ts")
+_BUN_TIMED = "bun test --parallel=3 --timings=t.json --update-timings"
+
+
+def _bun_timed_sessions(*, command=_BUN_TIMED, banner="3x PARALLEL", ran=None,
+                        fail=0, record=None):
+    """OPT115's Bun sessions for one captured GitHub Actions step."""
+    from detectors.opt115_dominant_test_file import _sessions
+
+    if record is None:
+        record = dict(zip(_BUN_FILES, (480000, 120000, 60000)))
+    lines = [f"##[group]Run {command}", command, "cat t.json",
+             "shell: /usr/bin/bash -e {0}", "##[endgroup]",
+             f"bun test v1.4.5 (cafefeed) {banner}".strip(), ""]
+    for name in _BUN_FILES:
+        lines += [f"##[group]{name}:", "(pass) case [1.00ms]", "", "##[endgroup]", ""]
+    lines += [f" {len(_BUN_FILES) - fail} pass", f" {fail} fail",
+              ran or f"Ran {len(_BUN_FILES)} tests across {len(_BUN_FILES)} files. [510.00s]",
+              *json.dumps({"version": 1, "files": record}, indent=2).splitlines()]
+    return [times for _header, _workers, times, _complete in _sessions(lines)]
+
+
+def test_bun_timed_run_reads_every_current_file():
+    assert _bun_timed_sessions() == [
+        {"src/a.test.ts": 480.0, "src/b.test.ts": 120.0, "src/c.test.ts": 60.0}]
+
+
+@pytest.mark.parametrize("case", [
+    {"record": {"src/a.test.ts": 480000, "src/b.test.ts": 120000}},
+    {"fail": 1},
+    {"command": "bun test --parallel=3 --timings=t.json"},
+    {"ran": "Ran 4 tests across 4 files. [510.00s]"},
+    {"banner": ""},
+], ids=["timing-json-lacks-a-current-file", "a-failed-run", "no-update-timings",
+        "summary-file-count-disagrees", "no-parallel-banner"])
+def test_bun_timed_run_withholds_an_unproven_capture(case):
+    assert _bun_timed_sessions(**case) == []
+
+
+def _bun_workspace_log(*, command="bun run --filter '*' test", exit_a=0):
+    return "\n".join([
+        f"2026-11-06T00:00:00.000Z ##[group]Run {command}",
+        f"2026-11-06T00:00:00.000Z {command}",
+        "2026-11-06T00:00:00.000Z ##[endgroup]",
+        "2026-11-06T00:00:01.000Z @pkg/a test: bun test v1.4.5 (cafefeed)",
+        f"2026-11-06T00:00:20.000Z @pkg/a test: Exited with code {exit_a}",
+        "2026-11-06T00:00:21.000Z @pkg/b test: bun test v1.4.5 (cafefeed)",
+        "2026-11-06T00:00:42.000Z @pkg/b test: Exited with code 0",
+    ])
+
+
+def test_bun_workspace_leaf_needs_every_package_to_pass():
+    assert bp._bun_workspace_queue_leaf(_bun_workspace_log()) is not None
+    assert bp._bun_workspace_queue_leaf(_bun_workspace_log(exit_a=1)) is None
+
+
+def test_bun_workspace_leaf_needs_the_serial_workspace_command():
+    assert bp._bun_workspace_queue_leaf(
+        _bun_workspace_log(command="bun run --parallel --filter '*' test")) is None
+
+
+def test_sharding_prompt_carries_split_job_checklist(monkeypatch) -> None:
+    monkeypatch.setattr(bp, "_BMF_ENABLED", True)
+    prompt = _pattern_prompt("OPT24")
+    assert "Add the new checks to the required set" in prompt
+    assert "ruleset" in prompt and "admin" in prompt
+    assert "aggregator" in prompt and "needs:" in prompt
+    assert "Size each new job for its own workload" in prompt
+    assert "new setup floor" in prompt
+
+    published = "<!-- ci-speedup:split-job-checklist=v1 -->\n" + prompt
+    assert vr.check_split_job_prompts_preserve_gate(published).ok
+    mutation = "\n".join(line for line in published.splitlines()
+                         if "Add the new checks to the required set" not in line)
+    assert not vr.check_split_job_prompts_preserve_gate(mutation).ok
+
+
+def test_default_worker_prompt_has_no_split_job_checklist(monkeypatch) -> None:
+    monkeypatch.setattr(bp, "_BMF_ENABLED", False)
+    assert "Add the new checks to the required set" not in _pattern_prompt("OPT24")
+
+
+def test_split_job_checklist_cites_no_issue_numbers() -> None:
+    # The checklist ships inside the user's agent prompt and the installed
+    # reference doc, where `#600` would name an issue in the AUDITED repo.
+    import re
+    section = (Path(bp.__file__).resolve().parents[1] / "references"
+               / "structural-track.md").read_text(encoding="utf-8")
+    section = section.split("## Checklist for a job split", 1)[1].split("\n## ", 1)[0]
+    for text in (*bp._SPLIT_JOB_CHECKLIST, section):
+        assert not re.search(r"#\d+", text), text
+
+
+def _hygiene_prompt_with(pattern: str, **member_fields) -> str:
+    member = {
+        "pattern": pattern, "title": "Long tests",
+        "workflow_file": ".github/workflows/ci.yml", "affected_jobs": ["test"],
+        "evidence": "one test job is the measured long pole",
+        "wall_clock_p50_s": 240.0, "shard_family": "test", **member_fields,
+    }
+    return "\n".join(bp._hygiene_prompt(
+        pattern, "Long tests", [member], "https://example.invalid/catalog",
+        saves_wc=True))
+
+
+@pytest.mark.parametrize("pattern, fields, bmf, expected", [
+    # Every route that offers a new job or shard carries the checklist ...
+    ("OPT24", {}, True, True),
+    ("OPT24", {"_minute_budget_admitted": True}, False, True),
+    ("OPT24", {"go_dominant_package": "./pkg/store"}, False, True),
+    ("OPT25", {}, True, True),
+    ("OPT25", {"_minute_budget_admitted": True}, False, True),
+    ("OPT89", {}, True, True),
+    ("OPT97", {}, True, True),
+    # ... and the default view, which holds the job option back, does not.
+    ("OPT24", {}, False, False),
+    ("OPT25", {}, False, False),
+    ("OPT89", {}, False, False),
+    ("OPT97", {}, False, False),
+])
+def test_split_job_checklist_follows_every_job_adding_route(
+        monkeypatch, pattern, fields, bmf, expected) -> None:
+    monkeypatch.setattr(bp, "_BMF_ENABLED", bmf)
+    prompt = _hygiene_prompt_with(pattern, **fields)
+    assert (bp._SPLIT_JOB_CHECKLIST[0] in prompt) is expected, prompt
+    assert prompt.count(bp._SPLIT_JOB_CHECKLIST[1]) == int(expected)
+
+
+def test_cargo_shard_leaf_prompt_carries_the_checklist_only_under_bmf() -> None:
+    from test_bmf_opt_in import _cargo_pole_report
+    default, opted_in = _cargo_pole_report(False), _cargo_pole_report(True)
+    assert bp._SPLIT_JOB_CHECKLIST[0] not in default
+    assert bp._SPLIT_JOB_CHECKLIST[0] in opted_in
+    check = vr.check_split_job_prompts_preserve_gate(opted_in)
+    assert check.ok and not check.skipped, check
+
+
+_MARKER = "<!-- ci-speedup:split-job-checklist=v1 -->\n"
+
+
+def _without_checklist(prompt: str) -> str:
+    return "\n".join(line for line in prompt.splitlines()
+                     if line not in bp._SPLIT_JOB_CHECKLIST)
+
+
+def test_run_checks_reports_the_gate_check_beside_the_runner_minute_check(
+        tmp_path, monkeypatch) -> None:
+    # A split prompt with neither its checklist nor its cost line fails BOTH
+    # checks; one must not hide the other's failure behind its own name.
+    monkeypatch.setattr(bp, "_BMF_ENABLED", True)
+    prompt = _without_checklist(_hygiene_prompt_with("OPT24"))
+    prompt = "\n".join(line for line in prompt.splitlines()
+                       if not line.startswith("Runner-minute effect:"))
+    failed = {c.name for c in vr.run_checks(_MARKER + prompt, tmp_path / "r.md",
+                                            None, None) if not c.ok}
+    assert "job-split prompts preserve required checks" in failed, failed
+    assert "job-adding prompts state their runner-minute effect" in failed, failed
+
+
+@pytest.mark.parametrize("pattern, fields", [
+    ("OPT24", {}),                                       # shard order line
+    ("OPT24", {"go_dominant_package": "./pkg/store"}),   # Go recipe, default view
+    ("OPT89", {}),                                       # native-runner sharding
+    ("OPT97", {}),                                       # own-job option
+])
+def test_verifier_catches_each_split_route_without_its_checklist(
+        monkeypatch, pattern, fields) -> None:
+    monkeypatch.setattr(bp, "_BMF_ENABLED", pattern != "OPT24" or not fields)
+    prompt = _hygiene_prompt_with(pattern, **fields)
+    assert vr.check_split_job_prompts_preserve_gate(_MARKER + prompt).ok
+    assert not vr.check_split_job_prompts_preserve_gate(
+        _MARKER + _without_checklist(prompt)).ok
+
+
+def test_verifier_requires_the_admin_and_a_checklist_header_alone_is_checked(
+        monkeypatch) -> None:
+    monkeypatch.setattr(bp, "_BMF_ENABLED", True)
+    prompt = _MARKER + _pattern_prompt("OPT24")
+    no_admin = prompt.replace(" A repository admin must make that change.", "")
+    assert no_admin != prompt
+    assert not vr.check_split_job_prompts_preserve_gate(no_admin).ok
+    # Only the checklist header marks this prompt as a split; its gate line is gone.
+    bare = "\n".join(["#### 🤖 Prompt for your coding agent", "", "```text",
+                      bp._SPLIT_JOB_CHECKLIST[0], "- List the jobs.", "```"])
+    assert not vr.check_split_job_prompts_preserve_gate(_MARKER + bare).ok
+
+
+def test_checklist_keeps_the_original_check_gating_during_the_move() -> None:
+    gate = bp._SPLIT_JOB_CHECKLIST[1]
+    assert "Keep the original check protecting merges" in gate
+
+
+def test_structural_track_checklist_names_all_four_steps() -> None:
+    refs = Path(bp.__file__).resolve().parents[1] / "references"
+    section = (refs / "structural-track.md").read_text(encoding="utf-8")
+    section = section.split("## Checklist for a job split", 1)[1].split("\n## ", 1)[0]
+    flat = " ".join(section.split())
+    for phrase in ("1. Have a repository admin add the new checks to the required set",
+                   "ruleset or branch protection",
+                   "Keep the old check protecting merges",
+                   "2. Update an existing aggregator's `needs:`",
+                   "failure, skip or cancellation",
+                   "3. Size each new runner for its own workload",
+                   "4. Measure the new setup floor"):
+        assert phrase in flat, phrase
+    for name, admin_step in (
+            ("opt24-long-test-job-without-sharding.md",
+             "Have an admin update the required set in the ruleset or branch protection."),
+            ("opt83-run-independent-pole-steps-in-parallel.md",
+             "have an admin add the new check names to the required set")):
+        text = " ".join((refs / "patterns" / name).read_text(encoding="utf-8").split())
+        assert "Checklist for a job split\" in `references/structural-track.md`" in text, name
+        assert admin_step in text, name

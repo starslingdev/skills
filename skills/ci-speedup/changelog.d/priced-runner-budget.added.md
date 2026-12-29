@@ -1,0 +1,1 @@
+- **2026-12-18** — Price measured GitHub-hosted runner moves within the shared recommendation budget and report priced before/after costs (#625).

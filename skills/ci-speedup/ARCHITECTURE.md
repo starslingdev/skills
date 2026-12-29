@@ -1868,11 +1868,12 @@ detector-specific `post_completion_waste` certificate re-derived by
 job-scoped timeout samples participate in Tier-2 de-overlap against whole-run
 eliminators without collapsing different timeout jobs in the same workflow run.
 
-The cost spine is **runner-minutes only**. The pricing layer (`scripts/billing.py`,
-per-SKU rate derivation, `references/runner-rates.json`, and the SKU-arbitrage
-ceiling detector) was retired 2026-07-20 — the report states runner-minutes and
-leaves the per-minute rate to the reader (the maintainers' pre-public
-development archive preserves the pricing infra for later re-introduction).
+The cost spine records runner minutes. `runner_pricing.py` can value completed
+compute whose GitHub-hosted billing SKU and repository visibility are known
+using `references/runner-rates.json`. The recommendation budget uses one
+basis, dollars when that measured valuation is available and runner minutes
+otherwise. Minutes in the spend spine and Tier-2 rows stay rate-free.
+
 
 The v2 cost-spine table is intentionally **invariant-first**. It must not be
 rendered from ad hoc markdown-side aggregation. The implementation must first
@@ -2366,7 +2367,7 @@ failed runs make another label dominant, the gap is stated and the credit held,
 counted as `slow_label_is_not_the_poles_population`. It is pre-capped
 with `bound_within_workflow` (CAP 1) inside the detector and then flows through
 the generic cascade like any credited saving. `runner_min_saving` is always
-`None`: a different runner class bills differently and the skill carries no rate
+`None`: a different runner class bills differently. A priced move has a separate dollar comparison; the unpriced finding has no rate
 table (the 2026-07-20 pricing punt; OPT66 stays retired). The A1 **downsize**
 shape (`faster_runner.kind == "opt81_downsize"`, #429) is not priced either: two
 numeric core counts of one class and one image, five interleaved samples each,
@@ -4426,6 +4427,19 @@ gating jobs: the median same-run completion change when the queue above the
 P10 of the other sampled jobs is removed. No baseline or incomplete completion
 timestamps give no credit; existing floors still apply. No utilization or
 billing claim is derived from correlation.
+
+### Repeated default-branch runs (OPT125)
+
+`detectors/opt125_queue_tested_main_rerun.py` pairs each default-branch `push`
+run with a passing `merge_group` run of the same workflow and `head_sha`, from the
+cached run pages. Every run in the window must pair up, and only pairs placed in
+the workflow's current config era (`config_eras`) count. Only a workflow that
+passes that test pays for more reads: the queue ruleset's bypass list
+(`_merge_queue_bypass`, read once per audit, unknown unless the caller can edit
+the ruleset), the job
+lists of up to eight pairs, and one 30-day push count. Jobs are then sorted into
+repeated (priced), unconfirmed (named, not priced) and staying. A credited finding
+removes OPT107 for the same workflow, since both would price the same runs.
 
 ### Merge validation (OPT98)
 

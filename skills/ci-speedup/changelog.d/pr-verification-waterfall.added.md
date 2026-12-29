@@ -1,0 +1,1 @@
+- **2026-12-18** — Render fixed-width before/after required-check timelines with separate styling for projected numbers and visible sample provenance (#627).

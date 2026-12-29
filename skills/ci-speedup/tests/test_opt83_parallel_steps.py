@@ -1741,3 +1741,49 @@ def _database_doc(start):
         {"uses": "actions/checkout@v4"},
         {"name": "Install dependencies", "run": "npm ci"},
         {"name": "Start database", **start_step}, {"run": "npm test"}]}}}
+
+
+def test_opt83_split_checks_its_required_gate_and_own_runner(tmp_path):
+    steps = [("Lint", "test", 60.0), ("Typecheck", "test", 40.0),
+             ("Checkout", "checkout", 10.0), ("Set up job", "setup", 5.0)]
+    findings, withheld, _ = _run(_SPLIT_YAML, _pole(steps, job_p50=115.0))
+    assert len(findings) == 1, withheld
+    [finding] = findings
+    prompt = "\n".join(bp._opt83_prompt(finding, "https://example.invalid/catalog"))
+    assert "Add the new checks to the required set" in prompt
+    assert "Size each new job for its own workload" in prompt
+    assert "new setup floor" in prompt
+    held = "\n".join(bp._opt83_prompt(_finding(), "https://example.invalid/catalog"))
+    assert "Add the new checks to the required set" not in held
+
+    marked = "<!-- ci-speedup:split-job-checklist=v1 -->\n" + prompt
+    assert vr.check_split_job_prompts_preserve_gate(marked).ok
+    broken = marked.replace("Add the new checks to the required set", "List the jobs")
+    assert not vr.check_split_job_prompts_preserve_gate(broken).ok
+
+
+def _split_report(monkeypatch=None, drop_checklist=False):
+    steps = [("Lint", "test", 60.0), ("Typecheck", "test", 40.0),
+             ("Checkout", "checkout", 10.0), ("Set up job", "setup", 5.0)]
+    findings, withheld, _ = _run(_SPLIT_YAML, _pole(steps, job_p50=115.0))
+    assert len(findings) == 1, withheld
+    if drop_checklist:
+        original = bp._opt83_prompt
+        monkeypatch.setattr(bp, "_opt83_prompt", lambda f, url: [
+            line for line in original(f, url)
+            if line not in bp._SPLIT_JOB_CHECKLIST])
+    pole = _render_pole(p50=115.0)
+    return bp.render(_render_doc([pole], findings), bmf=True)
+
+
+def test_verifier_catches_a_split_prompt_the_engine_rendered_without_its_checklist(
+        monkeypatch):
+    # The verifier must not take its cue from the checklist it is checking:
+    # an engine that drops the checklist from every prompt must still fail.
+    md = _split_report()
+    assert "into its own sibling job" in md
+    assert vr.check_split_job_prompts_preserve_gate(md).ok
+    dropped = _split_report(monkeypatch, drop_checklist=True)
+    assert "into its own sibling job" in dropped
+    assert "Add the new checks to the required set" not in dropped
+    assert not vr.check_split_job_prompts_preserve_gate(dropped).ok

@@ -1,4 +1,4 @@
-"""Detect a file that controls a parallel Vitest or Jest step."""
+"""Detect a file that controls a parallel Vitest, Jest, or Bun step."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ MIN_TIMED_FILES = 2
 
 _COMMAND_RE = re.compile(
     r"^(?:(?:pnpm|yarn|npx|bunx)\s+(?:exec\s+)?|npm\s+exec\s+--\s+)?"
-    r"(?P<runner>vitest|jest)(?:\s|$)"
+    r"(?P<runner>vitest|jest|bun\s+test)(?:\s|$)"
 )  # report-defaults: internal
 _TIME = r"(?P<seconds>[0-9]+(?:\.[0-9]+)?)\s*(?P<unit>ms|s)"  # report-defaults: internal
 _SOURCE = r"\S(?:.*\S)?\.[cm]?[jt]sx?"  # report-defaults: internal
@@ -33,6 +33,10 @@ _VITEST_ROW = re.compile(
     r"(?P<tail>.*)$")  # report-defaults: internal
 _VITEST_TAIL = re.compile(
     rf"^(?:\s+{_TIME})?(?:\s+[0-9]+(?:\.[0-9]+)?\s*MB heap used)?\s*$")  # report-defaults: internal
+# Bun's per-file result group under GitHub Actions (`::group::src/a.test.ts:`).
+_BUN_FILE_GROUP = re.compile(
+    rf"##\[group\](?!Run ){_SOURCE}:"
+)  # report-defaults: internal
 _WITHHELD = "dominant-test-file-withheld"  # report-defaults: internal
 _TITLE = "One Test File Sets a Parallel Test Step's Wall Time"  # report-defaults: internal
 _RECIPE = (
@@ -131,6 +135,52 @@ def _script(lines: list[str], first: int, last: int) -> list[str]:
     return [line for line in logical if line]
 
 
+def _bun_file_times(command: str, script: list[str],
+                    output: list[str]) -> tuple[int | None, dict[str, float]]:
+    """Read Bun's whole-file timing JSON from the same step that refreshed it."""
+    options = re.fullmatch(
+        r"bun test (?P<flags>(?:--[\w.-]+(?:=[\w./-]+)?\s*)+)", command)
+    if not options:
+        return None, {}
+    flags = options["flags"].split()
+    paths = [flag.split("=", 1)[1] for flag in flags if flag.startswith("--timings=")]
+    if (len(paths) != 1 or "--update-timings" not in flags
+            or script != [command, f"cat {paths[0]}"]):
+        return None, {}
+    banners = [match for line in output if (match := re.fullmatch(
+        r"bun test v[\d.]+(?: \([0-9a-f]+\))? ([1-9]\d{0,4})[x×] PARALLEL", line))]
+    if len(banners) != 1:
+        return None, {}
+    workers = int(banners[0][1])
+    summaries = [(index, int(match[1])) for index, line in enumerate(output)
+                 if (match := re.fullmatch(
+                     r"Ran \d+ tests? across (\d+) files?\. \[[^\]]+\]", line.strip()))]
+    if len(summaries) != 1:
+        return workers, {}
+    end, count = summaries[0]
+    results = output[:end]
+    files = [match[1].removeprefix("./") for line in results
+             if (match := re.fullmatch(rf"(?:##\[group\])?({_SOURCE}):", line))]
+    if len(files) != count or len(set(files)) != count:
+        return workers, {}
+    if [line.strip() for line in results if re.fullmatch(r"\s*\d+ fail\s*", line)] != ["0 fail"]:
+        return workers, {}
+    try:
+        record = json.loads("\n".join(output[end + 1:]))
+    except ValueError:
+        return workers, {}
+    if (not isinstance(record, dict) or record.get("version") != 1
+            or not isinstance(table := record.get("files"), dict)):
+        return workers, {}
+    times = {}
+    for file in files:
+        ms = table.get(file)
+        if type(ms) is not int or not 0 < ms <= 6 * 60 * 60 * 1000:
+            return workers, {}
+        times[file] = ms / 1000
+    return workers, times
+
+
 def _sessions(lines: list[str]):
     """`(header, workers, files, complete)` per test step. `files` maps each result
     row's file to its seconds (None when Jest left a fast file untimed); `complete`
@@ -138,11 +188,27 @@ def _sessions(lines: list[str]):
     from blocking_path import _log_step_sections
 
     for header, first, last in _log_step_sections(lines):
-        commands = [cmd for cmd in (_script(lines, first, last) or [header])
-                    if _COMMAND_RE.match(cmd)]
+        script = _script(lines, first, last) or [header]
+        commands = [cmd for cmd in script if _COMMAND_RE.match(cmd)]
         if not commands:
             continue
         runner = _COMMAND_RE.match(commands[0]).group("runner")
+        if runner.startswith("bun"):
+            # End the GitHub script group before reading runtime test output.
+            output = lines[first + 1:last]
+            if "##[endgroup]" not in output:
+                continue
+            start = first + 2 + output.index("##[endgroup]")
+            # Under GitHub Actions Bun wraps each file in `::group::<file>:`, which
+            # the shared splitter reads as the end of the step. Only a group that is
+            # not one of Bun's file groups ends this step's output here.
+            end = next((index for index in range(start, len(lines))
+                        if lines[index].startswith("##[group]")
+                        and not _BUN_FILE_GROUP.fullmatch(lines[index])), len(lines))
+            workers, times = _bun_file_times(commands[0], script, lines[start:end])
+            if times:
+                yield header, workers, times, True
+            continue
         workers = _workers(commands[0]) if len(commands) == 1 else None
         parse = _vitest_row if runner == "vitest" else _jest_row
         files: dict[str, float | None] = {}

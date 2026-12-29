@@ -143,6 +143,29 @@ def _load_pr_sample_contract():
 _PR_SAMPLE_CONTRACT = _load_pr_sample_contract()
 
 
+
+def _load_pricing_contract():
+    """Load the shared rate data and arithmetic without loading scanner code."""
+    path = Path(__file__).resolve().parents[1] / "scripts" / "runner_pricing.py"
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location(
+        "ci_speedup_runner_pricing_for_verify", path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        sys.modules.pop(spec.name, None)
+        return None
+    return mod
+
+
+_PRICING = _load_pricing_contract()
+
+
 @dataclass(frozen=True)
 class Check:
     name: str
@@ -483,6 +506,85 @@ _CAUSE_TIMELINE_CLAIM_RE = re.compile(
 # so counting runs re-derives how many step rows the pole's waterfall actually shows —
 # on both the captured-timeline (Gantt) and the no-timeline (P50-bar) render paths.
 _WATERFALL_BAR_RE = re.compile(r"[█░]{2,}")
+
+
+_VR_SECONDARY_STEP_LIMIT = 3
+_VR_SECONDARY_STEP_MIN_SHARE = 0.05
+# The renderer's only hypothesis/experiment pairs (`_secondary_step_observations`). A
+# banned-phrase list cannot catch "Hypothesis: cache misses caused this delay.", so the
+# tail of a row must be one of these word for word.
+_VR_SECONDARY_STEP_WORDING = (
+    ("the cache state may change dependency install time.",
+     "compare the same lockfile and runner with a verified cache hit and a miss, "
+     "measuring this step on both."),
+    ("one operation within this step may account for most of its time.",
+     "time the operations separately on the same commit, inputs and runner, then "
+     "repeat to see which one consistently accounts for the time."),
+)
+_VR_SECONDARY_TIMING_RE = re.compile(r"takes (\S+)s at p50 \((\d+)% of the job p50\)\. ")
+
+
+def _vr_secondary_step_timings(data: dict) -> set[tuple[str, str]]:
+    """Every (seconds, share) an unexplained-duration row may print, re-derived from the
+    stamped decompositions of required poles: the three longest steps, minus the dominant
+    category over load-bearing steps (the crown's lever), at least 5% of the job p50."""
+    if data.get("required_checks_complete") is not True:
+        return set()
+    required = {str(check) for check in _as_list(data.get("required_checks"))}
+    out: set[tuple[str, str]] = set()
+    for pole in _as_list(_as_dict(data.get("pr_critical_path")).get("poles")):
+        pole = _as_dict(pole)
+        job_p50 = _num(pole.get("job_p50_s")) or 0.0
+        if (str(pole.get("check") or "") not in required or not math.isfinite(job_p50)
+                or job_p50 <= 0 or not pole.get("dominant_step")):
+            continue
+        ranked = sorted((s for s in _as_list(pole.get("steps"))
+                         if isinstance(s, dict) and s.get("step")),
+                        key=lambda s: (-(_num(s.get("p50_s")) or 0), str(s["step"])))
+        control = re.compile(r"^(?:(?:wait|wait-all|cancel)\s*$|wait for all background steps)",
+                             re.IGNORECASE)
+        work = [s for s in ranked if not _VR_NON_WORK_STEP_RE.match(str(s["step"]))
+                and not control.match(str(s["step"]))]
+        pool = work or [s for s in ranked if not control.match(str(s["step"]))]
+        lever = {id(s) for s in pool if s.get("category") == pole.get("dominant_category")}
+        if not lever:
+            continue
+        for s in ranked[:_VR_SECONDARY_STEP_LIMIT]:
+            seconds = _num(s.get("p50_s")) or 0.0
+            if (id(s) in lever or control.match(str(s["step"])) or not math.isfinite(seconds)
+                    or not job_p50 * _VR_SECONDARY_STEP_MIN_SHARE <= seconds <= job_p50):
+                continue
+            out.add((f"{seconds:g}", f"{seconds / job_p50:.0%}"[:-1]))
+    return out
+
+
+def check_secondary_step_observations(report: str, findings_path: Path | None = None) -> Check:
+    """An unexplained-duration row may report timing and a hypothesis, never a cause, and
+    its printed timing must re-derive from a required pole's stamped decomposition."""
+    name = "secondary step observations"
+    marker = "- **Unexplained duration** "
+    data, error = _load_findings_doc(findings_path)
+    allowed = None if error else _vr_secondary_step_timings(data)
+    causal = re.compile(r"\b(?:because|caused by|due to)\b", re.IGNORECASE)
+    for line in report.splitlines():
+        if not line.startswith(marker):
+            continue
+        # The inline code span is an untrusted step label, not an attribution.
+        match = re.fullmatch(r"`[^`]+` (.+)", line[len(marker):])
+        if not match or causal.search(match[1]):
+            return Check(name, False, "unexplained duration claims a cause without an experiment")
+        if "Hypothesis: " not in match[1] or "Experiment: " not in match[1]:
+            return Check(name, False, "unexplained duration lacks a hypothesis and its test")
+        if not any(match[1].endswith(f" Hypothesis: {hypothesis} Experiment: {experiment}")
+                   for hypothesis, experiment in _VR_SECONDARY_STEP_WORDING):
+            return Check(name, False, "unexplained duration states a hypothesis the renderer "
+                         "does not write")
+        timing = _VR_SECONDARY_TIMING_RE.match(match[1])
+        if allowed is not None and (not timing or (timing[1], timing[2]) not in allowed):
+            return Check(name, False, "unexplained duration timing does not re-derive from a "
+                         "required pole's secondary steps in findings")
+    # #603 will supply experiment records. A free-form ID cannot authorize a causal claim.
+    return Check(name, True, "no causal attribution in unexplained step timings")
 
 
 def check_measured_cause_matches_rendered_timeline(report: str) -> Check:
@@ -11614,7 +11716,7 @@ def check_opt83_parallel_steps(report: str, findings_path: Path | None) -> Check
             if not sec_lo <= m.start() < sec_hi:
                 bad.append(f"{fid}: its anchor is named outside its own section")
                 break
-        flat = " ".join(body.split())
+        flat = _vr_strip_runner_cost_rule(" ".join(body.split()))
         if database:
             for text in (f"up to {want:g}s (the lesser of measured install and database time)",
                          "fail the job if the database is unhealthy",
@@ -12760,6 +12862,40 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                  else f"{len(found)} OPT84 finding(s), {len(cards)} card(s) checked")
 
 
+def check_opt124_release_build_targets_uncredited(report: str,
+                                                  findings_path: Path | None) -> Check:
+    """Every OPT124 finding credits nothing and states why.
+
+    OPT124 is a static workflow read: it proves adjacent per-target build
+    invocations, never how long one combined invocation takes, so a wall-clock
+    or runner-minute figure on it is a number nothing measured."""
+    name = "adjacent per-target build findings are uncredited and state why"
+    data, err = _load_findings_doc(findings_path)
+    if err:
+        return Check(name, True, err, skipped=True)
+    found = [f for f in _as_list(_as_dict(data).get("findings"))
+             if isinstance(f, dict) and str(f.get("pattern") or "") == "OPT124"]
+    if not found:
+        return Check(name, True, "no adjacent per-target build findings")
+    bad: list[str] = []
+    for f in found:
+        fid = str(f.get("id") or "?")
+        wc = _num(f.get("wall_clock_p50_s"))
+        if wc is not None and wc > 0:
+            bad.append(f"{fid}: OPT124 carries wall_clock_p50_s {wc}")
+        if f.get("runner_min_saving") is not None:
+            bad.append(f"{fid}: OPT124 carries runner_min_saving "
+                       f"{f.get('runner_min_saving')!r}")
+        if f.get("sizing_basis") != "uncredited":
+            bad.append(f"{fid}: OPT124 sizing_basis {f.get('sizing_basis')!r}, "
+                       "not 'uncredited'")
+        if not str(f.get("runner_min_unsized_reason") or "").strip():
+            bad.append(f"{fid}: OPT124 has no runner_min_unsized_reason")
+    if bad:
+        return Check(name, False, "; ".join(bad))
+    return Check(name, True, f"{len(found)} OPT124 finding(s) credit nothing")
+
+
 def check_opt82_type_aware_lint_uncredited(report: str,
                                            findings_path: Path | None) -> Check:
     """Every OPT82 finding is UNCREDITED and names its rules, and every OPT82
@@ -12877,7 +13013,7 @@ def check_opt82_type_aware_lint_uncredited(report: str,
             bad.append(f"an OPT82 card's summary metric is "
                        f"{(ms.group(1).strip() if ms else '(missing)')!r}, not "
                        f"{_VR_OPT82_SUMMARY_METRIC!r} - it claims no saving")
-        for line in card.splitlines():
+        for line in _vr_strip_runner_cost_rule(card).splitlines():
             st = line.strip()
             if st.startswith("SIZING:") or st.startswith("(time ") or \
                     st.startswith("(cd "):
@@ -13869,6 +14005,8 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
             return Check(name, False,
                          "an unmeasured path-filter finding vanished instead of "
                          "appearing in 'Also noticed'")
+        if any(_as_dict(f).get("opt17_health_interval") for f in findings):
+            return Check(name, False, "OPT17 hides the unbenchmarked health interval")
         return Check(name, True, "no 'Also noticed' appendix", skipped=True)
     # Per appendix pattern block, the (wf_base, job_base) keys its `**Where:**` line discloses.
     block_keys: dict[str, set[tuple[str, str]]] = {}
@@ -13892,7 +14030,8 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
                      "an unmeasured path-filter finding vanished instead of appearing "
                      "in 'Also noticed'")
     if not pole_jobs and not any(
-            _as_dict(f).get("pattern") == "OPT115" for f in findings):
+            _as_dict(f).get("pattern") == "OPT115" or _as_dict(f).get("opt17_health_interval")
+            for f in findings):
         return Check(name, True, "no drilled poles", skipped=True)
     offenders = []
     for f in findings:
@@ -13921,6 +14060,13 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
                         f"{workers} unchanged workers.")
             if expected not in block:
                 return Check(name, False, "OPT115 omits its modeled step ceiling or worker count")
+            continue
+        if pat == "OPT17" and isinstance(f.get("opt17_health_interval"), dict):
+            if (f.get("wall_clock_p50_s") is not None
+                    or f.get("runner_min_saving") is not None):
+                return Check(name, False, "OPT17 credits an unbenchmarked health interval")
+            if pat not in block_keys:
+                return Check(name, False, "OPT17 hides the unbenchmarked health interval")
             continue
         if pat not in block_keys:
             continue   # this pattern isn't rendered in the appendix
@@ -16989,6 +17135,7 @@ _VR_LEAF_STEP_CATEGORY: dict[str, str | frozenset[str]] = {
     "per-case-worker-pool-startup": "test",
     "test-isolated-serial": "test",
     "test-loop-serial": "test",
+    "bun-workspace-queue": "test",
     "vendored-lib-build": "build",
     "emulated-image-compile": "build",
     "within-job-duplicate-test": "test",
@@ -17860,9 +18007,9 @@ def check_required_check_ladder(report: str, findings_path: Path | None) -> Chec
                 for raw, saved, cap, fid in pattern.findall(report)]
     wanted = []
     bmf = _VR_BMF_MARKER_RE.search(report)
-    budget = _VR_MINUTE_BUDGET_RE.search(report)
+    budget = _VR_BUDGET_RE.search(report)
     admitted = {id(finding) for finding, _, _ in _vr_budget_admissions(
-        data, float(budget[1]))[0]} if budget else set()
+        data, float(budget[2]))[0]} if budget else set()
     for finding in _as_list(_vr_dedupe_findings(data).get("findings")):
         if not isinstance(finding, dict) or not finding.get("required_check_saving"):
             continue
@@ -18421,8 +18568,13 @@ def check_opt81_runner_comparison_rederived(report: str,
     found = [f for f in _as_list(data.get("findings"))
              if isinstance(f, dict) and f.get("pattern") == "OPT81"]
     if "<!-- ci-speedup:bmf enabled=false " in report:
-        found = [f for f in found
-                 if _as_dict(f.get("faster_runner")).get("kind") == "opt81_downsize"]
+        dollar_mark = _VR_BUDGET_RE.search(report)
+        priced_admissions = set()
+        if dollar_mark and dollar_mark[1] == "dollar":
+            admitted, _, _ = _vr_budget_admissions(data, float(dollar_mark[2]))
+            priced_admissions = {id(row) for row, _, _ in admitted}
+        found = [f for f in found if id(f) in priced_admissions
+                 or _as_dict(f.get("faster_runner")).get("kind") == "opt81_downsize"]
     if not found:
         if '<a id="opt81-' in report:
             return Check(name, False, "the report renders an OPT81 card, but the run "
@@ -18449,10 +18601,20 @@ def check_opt81_runner_comparison_rederived(report: str,
             bad.append(f"OPT81 {fid}: rendered {n} time(s), not exactly once")
             continue
         card, _sep, fence = block.partition("```text")
-        if _VR_OPT81_DISCLOSURE not in card:
+        price = (_PRICING.quote_runner_move(f, data, classify=_vr_opt81_runner_class)
+                 if _PRICING is not None and data.get("runner_pricing_version") == 1 else None)
+        disclosure = _VR_OPT81_DISCLOSURE
+        if price is not None:
+            disclosure = disclosure.replace(
+                "it never prices a runner.",
+                "prices use published GitHub rates for the verified runner SKUs.")
+            for line in _PRICING.move_cost_lines(price):
+                if line not in card or line not in fence:
+                    bad.append(f"OPT81 {fid}: its price or break-even time does not rederive")
+        if disclosure not in card:
             bad.append(f"OPT81 {fid}: its rendered card does not carry the disclosure line")
         held = "advisory held back" in block
-        if not held and _VR_OPT81_DISCLOSURE not in fence:
+        if not held and disclosure not in fence:
             bad.append(f"OPT81 {fid}: its agent prompt does not carry the disclosure line")
         if half == "A1":
             downsize = fr.get("kind") == "opt81_downsize"
@@ -18480,7 +18642,9 @@ def check_opt81_runner_comparison_rederived(report: str,
                     bad.append(f"OPT81 {fid}: the downsize card states a runner-minute "
                                "effect; its saving is a runner-cost difference")
             else:
-                want_effect = f"{_VR_OPT81_RUNNER_MIN_UNKNOWN}."
+                want_effect = ("the billed-minute distributions are shown with their "
+                               "separate runner rates." if price is not None else
+                               f"{_VR_OPT81_RUNNER_MIN_UNKNOWN}.")
             if len(rm_lines) != 1 or rm_lines[0].split(line_key, 1)[1] \
                     .strip() != want_effect:
                 bad.append(f"OPT81 {fid}: the A1 card's "
@@ -18492,7 +18656,7 @@ def check_opt81_runner_comparison_rederived(report: str,
             if _VR_OPT81_LOG_CHECKED not in block:
                 bad.append(f"OPT81 {fid}: the A2 card renders without its log-level "
                            "check having passed")
-            m = _vr_opt81_number_in(block)
+            m = _vr_opt81_number_in(_vr_strip_runner_cost_rule(block))
             if m:
                 bad.append(f"OPT81 {fid}: the A2 card states a number (`{m.group(0)}`)")
     return Check(name, not bad,
@@ -18502,8 +18666,38 @@ def check_opt81_runner_comparison_rederived(report: str,
 
 def check_no_rate_derived_dollars(report: str, findings_path: Path | None = None) -> Check:
     name = "no rate-derived dollars on the minutes surfaces"
+    data, err = _load_findings_doc(findings_path)
+    allowed = set()
+    if not err and _PRICING is not None and data.get("runner_pricing_version") == 1:
+        budget = _VR_BUDGET_RE.search(report)
+        monthly = _vr_dollar_basis(data)
+        admitted_ids = set()
+        if monthly is not None and budget and budget[1] == "dollar":
+            percent = float(budget[2])
+            admitted, used, limit = _vr_budget_admissions(data, percent)
+            admitted_ids.update(id(finding) for finding, _, _ in admitted)
+            allowed.add(f"Runner-dollar budget: ${used:.2f} of ${limit:.2f} per month used "
+                        f"({_vr_budget_number(percent)}% of ${float(monthly):.2f} measured monthly "
+                        "compute valued at published GitHub rates).")
+            if admitted:
+                allowed.add("## Runner-dollar budget admissions")
+            for finding, cost, samples in admitted:
+                fid = re.sub(r"[^A-Za-z0-9_.:-]+", "_",
+                             str(finding.get("id") or finding.get("pattern") or "finding"))
+                sign = "-" if cost < 0 else "+" if cost > 0 else ""
+                allowed.add(f"| `{fid}` | {sign}${abs(cost):.4f}/mo "
+                            f"(estimate from {samples} sampled runs) |")
+        bmf = "<!-- ci-speedup:bmf enabled=true " in report
+        for finding in _as_list(data.get("findings")):
+            if (isinstance(finding, dict) and finding.get("pattern") == "OPT81"
+                    and (bmf or id(finding) in admitted_ids)):
+                quote = _PRICING.quote_runner_move(finding, data, classify=_vr_opt81_runner_class)
+                if quote is not None:
+                    allowed.update("- " + line for line in _PRICING.move_cost_lines(quote))
     hits: list[str] = []
     for line in _nonfence_markdown_lines(report):
+        if line in allowed:
+            continue
         scrubbed = _BACKTICK_SPAN_RE.sub("", line)
         scrubbed = scrubbed.replace(_SANCTIONED_PRICING_PHRASE, "")
         if _RATE_DERIVED_DOLLAR_RE.search(scrubbed):
@@ -18790,6 +18984,11 @@ def check_default_branch_push_lane_isolated(
         slow_wf = str(slowest.get("workflow_file") or "")
         if drill_job != slow_name or drill_wf != slow_wf:
             failures.append("push drill does not belong to the representative slowest job")
+        drill_projection = _as_dict(drill.get("projection"))
+        if (_as_dict(drill.get("leaf")).get("uncredited") is True
+                and ((_num(drill_projection.get("credited_s")) or 0.0) > 0.0
+                     or (_num(drill_projection.get("cause_ceiling_s")) or 0.0) > 0.0)):
+            failures.append("push drill credits a saving its uncredited leaf never measured")
         pattern = str(drill.get("pattern") or "")
         route = str(drill.get("catalog_route") or pattern)
         if route:
@@ -19020,6 +19219,37 @@ def check_minority_gate_tails(report: str, findings_path: Path | None = None) ->
     return Check(name, not failures,
                  "; ".join(failures[:6]) if failures
                  else f"{len(stamped)} minority gate tail(s) re-derived")
+
+
+def check_split_job_prompts_preserve_gate(report: str) -> Check:
+    """Require the ruleset change separately from keeping an aggregator."""
+    name = "job-split prompts preserve required checks"
+    if "<!-- ci-speedup:split-job-checklist=v1 -->" not in report:
+        return Check(name, True, "report predates the job-split checklist", skipped=True)
+    bodies = re.findall(
+        r"^#### 🤖 Prompt for your coding agent[^\n]*\n\s*```text\n(.*?)\n```",
+        report, flags=re.MULTILINE | re.DOTALL)
+    split_signals = (
+        "REQUIRED-CHECK CHECKLIST FOR A JOB SPLIT",
+        "into its own sibling job",
+        "only then add shards or jobs",
+        "Go list-then-run recipe:",
+        "Optional --bmf wall-clock recipe: shard the test run",
+        "moving the step to its own job",
+    )
+    failures = []
+    checked = 0
+    for index, body in enumerate(bodies, 1):
+        if not any(signal in body for signal in split_signals):
+            continue
+        checked += 1
+        gate_lines = [line for line in body.splitlines()
+                      if line.startswith("- Add the new checks to the required set")]
+        if len(gate_lines) != 1 or not all(
+                term in gate_lines[0] for term in ("ruleset", "branch protection", "admin")):
+            failures.append(f"prompt {index} omits the administrator's required-check update")
+    return Check(name, not failures,
+                 "; ".join(failures) if failures else f"{checked} job-split prompt(s) checked")
 
 
 def check_job_adding_prompts_state_runner_minute_effect(
@@ -19694,11 +19924,29 @@ def check_no_bill_heading_for_unsized_saving(report: str, findings_path) -> Chec
 _VR_BMF_MARKER_RE = re.compile(
     r"<!-- ci-speedup:bmf enabled=(true|false) held=(\d+) -->")
 _VR_DEFAULT_MINUTE_BUDGET_PERCENT = 5.0
-# The marker stamps three decimals, so a value exactly halfway between two
-# stamps lands 0.0005 away plus float error; allow that error.
+# The runner-cost rule appended to every agent prompt. Its figures are the
+# report's shared budget, which check_bmf_runner_minute_filter rederives, not a
+# saving the finding claims, so the uncredited-card scans skip exactly this text.
+_VR_NUM = r"[0-9][0-9,]*(?:\.[0-9]+)?"
+_VR_RUNNER_COST_RULE_RE = re.compile(
+    r"Runner-dollar budget for this fix: apply the shared budget in the report\.\s+"
+    rf"The shared budget is {_VR_NUM}% of measured monthly "
+    rf"(?:compute: \${_VR_NUM} per month, \${_VR_NUM} of it used by the admitted findings"
+    rf"|runner minutes: \+{_VR_NUM} runner-min/mo, \+{_VR_NUM} of it used by the "
+    r"admitted findings|runner cost)\.\s+"
+    r"Estimate dollars per run before and after using billed minutes\s+and a confirmed "
+    r"runner rate\. Stop and ask the owner before shipping a change that\s+would exceed "
+    r"the shared budget or whose cost cannot be established\.")
+
+
+def _vr_strip_runner_cost_rule(text: str) -> str:
+    return _VR_RUNNER_COST_RULE_RE.sub(" ", text)
+
+
+# Three decimal places allow a half-thousandth plus floating-point error.
 _VR_BUDGET_STAMP_TOLERANCE = 0.0005 + 1e-9  # report-defaults: internal
-_VR_MINUTE_BUDGET_RE = re.compile(
-    r"<!-- ci-speedup:minute-budget percent=([0-9]+(?:\.[0-9]+)?) "
+_VR_BUDGET_RE = re.compile(
+    r"<!-- ci-speedup:(minute|dollar)-budget percent=([0-9]+(?:\.[0-9]+)?) "
     r"used=([0-9]+(?:\.[0-9]+)?) limit=([0-9]+(?:\.[0-9]+)?) "
     r"admitted=(\d+) -->")
 
@@ -19863,31 +20111,48 @@ def _vr_budget_queued_pool(finding: dict, data: dict) -> bool:
     return False
 
 
+def _vr_dollar_basis(data: dict):
+    return (_PRICING.measured_monthly_value(data, classify=_vr_opt81_runner_class)
+            if _PRICING is not None else None)
+
+
 def _vr_budget_admissions(data: dict, percent: float) -> tuple[list[tuple[dict, float, int]], float, float]:
-    total = _vr_budget_total(data)
-    if total is None or percent <= 0:
+    monthly_dollars = _vr_dollar_basis(data)
+    total = _vr_budget_total(data) if monthly_dollars is None else float(monthly_dollars)
+    if total is None or not math.isfinite(percent) or percent <= 0:
         return [], 0.0, 0.0
     limit = total * percent / 100.0
     candidates = []
     for index, finding in enumerate(_as_list(data.get("findings"))):
         if not isinstance(finding, dict) or not _vr_bmf_held_back(finding):
             continue
-        if str(finding.get("pattern") or "") == "OPT81" or _vr_budget_queued_pool(
-                finding, data):
+        if _vr_budget_queued_pool(finding, data):
             continue
-        cost = _vr_budget_cost(finding, data)
-        samples = _vr_budget_samples(finding, data)
         saved = _num(finding.get("wall_clock_p50_s"))
-        if cost is None or samples is None or saved is None or saved <= 0:
+        if saved is None or saved <= 0:
             continue
-        candidates.append((saved / cost, index, finding, cost, samples))
+        if finding.get("pattern") == "OPT81":
+            move = (_PRICING.quote_runner_move(finding, data, classify=_vr_opt81_runner_class)
+                    if monthly_dollars is not None else None)
+            if move is None:
+                continue
+            cost, samples = float(move.monthly_delta), move.comparison_samples
+        else:
+            cost, samples = _vr_budget_cost(finding, data), _vr_budget_samples(finding, data)
+            if cost is not None and monthly_dollars is not None:
+                quoted = _PRICING.quote_other_added_minutes(
+                    finding, data, cost, classify=_vr_opt81_runner_class)
+                cost = None if quoted is None else float(quoted)
+        if cost is not None and samples is not None:
+            candidates.append((saved / cost if cost > 0 else math.inf, index, finding, cost, samples))
     admitted = []
     used = 0.0
     for _efficiency, _index, finding, cost, samples in sorted(
             candidates, key=lambda row: (-row[0], row[1])):
-        if used + cost <= limit + 1e-9:
+        extra = max(0.0, cost)
+        if used + extra <= limit + 1e-9:
             admitted.append((finding, cost, samples))
-            used += cost
+            used += extra
     return admitted, used, limit
 
 
@@ -19920,39 +20185,74 @@ def check_bmf_runner_minute_filter(report: str, findings_path) -> Check:
         return Check(name, True, "findings JSON unavailable", skipped=True)
     enabled = markers[0].group(1) == "true"
     stamped = int(markers[0].group(2))
-    budget_markers = list(_VR_MINUTE_BUDGET_RE.finditer(report))
+    budget_markers = list(_VR_BUDGET_RE.finditer(report))
     admitted: list[tuple[dict, float, int]] = []
     budget_bad: list[str] = []
+    # The budget every agent prompt must state; refined below from the marker.
+    allowance_re = re.compile(r"The shared budget is [0-9]+(?:\.[0-9]+)?% of measured "
+                              r"monthly runner cost\.")
     if budget_markers:
         if len(budget_markers) != 1:
-            budget_bad.append(
-                f"expected one minute-budget marker, found {len(budget_markers)}")
+            budget_bad.append(f"expected one runner-budget marker, found {len(budget_markers)}")
         elif enabled:
-            budget_bad.append("--bmf report carries a default minute-budget marker")
+            budget_bad.append("--bmf report carries a default budget marker")
         else:
-            budget = budget_markers[0]
-            percent = float(budget.group(1))
+            axis, percent_value, used_value, limit_value, admitted_count = budget_markers[0].groups()
+            monthly_dollars = _vr_dollar_basis(data)
+            if axis != ("minute" if monthly_dollars is None else "dollar"):
+                budget_bad.append("runner-budget currency does not match the measured cost basis")
+            percent = float(percent_value)
             admitted, used, limit = _vr_budget_admissions(data, percent)
-            if abs(float(budget.group(2)) - used) > _VR_BUDGET_STAMP_TOLERANCE:
-                budget_bad.append("minute-budget used total does not rederive")
-            if abs(float(budget.group(3)) - limit) > _VR_BUDGET_STAMP_TOLERANCE:
-                budget_bad.append("minute-budget limit does not rederive")
-            if int(budget.group(4)) != len(admitted):
-                budget_bad.append("minute-budget admitted count does not rederive")
-            total = _vr_budget_total(data)
-            summary = (f"Runner-minute budget: +{_vr_budget_number(used)} of "
-                       f"+{_vr_budget_number(limit)} runner-min/mo used "
-                       f"({_vr_budget_number(percent)}% of "
-                       f"{_vr_budget_number(total or 0.0)} measured runner-min/mo).")
+            if abs(float(used_value) - used) > _VR_BUDGET_STAMP_TOLERANCE:
+                budget_bad.append("runner-budget used total does not rederive")
+            if abs(float(limit_value) - limit) > _VR_BUDGET_STAMP_TOLERANCE:
+                budget_bad.append("runner-budget limit does not rederive")
+            if int(admitted_count) != len(admitted):
+                budget_bad.append("runner-budget admitted count does not rederive")
+            if axis == "dollar":
+                allowance = (f"The shared budget is {_vr_budget_number(percent)}% of measured "
+                             f"monthly compute: ${limit:.2f} per month, "
+                             f"${used:.2f} of it used by the admitted findings.")
+            else:
+                allowance = (f"The shared budget is {_vr_budget_number(percent)}% of measured "
+                             f"monthly runner minutes: +{_vr_budget_number(limit)} "
+                             f"runner-min/mo, +{_vr_budget_number(used)} of it used by "
+                             "the admitted findings.")
+            allowance_re = re.compile(re.escape(allowance))
+            if axis == "dollar" and monthly_dollars is not None:
+                summary = (f"Runner-dollar budget: ${used:.2f} of ${limit:.2f} per month used "
+                           f"({_vr_budget_number(percent)}% of ${float(monthly_dollars):.2f} measured monthly "
+                           "compute valued at published GitHub rates).")
+            else:
+                total = _vr_budget_total(data)
+                summary = (f"Runner-minute budget: +{_vr_budget_number(used)} of "
+                           f"+{_vr_budget_number(limit)} runner-min/mo used "
+                           f"({_vr_budget_number(percent)}% of "
+                           f"{_vr_budget_number(total or 0.0)} measured runner-min/mo).")
             if report.count(summary) != 1:
-                budget_bad.append("minute-budget used summary is missing or duplicated")
+                budget_bad.append("runner-budget used summary is missing or duplicated")
             for finding, cost, samples in admitted:
                 fid = re.sub(r"[^A-Za-z0-9_.:-]+", "_",
                              str(finding.get("id") or finding.get("pattern") or "finding"))
-                row = (f"| `{fid}` | +{_vr_budget_number(cost)} runner-min/mo "
-                       f"(estimate from {samples} sampled runs) |")
+                if axis == "dollar":
+                    sign = "-" if cost < 0 else "+" if cost > 0 else ""
+                    wording = f"{sign}${abs(cost):.4f}/mo"
+                else:
+                    wording = f"+{_vr_budget_number(cost)} runner-min/mo"
+                row = f"| `{fid}` | {wording} (estimate from {samples} sampled runs) |"
                 if report.count(row) != 1:
-                    budget_bad.append(f"admitted finding {fid} lacks its signed added cost")
+                    budget_bad.append(f"admitted finding {fid} lacks its signed cost")
+    if data.get("runner_pricing_version") == 1:
+        bodies = re.findall(
+            r"^#### 🤖 Prompt for your coding agent[^\n]*\n\s*```text\n(.*?)\n```",
+            report, flags=re.MULTILINE | re.DOTALL)
+        for number, body in enumerate(bodies, 1):
+            if not all(phrase in body for phrase in (
+                    "Runner-dollar budget for this fix", "before and after", "ask the owner")):
+                budget_bad.append(f"prompt {number} has no complete runner-cost rule")
+            elif not allowance_re.search(" ".join(body.split())):
+                budget_bad.append(f"prompt {number} does not state the shared budget "
+                                  "that rederives from the report")
     admitted_ids = {id(finding) for finding, _cost, _samples in admitted}
     leaves = [key for key in _VR_LEAF_CROWN_RE.findall(report)
               if key in _VR_BMF_HELD_LEAVES]
@@ -20108,8 +20408,10 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_pole_anchors_resolve(report),
         check_rca_hands_off_never_prescribes(report),
         check_job_adding_prompts_state_runner_minute_effect(report, findings_path),
+        check_split_job_prompts_preserve_gate(report),
         check_wall_clock_runner_minute_effects(report, findings_path),
         check_measured_cause_matches_rendered_timeline(report),
+        check_secondary_step_observations(report, findings_path),
         check_skip_family_prompts_carry_pending_caveat(report),
         check_also_noticed_count_honest(report),
         check_no_bill_heading_for_unsized_saving(report, findings_path),
@@ -20163,6 +20465,7 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_tier2_measured_basis(report, findings_path),
         check_opt79_uncredited_rows_rederived(report, findings_path),
         check_opt82_type_aware_lint_uncredited(report, findings_path),
+        check_opt124_release_build_targets_uncredited(report, findings_path),
         check_opt83_parallel_steps(report, findings_path),
         check_opt84_tool_swap(report, findings_path),
         check_opt79_findings_rederived(report, findings_path),

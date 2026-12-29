@@ -749,7 +749,8 @@ attempts per workflow (`MAX_FAILURE_JOB_PROBES`) are fetched for timeout
 evidence;
 `vitest-jsdom-css-parse`: at least 100 full-line `Could not parse CSS
 stylesheet` errors in one tests-dominated vitest run whose wall is at least 15
-seconds.
+seconds. OPT122 requires at least five measured seconds in each step of
+a serial setup-I/O sequence and its adjacent independent install before showing an overlap ceiling.
 
 **Report statements:** whether each named pattern is promoted, withheld, or
 uncredited, plus its evidence and saving.
@@ -843,7 +844,8 @@ bounds.
 ### `runner-minute-budget`
 
 **Current value:** the default report may add up to 5% of the repository's
-measured monthly runner minutes across all admitted wall-clock findings
+measured monthly runner cost when the billing basis is known, or measured
+monthly runner minutes otherwise, across all admitted wall-clock findings
 (`_DEFAULT_MINUTE_BUDGET_PERCENT`), mirrored independently by
 `_VR_DEFAULT_MINUTE_BUDGET_PERCENT`. `--minute-budget 0` restores strict
 holdback, and `--bmf` remains the explicit all-options mode.
@@ -854,14 +856,16 @@ budget used.
 
 **Reason:** a small measured cost can be a good trade for a large merge-wait
 reduction, but the cap must apply once per report rather than once per finding.
-Unsized findings, runner-size moves, and changes on an already queued
-self-hosted pool never spend the budget. An OPT21 edge spends its measured
+Unsized findings and changes on an already queued self-hosted pool never
+spend the budget. A runner-size move must have a priced before/after
+comparison on verified GitHub-hosted billing SKUs. An OPT21 edge spends its measured
 upper bound on extra downstream minutes per run, scaled by monthly runs. A
 queued pool is the runner label OPT43/OPT97 measured, in any workflow; a
 finding whose runner label is unknown while a pool queues stays held back.
 
 **Proposed decision:** **Keep one 5% report-wide budget, admitting sized
-findings by wall-clock seconds saved per added runner-minute.**
+findings by wall-clock seconds saved per dollar added when priced, or
+per added runner-minute otherwise.**
 
 **Approval status:** owner-approved 2026-11-21 (5%).
 
@@ -899,6 +903,20 @@ first optimization.
 
 **Approval status:** awaiting owner approval.
 
+### `secondary-step-observations`
+
+**Current value:** Consider the three longest measured steps on each required
+check. Show a secondary step when its p50 is at least 5% of the measured job p50.
+
+**Report statements:** Unexplained-duration observations, with hypotheses and
+a measurement that can test each one.
+
+**Reason:** A required check can have substantial secondary work even when a different step dominates.
+
+**Proposed decision:** Keep the three-step limit and 5% floor from the issue.
+
+**Approval status:** awaiting owner approval.
+
 ## Machine-readable contract
 
 New numeric engine constants and named constants in detector modules must
@@ -924,6 +942,15 @@ implementation lands.
 
 ```json report-defaults-contract
 {
+  "secondary-step-observations": {
+    "decision": "secondary-step-observations",
+    "sources": {
+      "blocking_path.py:_SECONDARY_STEP_LIMIT": 3,
+      "blocking_path.py:_SECONDARY_STEP_MIN_SHARE": 0.05,
+      "verify_report.py:_VR_SECONDARY_STEP_LIMIT": 3,
+      "verify_report.py:_VR_SECONDARY_STEP_MIN_SHARE": 0.05
+    }
+  },
   "raw-log-prefetch-window": {
     "decision": "raw-log-prefetch-window",
     "sources": {

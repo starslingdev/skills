@@ -548,3 +548,34 @@ If you cannot gather sufficient evidence for a pattern match:
    **Informational Note** (not a numbered finding) — e.g. "best practice, no
    measured impact".
 4. Do NOT include speculative savings estimates.
+
+
+## Pricing the recommendation budget
+
+The report values completed measured GitHub-hosted jobs whose billing SKU
+and repository visibility are known. Job spans exclude queue time and each
+job's minutes round up. Standard GitHub-hosted runners on public repositories
+have no charge for those minutes. Larger runners use their published rate.
+Included allowances and account discounts are outside this estimate. The
+rate snapshot and source are in `runner-rates.json`.
+
+Compare the two observed OPT81 populations using the middle billed job
+cost in each. For an even sample, use the lower middle before and the
+upper middle after so the estimate does not round an increase down.
+Multiply the per-run difference by the workflow's 30-day run volume.
+This is a full-volume projection of the observed runner move. Pricing
+unavailable for either runner holds the move back. Show both rates and
+the maximum whole billed minutes on the new runner that would break even.
+
+Use the same 5% budget for all added-cost recommendations. Rank by time
+saved per dollar added when the budget is in dollars. Zero and negative
+added costs do not use the budget, and projected savings do not add
+capacity to it. #604 extends portfolio netting. Where a priced monthly
+basis is unavailable, the measured runner-minute budget still applies
+to sized recommendations that do not change runner size.
+
+The after-push check estimates median priced dollars per complete run
+for the jobs in the affected workflows or the identified changed jobs.
+It flags an increase above the same budget percentage applied to the
+before cost. If the changed jobs or either price cannot be established,
+the result is unavailable.

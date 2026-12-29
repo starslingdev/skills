@@ -972,7 +972,12 @@ def _floor_note(pole: dict[str, Any],
     # `pole − the file-backed name` (else a universal managed check between them inflates it).
     # floor_next is None when there's no FILE-BACKED floor to NAME → no coherent note.
     exact_floor = pole.get("_per_pr_floor")
+    # A modal-chain member is excluded: its per-PR rows floor it against the
+    # longest OTHER check on each PR, which counts its serial `needs:` partner
+    # as a concurrent sibling. It renders the chain-stage branch below, or no
+    # note when the guards suppress it (cell 7), like `_pole_addressable`.
     if (isinstance(exact_floor, dict) and pole_p > 0
+            and not isinstance(pole.get("_chain_member"), dict)
             and exact_floor.get("completion_known") is True):
         exact_max = _required_ladder_capped(
             pole, max(_num(exact_floor.get("max_saving_s")) or 0.0, 0.0))
@@ -1162,6 +1167,53 @@ def _advisory_required_status(pole: dict[str, Any],
         return "unknown"
     required = {str(check) for check in _as_list(required_checks)}
     return "required" if str(pole.get("check") or "") in required else "not-required"
+
+
+_SECONDARY_STEP_LIMIT = 3
+_SECONDARY_STEP_MIN_SHARE = 0.05
+
+
+def _secondary_step_observations(pole: dict[str, Any]) -> list[str]:
+    """Report substantial measured steps alongside the dominant step."""
+    job_p50 = _num(pole.get("job_p50_s")) or 0
+    if not math.isfinite(job_p50) or job_p50 <= 0 or not pole.get("dominant_step"):
+        return []
+    ranked = sorted((step for step in _as_list(pole.get("steps"))
+                     if isinstance(step, dict) and step.get("step")),
+                    key=lambda step: (-(_num(step.get("p50_s")) or 0), str(step["step"])))
+    # The dominant lever is the whole dominant CATEGORY over load-bearing steps (the
+    # crown in collect_runs skips boilerplate and control steps, and aggregates every
+    # same-category step into `<step> + N more`). Every member of it is already the
+    # drilled lever, so none is a secondary step.
+    # Raw names, exactly as the crown matches them (`_decompose_job_steps`).
+    names = {id(step): str(step["step"]) for step in ranked}
+    work = [step for step in ranked if not _NON_WORK_STEP_RE.match(names[id(step)])
+            and not _CONTROL_STEP_NAME_RE.match(names[id(step)])]
+    pool = work or [step for step in ranked if not _CONTROL_STEP_NAME_RE.match(names[id(step)])]
+    lever = {id(step) for step in pool if step.get("category") == pole.get("dominant_category")}
+    if not lever:
+        return []
+    rows = []
+    for step in ranked[:_SECONDARY_STEP_LIMIT]:
+        seconds = _num(step.get("p50_s")) or 0
+        if (id(step) in lever or _CONTROL_STEP_NAME_RE.match(names[id(step)])
+                or not math.isfinite(seconds)
+                or not job_p50 * _SECONDARY_STEP_MIN_SHARE <= seconds <= job_p50):
+            continue
+        if step.get("category") == "install":
+            hypothesis = "the cache state may change dependency install time."
+            experiment = ("compare the same lockfile and runner with a verified cache hit "
+                          "and a miss, measuring this step on both.")
+        else:
+            hypothesis = "one operation within this step may account for most of its time."
+            experiment = ("time the operations separately on the same commit, inputs and "
+                          "runner, then repeat to see which one consistently accounts for the time.")
+        rows.append(
+            f"- **Unexplained duration** {_safe_span(_flatten_cell(str(step['step'])))} "
+            f"takes {seconds:g}s at p50 ({seconds / job_p50:.0%} of the job p50). "
+            f"Hypothesis: {hypothesis} Experiment: {experiment}"
+        )
+    return rows + [""] if rows else []
 
 
 def _advisory_job_line(pole: dict[str, Any],
@@ -2047,6 +2099,63 @@ def _log_step_sections(lines: list[str]) -> list[tuple[str, int, int]]:
         end = marks[k + 1] if k + 1 < len(marks) else len(lines)
         out.append((m.group(1).strip(), i, end))
     return out
+
+
+def _bun_workspace_queue_leaf(text: str) -> dict[str, Any] | None:
+    if "Exited with code " not in text or "bun test v" not in text:
+        return None
+    from scan import _bun_workspace_test
+
+    lines = _clean_log(text)
+    raw = text.splitlines()
+    event = re.compile(
+        r"(?P<package>\S+) test: (?P<message>bun test v[\d.]+(?: .*)?"
+        r"|Exited with code \d+|Skipped|Signaled with code \S+)$")
+    for command, first, last in _log_step_sections(lines):
+        if not _bun_workspace_test(command):
+            continue
+        section = lines[first + 1:last]
+        if "##[endgroup]" not in section:
+            continue
+        endgroup = first + 1 + section.index("##[endgroup]")
+        echo = lines[first + 1:endgroup]
+        shell = next((i for i, line in enumerate(echo) if line.startswith("shell:")),
+                     len(echo))
+        if [line.strip() for line in echo[:shell] if line.strip()] != [command]:
+            continue
+        starts, finishes = {}, {}
+        for index in range(endgroup + 1, last):
+            match = event.fullmatch(lines[index].strip())
+            if match is None:
+                continue
+            when = _cache_path_stamp(raw[index].split(" ", 1)[0])
+            package, message = match["package"], match["message"]
+            if when is None or message.startswith(("Skipped", "Signaled")):
+                break
+            if message.startswith("bun test "):
+                if package in starts or package in finishes:
+                    break
+                starts[package] = when
+            else:
+                if (message != "Exited with code 0" or package not in starts
+                        or package in finishes or when <= starts[package]):
+                    break
+                finishes[package] = when
+        else:
+            if len(starts) < 2 or starts.keys() != finishes.keys():
+                continue
+            ordered = sorted(starts, key=starts.__getitem__)
+            if all(finishes[left] <= starts[right]
+                   for left, right in zip(ordered, ordered[1:])):
+                return {
+                    "fix_key": "bun-workspace-queue",
+                    "unit_label": "Bun workspace test output starts after the previous package exits",
+                    "magnitude": None,
+                    "uncredited": True,
+                    "deeper": [],
+                    "search": ["bun", "--filter", "Exited with code"],
+                }
+    return None
 
 
 def _within_job_duplicate_leaf(lines: list[str]) -> dict[str, Any] | None:
@@ -4961,6 +5070,9 @@ def _parse_log(text: str,
         }
     if vendored_build_leaf is not None:
         return vendored_build_leaf
+    workspace_queue = _bun_workspace_queue_leaf(text)
+    if workspace_queue is not None:
+        return workspace_queue
     # The withheld OPT78 card waits until every measured leaf above had its turn, and
     # outranks only the observation-only cache-restore leaf, which never closes a gap.
     pytest_withheld_leaf = _pytest_withheld_leaf(pytest_split)
@@ -5188,6 +5300,32 @@ _JOB_EXPANDING_LEAVES = frozenset({
     "test-loop-serial", "cargo-test-shard", "benchmark-serial-reruns",
     "android-emulator-shard", "gradle-test-parallelism",
 })
+# Job-split checklist for every prompt that adds a job or shard. Hook: the
+# dedicated setup-floor reporting (#600) and split pricing (#604) extend the
+# last item once they land; the shipped text names no issue numbers, which
+# would read as issues in the audited repository.
+_SPLIT_JOB_CHECKLIST = (
+    "REQUIRED-CHECK CHECKLIST FOR A JOB SPLIT",
+    "- Add the new checks to the required set in the branch's ruleset or branch "
+    "protection when moving work that gates merges. A repository admin must make "
+    "that change. Keep the original check protecting merges during the transition.",
+    "- If the workflow uses an aggregator, update its `needs:` to include every "
+    "new job. Keep its required name and propagate each job's failure, skip or cancellation.",
+    "- Size each new job for its own workload. Measure CPU and memory on a suitable "
+    "runner before carrying over the original job's runner size.",
+    "- Measure each new setup floor as added runner-minute cost, including checkout, "
+    "install and repeated setup. Include that cost in the before-and-after comparison.",
+)
+# Prompt text that offers a new job or shard; a report holding any of it is
+# stamped for verify_report's job-split checklist check.
+_SPLIT_PROMPT_SIGNALS = (
+    _SPLIT_JOB_CHECKLIST[0],
+    "into its own sibling job",
+    "only then add shards or jobs",
+    "Go list-then-run recipe:",
+    "Optional --bmf wall-clock recipe: shard the test run",
+    "moving the step to its own job",
+)  # report-defaults: internal
 _VERIFICATION_BAR_LINES = [
     "VERIFICATION BAR",
     "- A scoped local run is pre-flight only. Call the change verified only after "
@@ -5728,6 +5866,20 @@ _LEGACY_FIX_META: dict[str, dict[str, Any]] = {
                    "`maxConcurrency` of 5) with a measured worker cap, check that shared state "
                    "is not reused, preserve the "
                    "full test set and failures, and re-measure wall clock and runner minutes.",
+    },
+    "bun-workspace-queue": {
+        "cause": "The captured Bun workspace test banners arrive one after another "
+                 "as the preceding package test script exits.",
+        "look": "Check the workspace dependency graph, the Bun version in CI, and "
+                "which package scripts must wait for generated inputs.",
+        "constraints": "Before keeping a parallel flag, confirm that the package "
+                       "tests do not share state, files, ports or external keys. Keep "
+                       "real dependencies, test selection, failure propagation "
+                       "and shared-service isolation. Measure the same suite on "
+                       "the same runner before crediting a saving.",
+        "docs": ["Bun 1.4.5 workspace filtering and dependency order"],
+        "deliver": "Identify which packages could safely overlap and compare the "
+                   "existing run with explicit workspace parallel mode.",
     },
     "test-loop-serial": {
         "cause": "The step invokes the same shell test runner for at least ten distinct "
@@ -6530,6 +6682,8 @@ def _build_agent_prompt(leaf: dict[str, Any] | None, pole: dict[str, Any],
     fix_key = str((leaf or {}).get("fix_key", ""))
     if fix_key in _JOB_EXPANDING_LEAVES:
         out += [*_bmf_concurrency_lines(), ""]
+        if _BMF_ENABLED:
+            out += [*_SPLIT_JOB_CHECKLIST, ""]
     elif structural and not leaf.get("runner_minute_effect_line"):
         out += ["Structural cost context: This pole also matched a structural catalog "
                 "pattern; account for its job or machine movement separately.",
@@ -6797,6 +6951,8 @@ def _build_generic_agent_prompt(pole: dict[str, Any],
     if "OPT24" in dd_pats or "OPT25" in dd_pats:
         out += [_bmf_concurrency_lines()[0],
                 _group_runner_minute_effect_line(list(data_driven or [])), ""]
+        if _BMF_ENABLED:
+            out += [*_SPLIT_JOB_CHECKLIST, ""]
     elif struct_pats:
         out += [_RELOCATION_RUNNER_MINUTE_LINE, ""]
     wtg = ["WHERE THE TIME GOES" + (f" (representative run {rid})" if rid else "")]
@@ -7218,6 +7374,12 @@ _OPT123_POLE_POINTER = ("(no log-level detector fired, but a **catalog observati
                         "one lint rule dominates the captured step; uncredited) matched this "
                         "pole's lint step - see its **Catalog observation - OPT123** block "
                         "above.)")
+# A log detector matched, but off the pole's dominant work (ARCHITECTURE §12.4b):
+# not a coverage gap, and render declines a gap-fill for it, so the waterfall must
+# not print the open-gap note that verify_report reads as a gap-fill demand.
+_OFFCATEGORY_POLE_POINTER = ("(a log detector matched this job's log, but not its dominant "
+                             "step - see the **Secondary observation** below; the dominant "
+                             "step is the one to investigate.)")
 
 
 def _stamp_job_matches(row: dict[str, Any], targets: list[str]) -> bool:
@@ -7391,6 +7553,7 @@ def _pole_waterfall_body(pole: dict[str, Any], leaf: dict[str, Any] | None,
                      opt79_present: bool = False,
                      opt82_present: bool = False,
                      opt123_present: bool = False,
+                     offcategory_present: bool = False,
                      steps_overlap: "str | None" = None,
                      steps_dropped: bool = False,
                      generic_structural: "tuple[str, ...]" = ()) -> list[str]:
@@ -7419,7 +7582,11 @@ def _pole_waterfall_body(pole: dict[str, Any], leaf: dict[str, Any] | None,
 
     `generic_structural`: the pole's only catalog matches are these generic structural
     patterns (`_GENERIC_STRUCTURAL_PATTERNS`) and a log was captured, so it reads as the
-    coverage gap it is (the phase-4a trigger), naming the pattern that did match."""
+    coverage gap it is (the phase-4a trigger), naming the pattern that did match.
+
+    `offcategory_present`: a log detector matched but was demoted off-category
+    (ARCHITECTURE §12.4b), so the pole is not a coverage gap and render declines a
+    gap-fill for it; the body points at the secondary observation instead."""
     # The coverage-gap notes, shared by both render paths. A generic structural match is named
     # so the note does not contradict its card below, but it never suppresses the trigger.
     _gen = ", ".join(generic_structural)
@@ -7579,6 +7746,8 @@ def _pole_waterfall_body(pole: dict[str, Any], leaf: dict[str, Any] | None,
             lines += ["", "   " + _OPT82_POLE_POINTER]
         elif log_present and leaf is None and opt123_present:
             lines += ["", "   " + _OPT123_POLE_POINTER]
+        elif log_present and leaf is None and offcategory_present:
+            lines += ["", "   " + _OFFCATEGORY_POLE_POINTER]
         elif log_present and leaf is None:
             # A log WAS captured but no detector recognized it - surface that loudly
             # rather than silently showing the timeline with no drill (a missed root
@@ -7649,6 +7818,8 @@ def _pole_waterfall_body(pole: dict[str, Any], leaf: dict[str, Any] | None,
             lines += ["", _OPT82_POLE_POINTER]
         elif opt123_present and leaf is None:
             lines += ["", _OPT123_POLE_POINTER]
+        elif offcategory_present and leaf is None and log_present:
+            lines += ["", _OFFCATEGORY_POLE_POINTER]
         elif not log_present:
             _target = "this job" if steps_dropped else f"`{dom}`"
             lines += ["", f"(no captured log for this job — run with `--log "
@@ -8565,6 +8736,7 @@ _LEAF_STEP_CATEGORY: dict[str, str | frozenset[str]] = {
     "per-case-worker-pool-startup": "test",
     "test-isolated-serial": "test",
     "test-loop-serial": "test",
+    "bun-workspace-queue": "test",
     "vendored-lib-build": "build",
     "emulated-image-compile": "build",
     "within-job-duplicate-test": "test",
@@ -12616,6 +12788,18 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             f"Where: {locs}."]
     if ev:
         body.append(f"What ci-speedup saw: {ev}")
+    if any(isinstance(member.get("real_timer_cadence"), dict) for member in members):
+        body.extend((
+            "Trace the named tests and their direct imports to the interval or timeout that "
+            "drives the observed cadence.",
+            "Inject the clock or cadence for tests. Keep the production default, deadline "
+            "assertions, and workload unchanged. Reset clock state after each test.",
+            "Confirm the wait with a profile or controlled timing comparison before claiming savings.",
+        ))
+    if pat == "OPT122":
+        from detectors.opt122_overlap_setup_io import SETUP_IO_RAILS
+
+        body.extend(SETUP_IO_RAILS)
     if workflow_builds:
         for recipe in dict.fromkeys(str(m["fix_strategy"]) for m in workflow_builds):
             body.append(recipe)
@@ -12696,6 +12880,9 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             body.append(_group_runner_minute_effect_line(members))
         else:
             body.append(_bmf_concurrency_lines()[1])
+        if (pat == "OPT24" and (_BMF_ENABLED or budget_admitted or go_member is not None)
+                or pat == "OPT25" and (_BMF_ENABLED or budget_admitted)):
+            body += ["", *_SPLIT_JOB_CHECKLIST, ""]
     if pat == "OPT25":
         # The diagnosis/next step must travel with the agent hand-off, including
         # planner knobs. Use the same member as the credited magnitude.
@@ -12732,11 +12919,22 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             _bmf_added_cost_line(
                 "the sharding option",
                 "the repeated checkout/setup floor and chosen shard count were not measured"),
+            *_SPLIT_JOB_CHECKLIST,
         ]
     if pat == "OPT97" and _BMF_ENABLED:
         body.append(_bmf_added_cost_line(
             "moving the step to its own job",
             "the new job's checkout and setup duration were not measured"))
+        body += ["", *_SPLIT_JOB_CHECKLIST, ""]
+    if pat == "OPT125":
+        body += [
+            "Before removing anything, confirm that the merge queue is required and",
+            "cannot be bypassed, and that nothing reads the default-branch run: a",
+            "deployment, a release, a status badge, a commit status or a cache that",
+            "pull requests restore. Keep the jobs listed above as staying.",
+            "Leave the merge-queue run complete. If the queue is ever turned off, the",
+            "default-branch run must come back in the same change.",
+        ]
     body += [saving, "",
              "Read the catalog entry (background, fix recipe, and guardrail):",
              f"  {url}", ""]
@@ -13263,6 +13461,11 @@ _OPT81_DISCLOSURE = (
     "The publisher of this skill sells CI runners. This finding compares your own "
     "runs on runner classes you already use (A1), or names a class of lever and asks "
     "you to benchmark before believing any number (A2); it never prices a runner.")
+_OPT81_PRICED_DISCLOSURE = _OPT81_DISCLOSURE.replace(
+    "it never prices a runner.",
+    "prices use published GitHub rates for the verified runner SKUs.")
+_OPT81_PRICED_MINUTE_EFFECT = (
+    "the billed-minute distributions are shown with their separate runner rates")
 # A measured downsize (OPT81 A1, `faster_runner.kind == "opt81_downsize"`). A STRING
 # CONTRACT: equal to collect_runs' copies and re-checked by verify_report. The skill
 # never prices a runner, so the runner-cost saving is stated and left unsized.
@@ -13354,8 +13557,10 @@ def _opt81_leaf_name(leaf: dict[str, Any]) -> str:
 def _opt81_evidence(f: dict[str, Any]) -> str:
     """The finding's evidence without its trailing disclosure: every card and
     prompt states the disclosure once, on its own line, so it is not repeated."""
-    return _fence_safe(str(f.get("evidence") or "").replace(_OPT81_DISCLOSURE, "")
-                       .strip())
+    text = str(f.get("evidence") or "").replace(_OPT81_DISCLOSURE, "").strip()
+    if f.get("_runner_move_quote") is not None:
+        text = text.replace(_OPT81_RUNNER_MIN_UNKNOWN, _OPT81_PRICED_MINUTE_EFFECT)
+    return _fence_safe(text)
 
 
 def _opt81_levers_checked(fr: dict[str, Any]) -> list[tuple[str, str]]:
@@ -13428,9 +13633,16 @@ def _opt81_prompt(f: dict[str, Any], url: str,
                  "cached or split; this audit did not prove it cannot.",
                  _OPT81_A2_OPTION_LARGER, _OPT81_A2_OPTION_STARSLING,
                  _OPT81_A2_BENCHMARK]
+    priced = f.get("_runner_move_quote")
+    disclosure = _OPT81_DISCLOSURE
+    if priced is not None:
+        from runner_pricing import move_cost_lines
+
+        body += ["", *move_cost_lines(priced)]
+        disclosure = _OPT81_PRICED_DISCLOSURE
     body += ["", "Read the catalog entry (background, fix recipe, and guardrail):",
              f"  {url}", "", *_NO_WEAKENING_LINES, "", *_VERIFICATION_BAR_LINES,
-             "", _OPT81_DISCLOSURE]
+             "", disclosure]
     return ["#### 🤖 Prompt for your coding agent", "", "```text",
             *[_fence_safe(l) for l in body], "```"]
 
@@ -13449,6 +13661,8 @@ def _opt81_card(f: dict[str, Any], catalog_url: str,
       check and no pole section to anchor the advisory to."""
     half = _opt81_half(f)
     fr = f["faster_runner"]
+    priced = f.get("_runner_move_quote")
+    disclosure = _OPT81_PRICED_DISCLOSURE if priced is not None else _OPT81_DISCLOSURE
     fid = re.sub(r"[^A-Za-z0-9_.:-]+", "_", str(f.get("id") or "x"))
     anchor = f'<a id="opt81-{fid}"></a>'
     title = _flatten_cell(str(f.get("title") or "OPT81"))
@@ -13460,17 +13674,17 @@ def _opt81_card(f: dict[str, Any], catalog_url: str,
             reason = " ".join(_opt81_prompt(f, catalog_url, held_back_by))
             return [anchor, "",
                     f"**🏎️ OPT81 runner-class advisory held back** for `{job}`: "
-                    f"{reason}", "", f"_{_OPT81_DISCLOSURE}_", ""]
+                    f"{reason}", "", f"_{disclosure}_", ""]
         return [anchor, "",
                 f"**🏎️ OPT81 runner-class advisory held back** for `{job}`: a log-level "
                 f"lever (`{_flatten_cell(held_back_by)}`) matched this pole's own log, "
                 "and acting on it is cheaper than a different or larger runner class. "
                 "Act on that first.",
-                "", f"_{_OPT81_DISCLOSURE}_", ""]
+                "", f"_{disclosure}_", ""]
     if half == "A2" and (unrouted or not log_read):
         why = _OPT81_A2_HELD_UNROUTED if unrouted else _OPT81_A2_HELD_NO_LOG
         return [anchor, "", f"**🏎️ OPT81 for `{job}`:** runner-class {why}.",
-                "", f"_{_OPT81_DISCLOSURE}_", ""]
+                "", f"_{disclosure}_", ""]
     out = [anchor, ""]
     if half == "A1":
         out += [f"**🏎️ OPT81 · {title}** - measured from runs this repository already "
@@ -13500,7 +13714,12 @@ def _opt81_card(f: dict[str, Any], catalog_url: str,
                     f"{_num(q.get('p50_s')) or 0:.0f}s, with the same steps on both: "
                     f"{_num(fr.get('gap_s')) or 0:.0f}s faster at the median on "
                     f"`{_flatten_cell(str(q.get('label')))}`.",
-                    f"- **Runner-minute effect:** {_OPT81_RUNNER_MIN_UNKNOWN}."]
+                    "- **Runner-minute effect:** "
+                    f"{_OPT81_PRICED_MINUTE_EFFECT if priced else _OPT81_RUNNER_MIN_UNKNOWN}."]
+            if priced is not None:
+                from runner_pricing import move_cost_lines
+
+                out.extend(f"- {line}" for line in move_cost_lines(priced))
             wc = _num(f.get("wall_clock_p50_s")) or 0.0
             if wc > 0:
                 out.append(f"- **Merge wait:** this job is on the merge-gating path; the "
@@ -13533,7 +13752,7 @@ def _opt81_card(f: dict[str, Any], catalog_url: str,
         if f.get("rollout"):
             out.append(f"- **Rollout:** {_flatten_cell(str(f['rollout']))}")
     out += [f"- **Catalog (background + fix recipe):** {url}", "",
-            f"_{_OPT81_DISCLOSURE}_", "", *_opt81_prompt(f, url), ""]
+            f"_{disclosure}_", "", *_opt81_prompt(f, url), ""]
     return out
 
 
@@ -13629,6 +13848,7 @@ def _opt83_prompt(f: dict[str, Any], url: str) -> list[str]:
                 "Add one final aggregator job with `if: always()` and `needs:` on every "
                 "sibling. It must fail unless every upstream `result` is `success`, and "
                 "it must keep the required check name that branch protection expects.",
+                "", *_SPLIT_JOB_CHECKLIST, "",
                 f"Merge-wait reduction (re-derived from measured p50s): up to "
                 f"{ceiling:.0f}s; the aggregator job's own pickup comes off it. "
                 f"Runner-minute effect: added cost, at least +{added:.2f} runner-min "
@@ -14270,7 +14490,7 @@ def _also_noticed_block(findings: list[dict[str, Any]],
             return False
         # Unsized by design, not valueless: legs that read different timing
         # records can drop or repeat tests, and its card carries the pin.
-        if f.get("mutable_shard_timings_static"):
+        if f.get("mutable_shard_timings_static") or f.get("opt17_health_interval"):
             return False
         if str(f.get("pattern") or "") == "OPT32":
             measurement = f.get("path_filter_measurement")
@@ -14348,6 +14568,7 @@ def _also_noticed_block(findings: list[dict[str, Any]],
     def _uncapped_group(group: tuple[str, list[dict[str, Any]]]) -> bool:
         pat, members = group
         return any(m.get("non_pr_lane") is True
+                   or m.get("opt17_health_interval")
                    or (_num(m.get("modeled_step_saving_ceiling_s")) or 0.0) > 0
                    for m in members) or pat == "OPT82" or (
             pat == "OPT32" and any(
@@ -16427,32 +16648,44 @@ def _minute_budget_queued_pool(finding: dict[str, Any], doc: dict[str, Any]) -> 
 def _minute_budget_admissions(
     doc: dict[str, Any], percent: float,
 ) -> tuple[list[dict[str, Any]], float, float, float | None]:
-    total = _minute_budget_total(doc)
+    from runner_pricing import measured_monthly_value, quote_other_added_minutes, quote_runner_move
+
+    dollar_basis = measured_monthly_value(doc)
+    in_dollars = dollar_basis is not None
+    total = float(dollar_basis) if in_dollars else _minute_budget_total(doc)
     if total is None or percent <= 0:
         return [], 0.0, 0.0, total
     limit = total * percent / 100.0
-    candidates: list[tuple[float, int, dict[str, Any], float, int]] = []
+    candidates = []
     for index, finding in enumerate(_as_list(doc.get("findings"))):
         if not isinstance(finding, dict) or not _bmf_held_back(finding):
             continue
-        if str(finding.get("pattern") or "") == "OPT81":
-            continue
         if _minute_budget_queued_pool(finding, doc):
             continue
-        cost = _minute_budget_cost(finding, doc)
-        samples = _minute_budget_samples(finding, doc)
+        if str(finding.get("pattern") or "") == "OPT81":
+            quote = quote_runner_move(finding, doc) if in_dollars else None
+            cost = float(quote.monthly_delta) if quote else None
+            samples = quote.comparison_samples if quote else None
+        else:
+            cost = _minute_budget_cost(finding, doc)
+            if in_dollars and cost is not None:
+                dollars = quote_other_added_minutes(finding, doc, cost)
+                cost = float(dollars) if dollars is not None else None
+            samples = _minute_budget_samples(finding, doc)
         saved = _num(finding.get("wall_clock_p50_s"))
         if cost is None or samples is None or saved is None or saved <= 0:
             continue
-        candidates.append((saved / cost, index, finding, cost, samples))
+        efficiency = saved / cost if cost > 0 else math.inf
+        candidates.append((efficiency, index, finding, cost, samples))
     admitted: list[dict[str, Any]] = []
     used = 0.0
     for _efficiency, _index, finding, cost, samples in sorted(
             candidates, key=lambda row: (-row[0], row[1])):
-        if used + cost > limit + 1e-9:
+        addition = max(0.0, cost)
+        if used + addition > limit + 1e-9:
             continue
         admitted.append({"finding": finding, "cost": cost, "samples": samples})
-        used += cost
+        used += addition
     return admitted, used, limit, total
 
 
@@ -16490,6 +16723,8 @@ def _agent_local_vitest_block(doc: dict[str, Any]) -> list[str]:
 def render(doc: dict[str, Any], *args, bmf: bool = False,
            minute_budget: float = _DEFAULT_MINUTE_BUDGET_PERCENT, **kwargs) -> str:
     """Include lifecycle context and apply the runner-minute recommendation policy."""
+    from runner_pricing import measured_monthly_value, quote_runner_move
+
     global _BMF_ENABLED
     if not math.isfinite(minute_budget) or minute_budget < 0:
         raise ValueError("minute_budget must be a finite non-negative percentage")
@@ -16513,6 +16748,11 @@ def render(doc: dict[str, Any], *args, bmf: bool = False,
                     finding["_minute_budget_admitted"] = True
                 if _bmf_has_held_option(source):
                     held += 1
+        if (doc.get("runner_pricing_version") == 1 and isinstance(source, dict)
+                and source.get("pattern") == "OPT81"):
+            quote = quote_runner_move(source, doc)
+            if quote is not None:
+                finding = {**finding, "_runner_move_quote": quote}
         findings.append(finding)
     original_findings = doc.get("findings")
     doc["findings"] = findings
@@ -16530,6 +16770,11 @@ def render(doc: dict[str, Any], *args, bmf: bool = False,
         held += sum(1 for key in _LEAF_CROWN_RE.findall(report)
                     if key in _BMF_LEAF_DEFAULTS)
     marker = f"<!-- ci-speedup:bmf enabled={'true' if bmf else 'false'} held={held} -->"
+    # Keyed on the split recipes, never on the checklist itself: verify_report
+    # skips only reports without the stamp, so a split prompt that lost its
+    # checklist must still be stamped and fail verification.
+    if any(signal in report for signal in _SPLIT_PROMPT_SIGNALS):
+        marker += "\n<!-- ci-speedup:split-job-checklist=v1 -->"
     disclosure = []
     if held:
         disclosure = [
@@ -16540,30 +16785,67 @@ def render(doc: dict[str, Any], *args, bmf: bool = False,
             "change to an unpriced runner; rerun with `--bmf` to show them."
         ]
     budget_lines: list[str] = []
+    in_dollars = measured_monthly_value(doc) is not None
     if not bmf and minute_budget > 0 and budget_total is not None:
-        marker += (f"\n<!-- ci-speedup:minute-budget percent={_budget_machine_number(minute_budget)} "
+        axis = "dollar" if in_dollars else "minute"
+        marker += (f"\n<!-- ci-speedup:{axis}-budget percent={_budget_machine_number(minute_budget)} "
                    f"used={_budget_machine_number(budget_used)} limit={_budget_machine_number(budget_limit)} "
                    f"admitted={len(admissions)} -->")
-        budget_lines = [
-            f"Runner-minute budget: +{_budget_number(budget_used)} of "
-            f"+{_budget_number(budget_limit)} runner-min/mo used "
-            f"({_budget_number(minute_budget)}% of "
-            f"{_budget_number(budget_total)} measured runner-min/mo).",
-        ]
-        if admissions:
-            budget_lines += [
-                "",
-                "## Runner-minute budget admissions",
-                "",
-                "| Finding | Added runner-minute cost |",
-                "| :--- | ---: |",
-                *[
-                    f"| `{_flatten_cell(str(row['finding'].get('id') or row['finding'].get('pattern') or 'finding'))}` "
-                    f"| +{_budget_number(row['cost'])} runner-min/mo "
-                    f"(estimate from {row['samples']} sampled runs) |"
-                    for row in admissions
-                ],
+        if in_dollars:
+            budget_lines = [
+                f"Runner-dollar budget: ${budget_used:.2f} of ${budget_limit:.2f} per month used "
+                f"({_budget_number(minute_budget)}% of ${budget_total:.2f} measured monthly compute "
+                "valued at published GitHub rates).",
             ]
+        else:
+            budget_lines = [
+                f"Runner-minute budget: +{_budget_number(budget_used)} of "
+                f"+{_budget_number(budget_limit)} runner-min/mo used "
+                f"({_budget_number(minute_budget)}% of "
+                f"{_budget_number(budget_total)} measured runner-min/mo).",
+            ]
+        if admissions:
+            heading = "Runner-dollar" if in_dollars else "Runner-minute"
+            column = "Estimated runner cost change" if in_dollars else "Added runner-minute cost"
+            budget_lines += ["", f"## {heading} budget admissions", "",
+                             f"| Finding | {column} |", "| :--- | ---: |"]
+            for row in admissions:
+                fid = _flatten_cell(str(row["finding"].get("id") or
+                                        row["finding"].get("pattern") or "finding"))
+                if in_dollars:
+                    sign = "-" if row["cost"] < 0 else "+" if row["cost"] > 0 else ""
+                    cost = f"{sign}${abs(row['cost']):.4f}/mo"
+                else:
+                    cost = f"+{_budget_number(row['cost'])} runner-min/mo"
+                budget_lines.append(
+                    f"| `{fid}` | {cost} (estimate from {row['samples']} sampled runs) |")
+    if doc.get("runner_pricing_version") == 1:
+        # A prompt is pasted into a coding agent on its own, so it states the
+        # budget itself rather than pointing back at the report header.
+        if budget_lines and in_dollars:
+            allowance = (f"The shared budget is {_budget_number(minute_budget)}% of measured "
+                         f"monthly compute: ${budget_limit:.2f} per month, "
+                         f"${budget_used:.2f} of it used by the admitted findings.")
+        elif budget_lines:
+            allowance = (f"The shared budget is {_budget_number(minute_budget)}% of measured "
+                         f"monthly runner minutes: +{_budget_number(budget_limit)} "
+                         f"runner-min/mo, +{_budget_number(budget_used)} of it used by "
+                         "the admitted findings.")
+        else:
+            allowance = (f"The shared budget is {_budget_number(minute_budget)}% of measured "
+                         "monthly runner cost.")
+        rule = (
+            "Runner-dollar budget for this fix: apply the shared budget in the report. "
+            f"{allowance} "
+            "Estimate dollars per run before and after using billed minutes "
+            "and a confirmed runner rate. Stop and ask the owner before shipping a change that "
+            "would exceed the shared budget or whose cost cannot be established."
+        )
+        report = re.sub(
+            r"(^#### 🤖 Prompt for your coding agent[^\n]*\n\s*```text\n.*?)(\n```)",
+            lambda match: match[1] + "\n\n" + rule + match[2], report,
+            flags=re.MULTILINE | re.DOTALL,
+        )
     first, separator, rest = report.partition("\n\n")
     report = ("\n\n".join([first, marker, *disclosure, *budget_lines, rest])
               if separator else "\n\n".join(
@@ -18036,7 +18318,10 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
     for entry in (doc.get("data_bundle") or {}).get("logs") or []:
         _p = _pole_for_entry(poles, entry)
         _d = _num(entry.get("duration_s"))
-        if _p is not None and (entry.get("detector_withheld_leaf") or entry.get("detector_step_observation")):
+        if _p is not None and (entry.get("detector_withheld_leaf")
+                               or entry.get("detector_step_observation")
+                               or entry.get("detector_timer_cadence_observation")
+                               or entry.get("detector_setup_io_observation")):
             detector_step_notes[id(_p)] = entry
         if _p is not None and (entry.get("detector_lint_rule_observation")
                                or entry.get("detector_lint_rule_profile_missing")):
@@ -18729,9 +19014,51 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                         "", _flatten_cell(finding["evidence"]),
                         f"**Catalog fix recipe:** {_catalog_anchor(catalog_url, [finding])}", ""]
                     break
+        if detector_note.get("detector_timer_cadence_observation"):
+            for finding in all_findings:
+                proof = finding.get("real_timer_cadence")
+                if (not isinstance(proof, dict)
+                        or finding.get("workflow_file") != detector_note.get("workflow_file")
+                        or detector_note.get("job") not in (finding.get("affected_jobs") or [])):
+                    continue
+                measured_rows = [
+                    f"{_num(row.get('seconds')) or 0:g}s  {row.get('name', '')}"
+                    for row in proof.get("tests") or [] if isinstance(row, dict)
+                ]
+                source_rows = [
+                    f"{row.get('file', '')}:{row.get('line', '')}  {row.get('name', '')}"
+                    for row in proof.get("source") or [] if isinstance(row, dict)
+                ]
+                detector_note_lines += [
+                    "**Test timer cadence observation — OPT19**", "",
+                    _flatten_cell(finding["evidence"]), "",
+                    *_evidence_fence(measured_rows), "",
+                ]
+                if source_rows:
+                    detector_note_lines += [
+                        "**Possible interval in the test or a direct import**", "",
+                        *_evidence_fence(source_rows), "",
+                    ]
+                detector_note_lines += _hygiene_prompt(
+                    "OPT19", finding["title"], [finding], _catalog_anchor(catalog_url, [finding]))
+                break
+        if detector_note.get("detector_setup_io_observation"):
+            for finding in all_findings:
+                if (finding.get("pattern") == "OPT122"
+                        and finding.get("workflow_file") == detector_note.get("workflow_file")
+                        and detector_note.get("job") in (finding.get("affected_jobs") or [])):
+                    detector_note_lines += [
+                        "**Setup overlap observation — OPT122**", "",
+                        _flatten_cell(finding["evidence"]), "",
+                        *_hygiene_prompt("OPT122", finding["title"], [finding],
+                                         _catalog_anchor(catalog_url, [finding])),
+                    ]
+                    break
         _lint_rule_observed = bool(
             lint_rule_notes.get(id(p), {}).get("detector_lint_rule_observation"))
-        _catalog_covered = _catalog_covered or bool(detector_note) or _lint_rule_observed
+        _catalog_covered = (_catalog_covered or bool(detector_note.get("detector_withheld_leaf"))
+                            or bool(detector_note.get("detector_step_observation"))
+                            or _lint_rule_observed)
         analysis_was_supplied = owner_key is not None and owner_key in analyses
         offered_analysis = analyses.get(owner_key) if analysis_was_supplied else None
         analysis = None
@@ -18918,6 +19245,10 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                             _flatten_cell(finding["evidence"]),
                             f"**Catalog fix recipe:** {_catalog_anchor(catalog_url, [finding])}", ""]
                     break
+        if not _agg and _advisory_required_status(
+            p, doc.get("required_checks"), doc.get("required_checks_complete") is True,
+        ) == "required":
+            out += _secondary_step_observations(p)
         if _agg:
             # AGGREGATION GATE (issue #1): the section ENDS at the honest pointer. No
             # per-step drill and no "capture timing, then optimize this step" agent prompt
@@ -18994,6 +19325,10 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                                             opt79_present=bool(_opt79_pole_covers(opt79_pole)),
                                             opt82_present=bool(opt82_pole),
                                             opt123_present=_lint_rule_observed,
+                                            # The same predicate that declines --analysis.
+                                            offcategory_present=(
+                                                not generic_structural
+                                                and _catalog_leaf(offcat_leaf) is not None),
                                             steps_overlap=_pole_steps_overlap(
                                                 p, doc)),
                 "```", ""]

@@ -186,6 +186,13 @@ than being guessed from job counts or row position.
 | lane | Bind each verdict to its workflow lane. | Required for every verdict. | Name the lane and its 30-day run count. |
 | negative-control | Remove one known unit of work and rerun parity classification. | Required; the parity check must fail. | Show the negative control and the guard that rejected parity. |
 
+The priced runner-cost disclosure uses the verified GitHub-hosted SKUs of
+jobs in the changed workflows or jobs with a changed-step identity.
+It compares median estimated cost per complete cohort, then flags an
+increase above the budget percentage applied to the before cost.
+A missing job identity or rate makes the cost unavailable. The wall-clock
+verdict uses its own comparability checks.
+
 ## Disclaimers — mandatory, auto-included
 
 Every before/after MUST carry these; they are the difference between an honest
@@ -496,6 +503,44 @@ another check, or variance stays high, or CI failed on the branch, the block say
 so plainly instead of quoting a clean number — e.g. *"the branch also added a job,
 so this timing change and that extra work can't be separated"* rather than any
 claim that the fix is worth at least the measured delta.
+
+### Optional waterfall for a PR description
+
+Use `python3 scripts/pr_waterfall.py windows.json` on recorded cohorts, or add
+`--verify-waterfall windows.json` to the existing `run.py --verify-branch` command.
+The renderer makes no GitHub calls and edits no PR. Phase 7 emits the block from
+the completed verification samples, including on resume.
+
+The JSON names `required_checks`, `default_branch`, and the timezone-aware
+`change_at` cutoff. Set `touched_checks` to the required checks the fix touches.
+Use the same cutoff and baseline for PRs in a stack when the comparison calls
+for a common base. `before_limit` defaults to five. Supply the baseline cohorts
+as `before` using the verification context's cohort shape, with `pr_number`,
+`base_branch`, and `merged_at` from the recording. Supply one final cohort for each
+PR in the recorded window. Phase 7 can also reuse `verification_baseline`
+cohorts carrying this metadata. A regular audit without merge metadata cannot
+establish this baseline. Older complete PRs do not replace incomplete PRs in
+the selected window.
+
+For a standalone run, supply the measured `after` array in the same cohort
+shape and set `post_merge` to true for a default-branch window. Phase 7 uses its
+own samples in place of that array. Matches use recorded check names exactly
+or a recorded workflow name plus job name. Missing or ambiguous check names
+exclude that cohort, with the remaining sample count shown. Ties all count
+toward each tied check's observed after-window last share. The chart shows one
+row per required check, with the longest baseline median finish first. Each
+row shows the earlier and later median finish when they differ. The Markdown
+diff block marks touched rows in green. Bars use a common time scale since the
+cohort's earliest job creation. Shading marks a shorter median finish. That
+difference is descriptive and makes no claim of attribution.
+
+Optional `projected_after` values map check names to an estimated pair
+`[start_seconds, end_seconds]`. A projection appears only where a measured
+after row is unavailable, uses a distinct glyph and has no observed last
+share. Keep projections labelled; claim refresh is tracked in #612.
+`width` sets the timeline columns (8–80, default 24). Optional `glyphs` supplies
+distinct single-column ASCII or supported block characters for `measured`,
+`projected`, and `cut` (defaults `█`, `▒`, and `░`).
 
 ## Cost, automation, and configuration (Decisions 4 & 5)
 

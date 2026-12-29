@@ -26,6 +26,16 @@ untimed; those count as shorter than every timed file. Withhold for unknown
 worker counts, a file row that cannot be read, duplicate rows, and a step that
 cannot be matched to one timeline entry.
 
+**Bun 1.4.5.** The [Bun test docs](https://bun.com/docs/test/parallel)
+describe whole-file wall durations in the JSON that
+`--update-timings` writes to `--timings=<path>`. OPT115 can
+read that JSON when the same parallel test step prints it after
+updating it. It checks Bun's parallel banner and completed file list,
+and ignores older rows for files absent from the current run. The
+timing suffixes on individual test-result lines measure cases and are
+insufficient to size whole files. Review the [parallel-test safety
+checklist](https://github.com/starslingdev/skills/issues/602) before splitting a file or changing isolation.
+
 **Modeled sizing**: Keep time outside the longest file's active window in the
 estimate. Redistributed tests take at least the larger of total file time
 divided by workers and the longest single case. File-only logs cannot size

@@ -646,7 +646,8 @@ def test_an_unknown_tier_is_a_harness_error(parallel, monkeypatch):
     def with_typo(text, *a, **k):
         spec = real(text, *a, **k)
         if isinstance(spec, dict) and "evals" in spec:
-            spec["evals"][-1]["tier"] = "measurement"
+            runnable = next(entry for entry in spec["evals"] if entry.get("checks"))
+            runnable["tier"] = "measurement"
         return spec
     monkeypatch.setattr(runner.json, "loads", with_typo)
     seen = _fake_entry(monkeypatch)
