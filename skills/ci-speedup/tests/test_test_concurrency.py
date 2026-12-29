@@ -643,7 +643,7 @@ def _bun_timed_sessions(*, command=_BUN_TIMED, banner="3x PARALLEL", ran=None,
     return [times for _header, _workers, times, _complete in _sessions(lines)]
 
 
-def test_bun_timed_session_reads_every_current_file():
+def test_bun_timed_run_reads_every_current_file():
     assert _bun_timed_sessions() == [
         {"src/a.test.ts": 480.0, "src/b.test.ts": 120.0, "src/c.test.ts": 60.0}]
 
@@ -656,7 +656,7 @@ def test_bun_timed_session_reads_every_current_file():
     {"banner": ""},
 ], ids=["timing-json-lacks-a-current-file", "a-failed-run", "no-update-timings",
         "summary-file-count-disagrees", "no-parallel-banner"])
-def test_bun_timed_session_withholds_an_unproven_capture(case):
+def test_bun_timed_run_withholds_an_unproven_capture(case):
     assert _bun_timed_sessions(**case) == []
 
 

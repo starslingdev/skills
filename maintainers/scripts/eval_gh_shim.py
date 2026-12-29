@@ -17,8 +17,14 @@ scripts see, and nothing more:
     with a local 404. The replayed slug is a namespace nobody here owns on
     GitHub, and an eval session never needs to write, so neither reaches GitHub.
 
+With EVAL_GH_SIGNED_OUT set (a fixture for a session with no run history,
+#644) it is instead a `gh` that is installed but not signed in: `gh auth status`
+fails, every command but a version check fails with gh's own "authentication
+required" exit, and nothing is delegated to the real `gh`.
+
 Environment (set by the runner): EVAL_GH_SHIM_REPO, CI_SPEEDUP_GH_FIXTURES,
-EVAL_GH_REAL (the real gh), EVAL_GH_SCRIPTS (the skill copy's scripts/ dir).
+EVAL_GH_REAL (the real gh), EVAL_GH_SCRIPTS (the skill copy's scripts/ dir),
+EVAL_GH_SIGNED_OUT.
 """
 from __future__ import annotations
 
@@ -77,7 +83,24 @@ def _fixture(endpoint: str):
     return None
 
 
+def _signed_out(argv: list[str]) -> int:
+    """Answer like an installed `gh` with no stored sign-in and no token."""
+    if argv[:1] in (["--version"], ["version"]):
+        print("gh version 2.0.0 (eval shim, signed out)")
+        return 0
+    if argv[:2] == ["auth", "status"]:
+        print("You are not logged into any GitHub hosts. To log in, run: gh auth login",
+              file=sys.stderr)
+        return 1
+    print("To get started with GitHub CLI, please run:  gh auth login\n"
+          "Alternatively, populate the GH_TOKEN environment variable with a GitHub API "
+          "authentication token.", file=sys.stderr)
+    return 4
+
+
 def main(argv: list[str]) -> int:
+    if os.environ.get("EVAL_GH_SIGNED_OUT"):
+        return _signed_out(argv)
     repo = os.environ.get("EVAL_GH_SHIM_REPO", "")
     owner, name = repo.split("/", 1) if "/" in repo else (repo, "")
     if not repo or argv[:1] in (["auth"], ["--version"], ["version"], ["help"]):

@@ -10898,3 +10898,41 @@ def test_opt78_all_skipped_run_keeps_its_startup_measurement():
         "======================== 2 skipped in 62.02s (0:01:02) =========================")
     leaf = bp._parse_log(log)
     assert leaf is not None and leaf["fix_key"] == "pytest-startup-collection", leaf
+
+
+def test_required_ladder_lines_render_only_reportable_capped_findings():
+    cp = {"required_check_ladder": {
+        "sample_n": 4, "tied": True,
+        "checks": [{"check": "a|b", "median_finish_s": 10.0, "gap_s": None, "last_n": 4},
+                   {"check": "c", "median_finish_s": 8.0, "gap_s": 2.0, "last_n": 0}],
+        "late_optional": [{"check": f"o{i}", "median_after_required_s": 9.0 - i,
+                           "observed_n": 4} for i in range(6)]}}
+    stamp = {"check": "a|b", "next_check": "c", "cap_s": 2.0, "raw_step_s": 30.0}
+    findings = [
+        {"id": "f1", "pattern": "OPT17", "title": "Sleep", "wall_clock_p50_s": 2.0,
+         "required_check_saving": stamp},
+        {"id": "f2", "pattern": "OPT17", "wall_clock_p50_s": 2.0, "advisory": True,
+         "required_check_saving": stamp},
+        {"id": "f3", "pattern": "OPT17", "wall_clock_p50_s": 2.0, "_bmf_held_back": True,
+         "required_check_saving": stamp},
+        {"id": "x4", "pattern": "OPT17", "wall_clock_p50_s": 2.0,
+         "required_check_saving": stamp},
+    ]
+    text = "\n".join(bp._required_ladder_lines(cp, findings))
+    assert "| `a&#124;b` | 10.0s | — | 100% |" in text
+    assert "| `c` | 8.0s | 2.0s | 0% |" in text
+    assert "**Near-tied poles.** `c` finishes just 2.0s before the first check" in text
+    assert "`o3` (+6.0s, 4 PRs) and 2 more." in text and "`o4`" not in text
+    assert re.findall(r"required-check-saving (\w+)", text) == ["f1"]
+    assert "Raw step saving estimate: 30.0s. Realizable merge-wait saving: 2.0s." in text
+    assert bp._required_ladder_lines({"required_check_ladder": {**cp["required_check_ladder"],
+                                                                "sample_n": 0}}, findings) == []
+
+
+def test_required_ladder_cap_bounds_the_pole_addressable_win():
+    pole = {"check": "gate", "p50_s": 104.0}
+    candidates = [pole, {"check": "next", "p50_s": 98.0, "workflow_file": "ci.yml"}]
+    uncapped = bp._pole_addressable(pole, candidates)
+    assert uncapped > 2.0
+    assert bp._pole_addressable({**pole, "_required_ladder_cap": 2.0}, candidates) == 2.0
+    assert bp._pole_addressable({**pole, "_required_ladder_cap": 0.0}, candidates) == 0.0
