@@ -1868,11 +1868,12 @@ detector-specific `post_completion_waste` certificate re-derived by
 job-scoped timeout samples participate in Tier-2 de-overlap against whole-run
 eliminators without collapsing different timeout jobs in the same workflow run.
 
-The cost spine is **runner-minutes only**. The pricing layer (`scripts/billing.py`,
-per-SKU rate derivation, `references/runner-rates.json`, and the SKU-arbitrage
-ceiling detector) was retired 2026-07-20 — the report states runner-minutes and
-leaves the per-minute rate to the reader (the maintainers' pre-public
-development archive preserves the pricing infra for later re-introduction).
+The cost spine records runner minutes. `runner_pricing.py` can value completed
+compute whose GitHub-hosted billing SKU and repository visibility are known
+using `references/runner-rates.json`. The recommendation budget uses one
+basis, dollars when that measured valuation is available and runner minutes
+otherwise. Minutes in the spend spine and Tier-2 rows stay rate-free.
+
 
 The v2 cost-spine table is intentionally **invariant-first**. It must not be
 rendered from ad hoc markdown-side aggregation. The implementation must first
@@ -2366,7 +2367,7 @@ failed runs make another label dominant, the gap is stated and the credit held,
 counted as `slow_label_is_not_the_poles_population`. It is pre-capped
 with `bound_within_workflow` (CAP 1) inside the detector and then flows through
 the generic cascade like any credited saving. `runner_min_saving` is always
-`None`: a different runner class bills differently and the skill carries no rate
+`None`: a different runner class bills differently. A priced move has a separate dollar comparison; the unpriced finding has no rate
 table (the 2026-07-20 pricing punt; OPT66 stays retired). The A1 **downsize**
 shape (`faster_runner.kind == "opt81_downsize"`, #429) is not priced either: two
 numeric core counts of one class and one image, five interleaved samples each,

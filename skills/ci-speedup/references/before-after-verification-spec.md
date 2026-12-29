@@ -186,6 +186,13 @@ than being guessed from job counts or row position.
 | lane | Bind each verdict to its workflow lane. | Required for every verdict. | Name the lane and its 30-day run count. |
 | negative-control | Remove one known unit of work and rerun parity classification. | Required; the parity check must fail. | Show the negative control and the guard that rejected parity. |
 
+The priced runner-cost disclosure uses the verified GitHub-hosted SKUs of
+jobs in the changed workflows or jobs with a changed-step identity.
+It compares median estimated cost per complete cohort, then flags an
+increase above the budget percentage applied to the before cost.
+A missing job identity or rate makes the cost unavailable. The wall-clock
+verdict uses its own comparability checks.
+
 ## Disclaimers — mandatory, auto-included
 
 Every before/after MUST carry these; they are the difference between an honest
