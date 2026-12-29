@@ -35,6 +35,8 @@ logs, or load-bearing context). So **every finding ships a ready-to-paste agent
 prompt** handing the pattern + measured cost to the user's coding agent, which
 investigates the real runs/logs/intent and reasons out the safe remedy —
 measured diagnosis from the tool, fix from an agent that sees the code.
+The one exception is the no-run-history first change (phase 1): a single change
+the agent read in the user's workflow files, labelled as not measured.
 
 ## The report — a wall-clock critical path
 
@@ -66,7 +68,7 @@ branch/enforcement scoping, pole `provenance`, one-path demotion, and the
 
 ## How the audit runs
 
-**Requirements:** authenticated `gh` for run history and `python3` 3.9+ with **PyYAML** (`pip install pyyaml`). Phase 1 stops if `gh` is missing or unauthenticated.
+**Requirements:** authenticated `gh` for run history and `python3` 3.9+ with **PyYAML** (`pip install pyyaml`). Without run history the skill still answers from the workflow files (phase 1).
 When `sling` is installed and signed in for the repository's owner, the data pass also records sling's hotspots, phase percentiles and long-pole workflow critical paths in `findings.json`; every number in the report still comes from `gh` (per-run job timelines, required checks, job logs), because sling's documented job rows carry no start or finish times, and the report's **Timing source** row says so.
 **Upgrading:** remove and re-add the skill so obsolete files are dropped.
 
@@ -122,19 +124,15 @@ a save pick, the default one keystroke ("Reply **y** to audit <owner/repo>, or n
 different repo/path"). **Never say you are waiting on a choice unless its options are visible in your own last message.**
 Only the delivery mechanism varies; the contract is **agent-independent.**
 
-1. **Pick repo — default to the current repo, but confirm first.** But FIRST, the
-   gh gate: if `gh` isn't installed or `gh auth status` fails (sandboxed agent
+1. **Pick repo — default to the current repo.** But FIRST, the gh gate:
+   check that `gh` is installed and `gh auth status` passes (sandboxed agent
    shells — Codex — can't reach keyring creds: retry with host access before
    trusting a failure, and never report auth "expired" off a sandboxed probe;
-   live miss 2026-07-30), STOP and tell the user plainly — the audit measures
-   their real CI runs over the GitHub API, so without an authenticated `gh` the
-   merge-wait numbers they came for are unavailable and only a config-pattern
-   scan remains. Give the path (https://cli.github.com; then `gh auth login`); continue static-only ONLY
-   if they say so, and tell them static-only loses the measured cost guardrails (the net-neutral certificate, the 5% budget and the held-back list) — that path skips every gh step below (`scan.py --root <ROOT>
-   --audit-default-tip` is the whole run; act on its `Checkout:` line the same way).
-   **The cost rules bind every timing source.** Without sling or gh, in static-only mode or a partial hand analysis, recommend only net-neutral runner-minute changes by default, within the 5% runner-minute budget, with runner-size changes held back unless priced, and ask the owner before anything that adds cost. Then resolve the target: `git -C . rev-parse --show-toplevel` is the
+   live miss 2026-07-30).
+   **No run history: answer from the workflow files.** This path applies when run history cannot be read: `gh` is not installed or not signed in after that retry, `gh` cannot read the target repository, or the checkout has no GitHub remote and the user named no `owner/repo`. Do not stop for permission, and do not ask to confirm an unambiguous target: use the repository the user named, or the current checkout when they named none, and say which one you read (ask only when there is no usable target: no `.github/workflows/`, or a named repository that is neither checked out here nor readable). Run `scan.py --root <ROOT> --audit-default-tip` (the whole run; act on its `Checkout:` line the same way), or, if it cannot run, read the workflow files and say the scanner did not run. Answer with one first change that adds no runner minutes, changes no runner size and keeps every check, in this order: (1) **The change** (file, jobs, a snippet), (2) **Why**, (3) **Not measured** (said plainly), (4) **Before merging**, (5) **The offer** of the measured audit — static-only loses the measured cost guardrails (the net-neutral certificate, the 5% budget and the held-back list) — and its unlock step, `gh auth login` (or, when the cause is access to the repository or a missing remote, that cause), as a closing line, not a question. State no unmeasured saving and edit no file unless asked. Read [no-run-history](references/no-run-history.md) before answering: how to choose the change, the numbers rule, an example.
+   **The cost rules bind every timing source.** Without sling or gh, in static-only mode or a partial hand analysis, recommend only net-neutral runner-minute changes by default, within the 5% runner-minute budget, with runner-size changes held back unless priced, and ask the owner before anything that adds cost. With run history readable, resolve the target: `git -C . rev-parse --show-toplevel` is the
    clone root (`--root`), `gh repo view --json nameWithOwner -q .nameWithOwner`
-   the `owner/repo` (`--repo`). **Always check with the user
+   the `owner/repo` (`--repo`). When run history is readable, **always check with the user
    before scanning — the interaction contract above (AskUserQuestion where
    available), never open-ended prose, >= 2 options**: one option confirms the
    detected `owner/repo` + path, one is "a different repo or path" (its pick or
@@ -247,6 +245,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
      your run data…".
 6. **Present & hand off — the first line is the measured wait.** The final message's first line is the measured merge wait itself, as a heading that quotes the report's figure: `## Your CI: 8m36s until all checks finish`. No lead-in sentence comes before it: not "Audit complete", not "Here's what your CI data shows", not a recap of what you checked. The one exception is an era disclosure (below): when one applies it is the first line, and the heading follows it. Your last progress line goes in an earlier message, before your last tool call; the close starts at that heading. The
    closing message is short and is *about their CI*, never about the skill.
+   This phase is the measured audit's close; the no-run-history answer (phase 1) keeps its own order and has no fix menu.
    **Write it in plain English for a non-engineer.** NEVER surface an internal
    catalog OPT-id (`OPT70`, `OPT75`, …) in the chat — those live in the report
    for anyone who opens it; the close names the *check* and its *cost*, not a
@@ -424,7 +423,8 @@ The scannable rule list; each is detailed in the section named in parentheses.
   summary's render command; never spelunk `findings.json` with `python3 -c`, re-probe gh,
   or write the prose (an external-gate repo falls back to the PR-floor, not a dead-end).
 - **Prescribe the fix** — root-cause + a per-finding agent prompt, never a baked-in diff
-  or "Fix" recipe (`verify_report.py` enforces this).
+  or "Fix" recipe (`verify_report.py` enforces this). The no-run-history first change
+  (phase 1) is the one labelled exception.
 - **Make the skill's own machinery the subject — close OR mid-run.** The phase-5 gate,
   symmetric-pole check, and self-audit are quality checks on the report; the messages
   are about the user's CI, so don't announce them as milestones ("now the verification

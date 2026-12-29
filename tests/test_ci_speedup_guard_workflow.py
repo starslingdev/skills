@@ -20,9 +20,23 @@ def workflow():
     return yaml.safe_load(PATH.read_text(encoding="utf-8"))
 
 
-def test_pull_request_trigger_is_unfiltered_and_includes_edited(workflow):
-    trigger = workflow[True]["pull_request"]
-    assert trigger == {"types": ["opened", "synchronize", "reopened", "edited"]}
+def test_pull_request_trigger_is_unfiltered(workflow):
+    assert workflow[True] == {"pull_request": {"types": ["opened", "synchronize", "reopened"]}}
+
+
+def test_no_workflow_runs_when_a_pull_request_is_edited():
+    """`edited` fires on every title and description edit. Not even a job that skips
+    itself: the run would still be listed on the pull request."""
+    workflows = [p for p in PATH.parent.iterdir() if p.suffix in (".yml", ".yaml")]
+    assert PATH in workflows
+    listening = []
+    for path in workflows:
+        on = yaml.safe_load(path.read_text(encoding="utf-8"))[True]
+        for event in ("pull_request", "pull_request_target"):
+            config = on.get(event) if isinstance(on, dict) else None
+            if "edited" in ((config or {}).get("types") or []):
+                listening.append(f"{path.name}: {event}")
+    assert listening == []
 
 
 def test_scan_jobs_are_exact_internal_fork_complements(workflow):

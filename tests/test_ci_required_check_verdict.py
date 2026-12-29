@@ -79,7 +79,7 @@ def test_verdict_needs_both_suite_jobs():
 
 
 _SHARDS = 2
-_SUITE_COMMAND = f'pytest -v -n 4 --dist worksteal --shard "${{SHARD}}/{_SHARDS}"'
+_SUITE_COMMAND = f'pytest -v -n 4 --dist worksteal --shard "${{SHARD}}/{_SHARDS}" ${{SELECTED_TESTS}}'
 
 _RESULTS = ("success", "failure", "cancelled", "skipped", "")
 # The only two states in which a suite that was supposed to run actually ran and
@@ -138,7 +138,7 @@ def test_suite_jobs_split_by_fork_and_runner():
     assert self_hosted["runs-on"] == "starsling-ubuntu-26.04"
     assert "!=" not in str(self_hosted.get("if", "")) and \
         "== github.repository" in str(self_hosted.get("if", "")), (
-        "self-hosted suite must run only for pushes and same-repo PRs")
+        "self-hosted suite must run only for merge-queue entries and same-repo PRs")
     assert fork["runs-on"] == "ubuntu-latest"
     assert "!= github.repository" in str(fork.get("if", "")), (
         "fork suite must run only for PRs whose head repo is not this repo")
@@ -149,7 +149,9 @@ def test_suite_jobs_split_by_fork_and_runner():
         last = job["steps"][-1]
         assert last.get("run", "").strip() == _SUITE_COMMAND, (
             f"{job_id}'s last step must be the suite itself, got {last!r}")
-        assert last.get("env") == {"SHARD": "${{ matrix.shard }}"}, (
+        # SELECTED_TESTS is empty, meaning everything, unless tests/test_select_tests.py says otherwise.
+        assert last.get("env") == {"SHARD": "${{ matrix.shard }}",
+                                   "SELECTED_TESTS": "${{ steps.scope.outputs.tests }}"}, (
             f"{job_id}'s suite step must take its part number from the matrix")
         assert "if" not in last, (
             f"{job_id}'s suite step must not carry a step-level `if:` — it would "
@@ -235,6 +237,10 @@ _REQUIRED_CHECKS = {
 }
 
 
+# ci.yml does not run on push, so its guards do not route one.
+_CI_ROUTES = sorted(set(gx.ROUTES) - {"push"})
+
+
 def _triggers(doc):
     return doc[True] if True in doc else doc["on"]
 
@@ -244,12 +250,14 @@ def test_ci_triggers_include_the_merge_queue():
     assert "pull_request" in triggers and "merge_group" in triggers, (
         "ci.yml must trigger on merge_group, or the required `test` check never reports "
         "for a merge-queue entry and the queue waits forever")
-    assert triggers["push"]["branches"] == ["main"]
+    # Every change reaches main through the queue, which has already run the full suite on the
+    # exact commit that lands, so a push run would only repeat it.
+    assert "push" not in triggers
 
 
-@pytest.mark.parametrize("route", sorted(gx.ROUTES))
+@pytest.mark.parametrize("route", _CI_ROUTES)
 def test_exactly_the_expected_suite_runs_for_every_event(route):
-    """Self-hosted for pushes, same-repo PRs and merge-queue entries; hosted for
+    """Self-hosted for same-repo PRs and merge-queue entries; hosted for
     fork PRs (including a deleted fork's). Never both, never neither."""
     name, kw, where = gx.ROUTES[route]
     ctx = gx.event(name, **kw)
@@ -260,7 +268,7 @@ def test_exactly_the_expected_suite_runs_for_every_event(route):
     assert gx.job_runs(_verdict(), ctx), f"{route}: the `test` verdict must always run"
 
 
-@pytest.mark.parametrize("route", sorted(gx.ROUTES))
+@pytest.mark.parametrize("route", _CI_ROUTES)
 @pytest.mark.parametrize("suite_result", ["success", "failure", "cancelled"])
 def test_the_verdict_tracks_the_suite_that_actually_ran(route, suite_result):
     """End to end per event: route the event through both guards, give the job

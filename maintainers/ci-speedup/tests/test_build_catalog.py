@@ -59,7 +59,13 @@ def test_scoping_recipe_keeps_full_run_safety_nets_and_exercises_skip_logic():
         assert phrase in text
     guardrail = text.split("**Mandatory guardrail", 1)[1].split("**Conservative rollout", 1)[0]
     assert 'Every trigger in "Run everything when the ground shifts" must run the full set' in guardrail
-    assert "The full suite must run on every push to the default branch or at least on a schedule" in guardrail
+    # A full queue run every change must pass replaces the post-merge run; nothing weaker does.
+    assert ("The full suite must run in a merge queue every change must pass, or otherwise "
+            "on every push to the default branch or at least on a schedule") in guardrail
+    recipe = text.split("**A full run after merge:**", 1)[1].split("\n", 1)[0]
+    assert "A full merge-queue run that every change must pass counts as this safety net" in recipe
+    assert ("Otherwise (no queue, a queue some people can bypass, or a queue run that is "
+            "itself scoped), run the unscoped full suite") in recipe
 
 
 def test_opt70_import_graph_overselection_keeps_coverage_guardrails():
