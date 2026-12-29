@@ -42,7 +42,7 @@ def _payload():
             day = (6, 8, 9, 12)[index]
             for key in ("created_at", "started_at", "completed_at"):
                 job[key] = job[key].replace("11-08", f"11-{day:02d}")
-    after = _sample("branch-run", 122, 18, 25)
+    after = _sample("branch-run", 122, 20, 25)
     for job in after["jobs"]:
         for key in ("created_at", "started_at", "completed_at"):
             job[key] = job[key].replace("11-08", "11-11")
@@ -243,10 +243,10 @@ def test_failed_after_cohorts_are_not_samples(tmp_path):
 def test_tied_finishes_count_as_last_for_each_check(tmp_path):
     payload = _payload()
     payload["after"][0]["jobs"][0]["completed_at"] = payload["after"][0]["jobs"][1]["completed_at"]
-    after_rows = [line for line in _render(tmp_path, payload).decode().splitlines()
-                  if " after " in line]
-    assert len(after_rows) == 2
-    assert all(line.endswith("100%") for line in after_rows)
+    output = _render(tmp_path, payload).decode()
+    rows = output.split("```diff\n", 1)[1].split("```", 1)[0].splitlines()[1:]
+    assert len(rows) == 2
+    assert all("100%" in line for line in rows)
 
 
 def test_secret_shaped_labels_are_masked_and_backticks_removed(tmp_path):
@@ -291,7 +291,7 @@ def test_phase_seven_emits_no_block_before_the_comparison_is_complete(tmp_path):
     result = _invoke(tmp_path, client, waterfall=options)
     assert result["status"] == "waiting-for-rerun"
     assert "waterfall" not in result
-    assert not any(isinstance(event, tuple) and "```text" in event[1]
+    assert not any(isinstance(event, tuple) and "```diff" in event[1]
                    for event in client.events)
 
 

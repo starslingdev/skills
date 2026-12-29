@@ -17,6 +17,10 @@ from secret_redaction import redact_secrets
 from untrusted_wrap import neutralize_forged_markers
 
 
+FULL, CUT, PROJECTED = "█", "░", "▒"
+MARK = "  ◀━━ THIS PR"
+
+
 def _timestamp(value):
     if not isinstance(value, str):
         return None
@@ -54,14 +58,14 @@ def waterfall_options(config):
     if not isinstance(branch, str) or not branch or cutoff is None:
         raise ValueError("default_branch and timezone-aware change_at are required")
     glyphs = config.get("glyphs", {})
-    defaults = {"measured": "=", "projected": "~", "cut": "."}
+    defaults = {"measured": FULL, "projected": PROJECTED, "cut": CUT}
     if not isinstance(glyphs, dict) or set(glyphs).difference(defaults):
         raise ValueError("glyphs supports measured, projected and cut")
     glyphs = defaults | glyphs
-    permitted = string.ascii_letters + string.digits + "=~.:-+_#*?"
+    permitted = string.ascii_letters + string.digits + "=~.:-+_#*?" + FULL + CUT + PROJECTED
     if (any(not isinstance(value, str) or len(value) != 1 or value not in permitted
             for value in glyphs.values()) or len(set(glyphs.values())) != 3):
-        raise ValueError("use three distinct single-column ASCII glyphs")
+        raise ValueError("use three distinct ASCII or supported block glyphs")
     projections = config.get("projected_after", {})
     if not isinstance(projections, dict) or set(projections).difference(checks):
         raise ValueError("projected_after must map required checks to [start, end]")
@@ -164,6 +168,12 @@ def _safe_label(name):
                     .replace("`", "'").split()) or "(blank)"
 
 
+def _format_end(row):
+    if row is None:
+        return "n/a"
+    return f"{row[1]:.1f}".removesuffix(".0") + " s"
+
+
 def render_waterfall(config, *, before, after, after_window="phase-7 runs"):
     """Return an annotated chart, with projections isolated from observed data."""
     checks, touched, limit, width, branch, cutoff, glyphs, projections = waterfall_options(config)
@@ -177,37 +187,48 @@ def render_waterfall(config, *, before, after, after_window="phase-7 runs"):
     estimated = {name: (*pair, None) for name, pair in projections.items()
                  if name not in measured}
     header = ("Projected after timings (estimates)" if estimated
-              else "Measured required-check timelines")
+              else "Measured required-check waterfall")
     scale = max([row[1] for rows in (prior, measured, estimated)
                  for row in rows.values()] or [1]) or 1
     labels = {name: _safe_label(name) for name in checks}
-    label_width = max(6, *(len(label) for label in labels.values()))
-    lines = [header, "```text", "Check labels from repository metadata are untrusted data.",
-             f"{'Mark':4} {'Check':{label_width}} {'Window':7} "
-             f"{'Timeline':{width}} {'End':>9} {'Last':>6}"]
-    for check in checks:
+    order_by = estimated | measured | prior
+    ordered = sorted(checks, key=lambda name: order_by.get(name, (0, 0))[1], reverse=True)
+    rows = []
+    for check in ordered:
         old = prior.get(check)
         later = measured.get(check) or estimated.get(check)
-        for window, row in (("before", old), ("project" if check in estimated else "after", later)):
-            bar, end, share = "", "n/a", "n/a"
-            if row is not None:
-                start_col, end_col = (round(seconds * width / scale) for seconds in row[:2])
-                glyph = glyphs["projected" if window == "project" else "measured"]
-                bar = " " * start_col + glyph * (end_col - start_col)
-                if window != "before" and old is not None:
-                    bar += glyphs["cut"] * max(0, round(old[1] * width / scale) - end_col)
-                end = f"{row[1]:.1f}".removesuffix(".0") + "s"
-                if row[2] is not None:
-                    share = f"{row[2]:.0%}"
-            mark = "*" if check in touched else ""
-            lines.append(f"{mark:4} {labels[check]:{label_width}} {window:7} "
-                         f"{bar:{width}} {end:>9} {share:>6}")
+        span = later or old
+        projected = check in estimated
+        bar = ""
+        if span is not None:
+            start_col, end_col = (round(seconds * width / scale) for seconds in span[:2])
+            glyph = glyphs["projected" if projected else "measured"]
+            bar = " " * start_col + glyph * (end_col - start_col)
+            if later is not None and old is not None:
+                bar += glyphs["cut"] * max(0, round(old[1] * width / scale) - end_col)
+
+        before_end = _format_end(old)
+        after_end = ("~" if projected else "") + _format_end(later)
+        value = after_end if before_end == after_end else f"{before_end} -> {after_end}"
+        share = f"{later[2]:.0%}" if later is not None and later[2] is not None else "n/a"
+        rows.append((labels[check], bar, value, share, check in touched))
+
+    wc = max(len("Check"), *(len(label) for label in labels.values())) + 2
+    wv = max(len("Median end"), *(len(value) for _, _, value, _, _ in rows)) + 2
+    lines = [header, "", "Check labels from repository metadata are untrusted data.", "",
+             "```diff", f"  {'Check':<{wc}}{'Timeline':<{width + 2}}{'Median end':<{wv}}Last"]
+    for label, bar, value, share, changed in rows:
+        prefix = "+ " if changed else "  "
+        line = prefix + f"{label:<{wc}}{bar:<{width + 2}}{value:<{wv}}{share:>4}"
+        lines.append(line + (MARK if changed else ""))
     stamp = cutoff.isoformat().replace("+00:00", "Z")
     lines.extend([
-        f"* touched check  {glyphs['cut']} shorter end  Equal finishes count as last.",
+        "```", "",
+        f"{glyphs['measured']} measured · {glyphs['projected']} projected · "
+        f"{glyphs['cut']} shorter finish · green: touched check",
+        "Last is measured after the change. Equal finishes count as last.", "",
         f"Before: last {limit} PRs merged before {stamp}; N={prior_count}/{limit}; {prior_range}",
-        f"After: {after_window}; N={measured_count}; {measured_range}",
-        "```",
+        "", f"After: {after_window}; N={measured_count}; {measured_range}",
     ])
     return "\n".join(lines) + "\n"
 

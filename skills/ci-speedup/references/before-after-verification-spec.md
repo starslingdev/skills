@@ -520,17 +520,20 @@ shape and set `post_merge` to true for a default-branch window. Phase 7 uses its
 own samples in place of that array. Matches use recorded check names exactly
 or a recorded workflow name plus job name. Missing or ambiguous check names
 exclude that cohort, with the remaining sample count shown. Ties all count
-toward each tied check's last share. Bars use a common time scale since the
-cohort's earliest job creation. The shaded part marks the difference in median
-end times. That difference is descriptive and makes no claim of attribution.
+toward each tied check's observed after-window last share. The chart shows one
+row per required check, with the longest baseline median finish first. Each
+row shows the earlier and later median finish when they differ. The Markdown
+diff block marks touched rows in green. Bars use a common time scale since the
+cohort's earliest job creation. Shading marks a shorter median finish. That
+difference is descriptive and makes no claim of attribution.
 
 Optional `projected_after` values map check names to an estimated pair
 `[start_seconds, end_seconds]`. A projection appears only where a measured
 after row is unavailable, uses a distinct glyph and has no observed last
 share. Keep projections labelled; claim refresh is tracked in #612.
 `width` sets the timeline columns (8–80, default 24). Optional `glyphs` supplies
-distinct single-column ASCII characters for `measured`, `projected`, and
-`cut`.
+distinct single-column ASCII or supported block characters for `measured`,
+`projected`, and `cut` (defaults `█`, `▒`, and `░`).
 
 ## Cost, automation, and configuration (Decisions 4 & 5)
 
