@@ -12713,6 +12713,14 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             f"Where: {locs}."]
     if ev:
         body.append(f"What ci-speedup saw: {ev}")
+    if any(isinstance(member.get("real_timer_cadence"), dict) for member in members):
+        body.extend((
+            "Trace the named tests and their direct imports to the interval or timeout that "
+            "drives the observed cadence.",
+            "Inject the clock or cadence for tests. Keep the production default, deadline "
+            "assertions, and workload unchanged. Reset clock state after each test.",
+            "Confirm the wait with a profile or controlled timing comparison before claiming savings.",
+        ))
     if pat == "OPT122":
         from detectors.opt122_overlap_setup_io import SETUP_IO_RAILS
 
@@ -18160,6 +18168,7 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         _d = _num(entry.get("duration_s"))
         if _p is not None and (entry.get("detector_withheld_leaf")
                                or entry.get("detector_step_observation")
+                               or entry.get("detector_timer_cadence_observation")
                                or entry.get("detector_setup_io_observation")):
             detector_step_notes[id(_p)] = entry
         if _p is not None and (entry.get("detector_lint_rule_observation")
@@ -18853,6 +18862,34 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                         "", _flatten_cell(finding["evidence"]),
                         f"**Catalog fix recipe:** {_catalog_anchor(catalog_url, [finding])}", ""]
                     break
+        if detector_note.get("detector_timer_cadence_observation"):
+            for finding in all_findings:
+                proof = finding.get("real_timer_cadence")
+                if (not isinstance(proof, dict)
+                        or finding.get("workflow_file") != detector_note.get("workflow_file")
+                        or detector_note.get("job") not in (finding.get("affected_jobs") or [])):
+                    continue
+                measured_rows = [
+                    f"{_num(row.get('seconds')) or 0:g}s  {row.get('name', '')}"
+                    for row in proof.get("tests") or [] if isinstance(row, dict)
+                ]
+                source_rows = [
+                    f"{row.get('file', '')}:{row.get('line', '')}  {row.get('name', '')}"
+                    for row in proof.get("source") or [] if isinstance(row, dict)
+                ]
+                detector_note_lines += [
+                    "**Test timer cadence observation — OPT19**", "",
+                    _flatten_cell(finding["evidence"]), "",
+                    *_evidence_fence(measured_rows), "",
+                ]
+                if source_rows:
+                    detector_note_lines += [
+                        "**Possible interval in the test or a direct import**", "",
+                        *_evidence_fence(source_rows), "",
+                    ]
+                detector_note_lines += _hygiene_prompt(
+                    "OPT19", finding["title"], [finding], _catalog_anchor(catalog_url, [finding]))
+                break
         if detector_note.get("detector_setup_io_observation"):
             for finding in all_findings:
                 if (finding.get("pattern") == "OPT122"
