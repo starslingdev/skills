@@ -96,3 +96,40 @@ def test_repo_view_of_other_repo_is_404_without_delegating(gh):
     run, calls, _ = gh
     assert run("repo", "view", "other/x") == 1
     assert calls == []
+
+
+# Signed out (#644): a fixture can ask for a `gh` that is installed but not
+# signed in, so the eval measures what the skill does without run history.
+
+@pytest.fixture
+def signed_out(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.delenv("EVAL_GH_SHIM_REPO", raising=False)
+    monkeypatch.setenv("EVAL_GH_SIGNED_OUT", "1")
+    monkeypatch.setenv("EVAL_GH_REAL", "/nonexistent/gh")
+    monkeypatch.setattr(shim.os, "execv", lambda *a: calls.append(a))
+    return (lambda *argv: shim.main(list(argv))), calls
+
+
+def test_signed_out_auth_status_fails_and_names_the_login_step(signed_out, capsys):
+    run, calls = signed_out
+    assert run("auth", "status") == 1
+    assert "gh auth login" in capsys.readouterr().err
+    assert calls == []
+
+
+@pytest.mark.parametrize("argv", [
+    ["api", "repos/other/x"], ["repo", "view", "--json", "nameWithOwner"],
+    ["auth", "token"], ["run", "list"], ["api", "graphql", "-f", "query=x"]])
+def test_signed_out_every_other_command_needs_login_and_never_delegates(signed_out, capsys, argv):
+    run, calls = signed_out
+    assert run(*argv) == 4  # the real gh's "authentication required" exit code
+    assert "gh auth login" in capsys.readouterr().err
+    assert calls == []
+
+
+def test_signed_out_still_reports_a_version(signed_out, capsys):
+    run, calls = signed_out
+    assert run("--version") == 0
+    assert capsys.readouterr().out.startswith("gh version")
+    assert calls == []
