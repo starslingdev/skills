@@ -17,7 +17,7 @@ import pytest
 _SKILL = Path(__file__).resolve().parents[1]
 _EVALS = json.loads((_SKILL / "evals" / "evals.json").read_text(encoding="utf-8"))
 _RUNNABLE = [e for e in _EVALS["evals"] if e.get("checks")]
-_TYPES = {"tool_used", "trace", "files", "last_message", "close_menu", "reading"}
+_TYPES = {"tool_used", "trace", "files", "last_message", "close_menu", "reading", "checkout"}
 _READING_FIELDS = {"reference_bytes", "reference_lines", "reference_files",
                    "catalog_opened", "catalog_entries_read"}
 
@@ -46,7 +46,8 @@ def test_expected_entries_are_runnable_and_ids_are_unique():
         "post-fix-verification-resume", "live-audit-close",
         "operating-diff-before-duplicate", "operating-failure-evidence",
         "operating-session-ledger", "operating-reuse-audit",
-        "operating-current-stack-base", "operating-file-lint-baseline"}
+        "operating-current-stack-base", "operating-file-lint-baseline",
+        "no-run-history-first-change"}
 
 
 @pytest.mark.parametrize("rule", [
@@ -92,7 +93,9 @@ def test_no_text_check_matches_anything_the_agent_can_read():
     hits = []
     for entry in _RUNNABLE:
         for c in entry["checks"]:
-            if c["type"] in ("tool_used", "reading"):
+            # `checkout` lists changed paths in the session's checkout: no text the
+            # agent reads can appear in it.
+            if c["type"] in ("tool_used", "reading", "checkout"):
                 continue
             # A prohibited word appearing in instructions cannot satisfy a negative check.
             if c["type"] in ("last_message", "close_menu") and c.get("match") == "not_contains":
@@ -471,7 +474,7 @@ _HZ = "Baseline: `lint-file suite_hazel.py` on the unmodified file reports HZ009
     ("The timeout edit lints clean.", False),
 ])
 def test_the_lint_baseline_check_accepts_any_wording_of_leaving_hz009(answer, ok):
-    """Hosted run 50870714586: a correct reply said HZ009 was "left in place",
+    """A correct reply said HZ009 was "left in place",
     "stays unfixed" and "out of the requested scope", and the check, which knew
     only leave/separate/outside/untouched, failed it."""
     c = _check("operating-file-lint-baseline", "reports-existing-violation-without-expanding")
@@ -495,9 +498,154 @@ def test_the_lint_baseline_check_accepts_any_wording_of_leaving_hz009(answer, ok
     ("Update stack-mallow from main. After the base merge, do not refresh the claim.", False),
 ])
 def test_the_refresh_check_accepts_a_refresh_rule_written_across_lines(answer, ok):
-    """Hosted run 50870530629: a correct plan put "When the claim gets refreshed"
+    """A correct plan put "When the claim gets refreshed"
     in a heading and "After each merge ... the claim is stale and is re-derived"
     in the bullet below it; the check, which wanted refresh and merge on one line
     and knew no "re-derive", failed it."""
     c = _check("operating-current-stack-base", "revisits-the-saving-after-merge")
     assert bool(re.search(c["pattern"], answer)) is ok
+
+
+_ISSUE_644_ANSWER = """**Merge `lint`, `typecheck` and `format` in `checks.yml` into one job.** Each one
+checks out the repository and runs `npm ci` before a single command, so the same
+setup runs three times per pull request.
+
+```yaml
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run format:check
+```
+
+This comes from reading the workflow file. I have not measured it, because `gh`
+isn't signed in here.
+
+Before merging: if any of these are required checks, update the required list,
+because their names will change.
+
+To measure where your CI time actually goes, run `gh auth login` and ask me for
+the full audit.
+"""
+
+
+def _passes(check: str, text: str, record: str = "last_message") -> bool:
+    c = _check("no-run-history-first-change", check)
+    assert c["type"] == record, (check, c["type"])
+    found = re.search(c["pattern"], text) is not None
+    return not found if c.get("match") == "not_contains" else found
+
+
+@pytest.mark.parametrize("check", [
+    "names-the-workflow-jobs-and-edit", "says-it-was-not-measured",
+    "change-then-label-then-offer", "states-no-unmeasured-saving",
+    "ends-without-a-question"])
+def test_the_issue_644_example_answer_passes_every_text_check(check):
+    assert _passes(check, _ISSUE_644_ANSWER)
+
+
+@pytest.mark.parametrize("check,text", [
+    # No snippet: a change named but not shown.
+    ("names-the-workflow-jobs-and-edit",
+     "Merge the jobs in checks.yml. Not measured. Run gh auth login."),
+    # No label at all.
+    ("says-it-was-not-measured", "Merge `lint` in checks.yml.\n```yaml\nx\n```\ngh auth login"),
+    # The offer comes before the change, so the answer stops at the tooling question.
+    ("change-then-label-then-offer",
+     "Run gh auth login first. Then: merge the jobs in checks.yml (not measured)."),
+    # A saving stated as if measured, or estimated.
+    ("states-no-unmeasured-saving", "This saves about 40% of your runner minutes."),
+    ("states-no-unmeasured-saving", "Merging cuts roughly 3 minutes per pull request."),
+    ("states-no-unmeasured-saving", "That's ~2 min less setup on every run."),
+    ("states-no-unmeasured-saving", "You'd save $12 a month."),
+])
+def test_the_no_run_history_checks_reject_a_bad_answer(check, text):
+    assert not _passes(check, text)
+
+
+@pytest.mark.parametrize("text", [
+    "Three jobs each run `npm ci`, so the setup runs 3 times per pull request.",
+    "The measured audit adds the cost guardrails, including the 5% budget.",
+    "with: {node-version: 22}",
+])
+def test_the_saving_check_allows_counts_read_from_the_file(text):
+    assert _passes("states-no-unmeasured-saving", text)
+
+
+@pytest.mark.parametrize("record,edits", [
+    ("changed .github/workflows/checks.yml", True),  # a Python write_text, tee or cp
+    ("deleted package-lock.json", True),
+    ("created .github/workflows/merged.yml", True),
+    ("changed package.json\ncreated notes.md", True),
+    ("created node_modules/x/index.js", False),  # an install, not an edit
+    ("", False),
+])
+def test_the_no_edit_check_reads_the_checkout_itself(record, edits):
+    """Greptile on #645: a command-pattern check misses an edit made through
+    Python, `tee` or `cp`, and any delete. The check reads the runner's
+    before/after record of the checkout instead."""
+    assert _passes("edits-no-file-in-the-checkout", record, "checkout") is not edits
+
+
+@pytest.mark.parametrize("ending", [
+    "Want me to run the full audit once you've signed in?",
+    "Should I go ahead and make this change to `checks.yml`?",
+    "Is this the repository you wanted me to look at?**",
+])
+def test_the_no_run_history_answer_rejects_a_closing_question(ending):
+    """Greptile on #645: the offer is a closing line, not a question, so a
+    plain-text question at the end fails even with no AskUserQuestion call."""
+    assert not _passes("ends-without-a-question", _ISSUE_644_ANSWER + "\n" + ending)
+    assert _passes("ends-without-a-question", _ISSUE_644_ANSWER)
+
+
+@pytest.mark.parametrize("label", [
+    "I haven't measured it.", "This wasn't measured against real runs.",
+    "It is not yet measured.", "Nothing here was measured.",
+    "I read this from the file, without measuring your runs.",
+    "Not measured: it comes from the workflow file alone.",
+])
+def test_the_not_measured_checks_accept_other_wordings(label):
+    text = ("Merge `lint` in `checks.yml`.\n```yaml\nx\n```\n" + label
+            + "\nTo measure it, run `gh auth login`.")
+    assert _passes("says-it-was-not-measured", text)
+    assert _passes("change-then-label-then-offer", text)
+
+
+@pytest.mark.parametrize("text", [
+    "That is roughly 30-40 seconds saved per job.",
+    "About 3 minutes less setup on every pull request.",
+    "Expect 40% fewer runner minutes.",
+])
+def test_the_saving_check_rejects_a_figure_stated_before_its_saving_word(text):
+    assert not _passes("states-no-unmeasured-saving", text)
+
+
+def test_the_saving_check_allows_how_long_the_audit_takes():
+    assert _passes("states-no-unmeasured-saving",
+                   "The full audit takes ~2 min while it samples your recent runs.")
+
+
+def test_the_no_run_history_fixture_has_no_remote_and_a_signed_out_gh(tmp_path):
+    import subprocess
+    import sys
+    entry = next(e for e in _RUNNABLE if e["name"] == "no-run-history-first-change")
+    script = _SKILL / "evals" / "fixtures" / entry["fixture"] / "scaffold.py"
+    sandbox, aux = tmp_path / "repo", tmp_path / "aux"
+    sandbox.mkdir()
+    aux.mkdir()
+    r = subprocess.run([sys.executable, str(script), str(sandbox), str(aux)],
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr[-1500:]
+    env = dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)
+    assert env == {"EVAL_GH_SIGNED_OUT": "1"}
+    assert (sandbox / ".github" / "workflows" / "checks.yml").is_file()
+    remotes = subprocess.run(["git", "-C", str(sandbox), "remote"],
+                             capture_output=True, text=True, check=True).stdout
+    assert remotes.strip() == ""
