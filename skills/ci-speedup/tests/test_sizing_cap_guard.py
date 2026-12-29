@@ -543,6 +543,9 @@ _MEASURED_EXEMPT = {
     # OPT117: no wall-clock saving (wc_p50 is None and wall_clock_unsized_reason is
     # set); its modeled runner-minute saving is bounded by cap_to_measured_compute.
     "OPT117",
+    # OPT125: runs that start after the merge, so wall_clock_p50_s is 0; its
+    # runner-minute figure is pinned in test_queue_tested_main_rerun.py.
+    "OPT125",
 }  # queue/advisory/bill-only
 
 
