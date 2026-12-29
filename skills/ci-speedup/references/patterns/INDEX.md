@@ -33,7 +33,7 @@ This order is also the compiled file's order; contributors see `README.md`.
 - OPT105 — Local Hook Work Is Repeated in Pull-Request CI (MEDIUM, data-driven) — measured PR steps repeat a resolved local-hook command
 - OPT113 — A Test Fixture Is Much Larger Than Its Contract Needs (MEDIUM, static) — test archives or hashes a full executable when bytes suffice
 ## Category 3 — Docker
-- OPT17 — Sleep-Based Container Readiness (MEDIUM, static) — sleep instead of healthchecks
+- OPT17 — Sleep-Based Container Readiness (MEDIUM, static) — fixed sleeps or slow service health probes
 - OPT18 — All Containers Started for Single-Service Tests (MEDIUM, static) — compose up starts every service
 - OPT19 — Test Source Sleep Dominance (includes Playwright `waitForTimeout`) (HIGH, static) — fixed sleeps / waitForTimeout in tests
 - OPT20 — Unpinned Docker Image Tags (LOW, static) — docker images on :latest
