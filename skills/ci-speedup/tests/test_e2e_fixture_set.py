@@ -2694,7 +2694,10 @@ def test_named_fixtures_exercise_their_defining_interactions(
         if check.skipped
     }
     assert "headline critical-path check is an actual recurring gate" not in restored_skips
-    assert "every data-driven finding carries a measured signal (no unsupported claims)" not in restored_skips
+    # The runner advisory gives way to the StarSling trial on this fixture's pole.
+    assert docs["path-partitioned-monorepo"]["opt81_withheld_by_gate"][
+        "a2_starsling_trial_is_suggested"] == 1
+    assert "**Also worth trying:**" in reports["path-partitioned-monorepo"]
     path_facts = docs["path-partitioned-monorepo"]["pr_critical_path"][
         "commit_wall_clock"]["facts"]
     assert all(

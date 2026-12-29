@@ -16981,9 +16981,8 @@ _OPT81_DOWNSIZE_PINNED_ROUTE_RE = _re.compile(
 _OPT81_COMPUTE_CATEGORIES = frozenset({"build", "test"})
 # A2: a dominant step whose NAME says it is waiting, sleeping or moving bytes is not
 # compute, whatever category the name also matched — more cores do not shorten it.
-_OPT81_NON_COMPUTE_STEP_RE = _re.compile(
-    r"\b(sleep|wait|waits|waiting|poll|polling|download|upload|fetch|pull|push|"
-    r"deploy|publish|curl|wget)\b", _re.I)
+# Shared with the StarSling trial suggestion.
+from runner_trial import NON_COMPUTE_STEP_RE as _OPT81_NON_COMPUTE_STEP_RE  # noqa: E402
 # A2 (d): any credited wall-clock saving on the pole (pre-start patterns and other
 # advisories aside) at or above this share of the job's p50 is a cheaper lever.
 # This is A2's own rule, not the structural router's suppression (which reads
@@ -17046,6 +17045,9 @@ _OPT81_VERDICT_GATES = frozenset({
     "a2_credited_lever_covers_the_pole",
     "a2_sharding_lever_on_the_pole",
     "a2_cache_lever_on_the_pole",
+    # The report suggests a trial on this job by itself (`runner_trial.trial_offers`),
+    # with no "last resort" condition.
+    "a2_starsling_trial_is_suggested",
 })
 
 # The runner-class taxonomy. Each row: (label regex, class, operating system).
@@ -37379,6 +37381,9 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     from runner_pricing import hosted_job
 
     findings_doc["repo_visibility"] = _derive_repo_visibility(repo_info)
+    # "Organization" / "User": StarSling runs jobs for organizations only.
+    _owner = (repo_info or {}).get("owner")
+    findings_doc["repo_owner_type"] = _owner.get("type") if isinstance(_owner, dict) else None
     findings_doc["runner_pricing_version"] = 1
     _opt98_rules: dict[str, Any] = {}
     required_checks = _fetch_required_checks(client, repo, default_branch, branch_rules=_opt98_rules)
@@ -41310,6 +41315,9 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     _o81_next = max((int(f["id"][1:]) for f in findings
                      if f.get("id", "").startswith("f") and f["id"][1:].isdigit()),
                     default=0)
+    from runner_trial import starsling_can_run, trial_offers
+
+    _trial_jobs = {(o["workflow_file"], o["job"]) for o in trial_offers(findings_doc)}
     for wf_path, jobs_per_run in jobs_per_run_by_wf.items():
         if not jobs_per_run:
             continue
@@ -41319,7 +41327,14 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             _opt81_multi_label_jobs, _o81_next,
             withheld=findings_doc.setdefault("opt81_withheld_by_gate", {}),
             withheld_candidates=findings_doc.setdefault(_OPT81_WITHHELD_DOC_KEY, []))
+        if any((wf_path, f["faster_runner"]["job"]) in _trial_jobs for f in new):
+            _o81_gates = findings_doc["opt81_withheld_by_gate"]
+            _o81_gates["a2_starsling_trial_is_suggested"] = (
+                _o81_gates.get("a2_starsling_trial_is_suggested", 0) + 1)
+            new = []
         for f in new:
+            f["faster_runner"]["starsling_can_run"] = starsling_can_run(
+                f["faster_runner"]["runner_label"], findings_doc)
             act = activity_by_wf.get(wf_path)
             if act is not None:
                 f["workflow_activity"] = act

@@ -38,7 +38,7 @@ REQUIRED_DECISIONS = {
     "go-fixed-wait-thresholds", "account-weekly-paired-minimum",
     "secondary-step-observations",
     "opt25-universal-housekeeping",
-    "runner-minute-budget", "raw-log-prefetch-window",
+    "runner-minute-budget", "starsling-trial-floors", "raw-log-prefetch-window",
     "default-cache-budget", "opt97-dense-lookback",
     "rest-quota-budget", "required-check-ladder",
 }

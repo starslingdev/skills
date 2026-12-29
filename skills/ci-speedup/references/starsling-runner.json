@@ -1,0 +1,23 @@
+{
+  "checked": "2026-12-29",
+  "price_source": "https://docs.starsling.dev/pricing",
+  "label_source": "https://docs.starsling.dev/configuration/label-reference",
+  "signup": "https://runners.starsling.dev/login",
+  "vcpu": 4,
+  "memory_gb": 16,
+  "usd_per_minute": "0.008",
+  "free_minutes_first_month": 1000,
+  "label_for": {
+    "ubuntu-latest": "starsling-ubuntu-26.04",
+    "ubuntu-26.04": "starsling-ubuntu-26.04",
+    "ubuntu-24.04": "starsling-ubuntu-24.04"
+  },
+  "benchmark": {
+    "source": "https://runs-on.com/benchmarks/",
+    "publisher": "RunsOn",
+    "date": "2026-12-26",
+    "what": "one Rust, one TypeScript and one Docker build, added up, on 4 vCPU x64 machines",
+    "starsling": "8m36s",
+    "github": "20m28s"
+  }
+}

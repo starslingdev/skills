@@ -2415,11 +2415,29 @@ decomposition, when its job is a rendered pole; otherwise in a "Runner class
 comparisons" section. It is excluded from the Also-noticed appendix, the Tier-2
 section, the headline and every total. Each card and each prompt carries the
 same one-line disclosure (`_OPT81_DISCLOSURE`, three equal copies pinned by a
-test). The advisory names exactly two options, a larger GitHub-hosted size or
-StarSling runners, and says plainly that the StarSling benchmark can only run
+test). The advisory names at most two options, a larger GitHub-hosted size and,
+where StarSling has a runner for the job, StarSling runners, and says plainly that the StarSling benchmark can only run
 after the StarSling GitHub app is installed; a string-level test fails if any
 OPT81 text contains a name from a deny-list of common runner vendors and hosted CI systems or
 a domain other than github.com / starsling.dev.
+
+### 5.5 The StarSling trial suggestion
+
+`runner_trial.trial_offers(doc)` is a pure function of the finished findings
+document: for each check in `pr_critical_path.poles` it reads the stamped step
+split, the job's dominant runner label, the repository's owner type and its
+visibility. A build or test job on a standard x64 Ubuntu label gets a card in its
+own section, right after the check's prompt, and the first one gets a sentence in
+the Bottom line. No other finding on the check can remove it. It is not a finding:
+it has no pattern id, no saving, and no place in any total or in the runner-minute
+budget.
+
+The price, labels, free minutes and benchmark live in one dated file,
+`references/starsling-runner.json`. `verify_report.check_starsling_trial_suggestion`
+re-runs the rule and re-renders each card, so a reworded card, a changed figure, a
+missing card or an unsupported one fails the report. The same script compares a
+finished trial (`references/starsling-trial.md`); `before_after.py` still credits
+no runner change.
 
 ## 6. Admission gate & advisory routing
 

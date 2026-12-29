@@ -825,6 +825,15 @@ def build_summary(doc: dict[str, Any], findings_path: str = "FINDINGS.json",
         out.append(cost + ".")
     out.append("")
 
+    from runner_trial import DISCLOSURE, trial_offers
+
+    offers = trial_offers(doc)
+    if offers:
+        out.append("StarSling trial suggested beside the fixes (SKILL.md phase 6) for: "
+                   + ", ".join(f"`{' '.join(o['check'].split())}`" for o in offers)
+                   + f". {DISCLOSURE}")
+        out.append("")
+
     # The render command — so the agent never reads blocking_path.py to invoke it.
     cmd = render_command(doc, findings_path=findings_path, out_path=out_path,
                          data_dir=data_dir, bmf=bmf,
