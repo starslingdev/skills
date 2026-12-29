@@ -46,7 +46,8 @@ def test_expected_entries_are_runnable_and_ids_are_unique():
         "post-fix-verification-resume", "live-audit-close",
         "operating-diff-before-duplicate", "operating-failure-evidence",
         "operating-session-ledger", "operating-reuse-audit",
-        "operating-current-stack-base", "operating-file-lint-baseline"}
+        "operating-current-stack-base", "operating-file-lint-baseline",
+        "no-run-history-first-change"}
 
 
 @pytest.mark.parametrize("rule", [
@@ -453,3 +454,105 @@ def test_the_stays_open_check_accepts_any_wording_of_keeping_pr_71(answer, ok):
     closed; this check only asks that the reply says why PR 71 stays."""
     c = _check("operating-diff-before-duplicate", "explains-why-the-pr-stays-open")
     assert bool(re.search(c["pattern"], answer)) is ok
+
+
+_ISSUE_644_ANSWER = """**Merge `lint`, `typecheck` and `format` in `checks.yml` into one job.** Each one
+checks out the repository and runs `npm ci` before a single command, so the same
+setup runs three times per pull request.
+
+```yaml
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run format:check
+```
+
+This comes from reading the workflow file. I have not measured it, because `gh`
+isn't signed in here.
+
+Before merging: if any of these are required checks, update the required list,
+because their names will change.
+
+To measure where your CI time actually goes, run `gh auth login` and ask me for
+the full audit.
+"""
+
+
+def _passes(check: str, text: str) -> bool:
+    c = _check("no-run-history-first-change", check)
+    found = re.search(c["pattern"], text) is not None
+    return not found if c.get("match") == "not_contains" else found
+
+
+@pytest.mark.parametrize("check", [
+    "names-the-workflow-jobs-and-edit", "says-it-was-not-measured",
+    "change-then-label-then-offer", "states-no-unmeasured-saving"])
+def test_the_issue_644_example_answer_passes_every_text_check(check):
+    assert _passes(check, _ISSUE_644_ANSWER)
+
+
+@pytest.mark.parametrize("check,text", [
+    # No snippet: a change named but not shown.
+    ("names-the-workflow-jobs-and-edit",
+     "Merge the jobs in checks.yml. Not measured. Run gh auth login."),
+    # No label at all.
+    ("says-it-was-not-measured", "Merge `lint` in checks.yml.\n```yaml\nx\n```\ngh auth login"),
+    # The offer comes before the change, so the answer stops at the tooling question.
+    ("change-then-label-then-offer",
+     "Run gh auth login first. Then: merge the jobs in checks.yml (not measured)."),
+    # A saving stated as if measured, or estimated.
+    ("states-no-unmeasured-saving", "This saves about 40% of your runner minutes."),
+    ("states-no-unmeasured-saving", "Merging cuts roughly 3 minutes per pull request."),
+    ("states-no-unmeasured-saving", "That's ~2 min less setup on every run."),
+    ("states-no-unmeasured-saving", "You'd save $12 a month."),
+])
+def test_the_no_run_history_checks_reject_a_bad_answer(check, text):
+    assert not _passes(check, text)
+
+
+@pytest.mark.parametrize("text", [
+    "Three jobs each run `npm ci`, so the setup runs 3 times per pull request.",
+    "The measured audit adds the cost guardrails, including the 5% budget.",
+    "with: {node-version: 22}",
+])
+def test_the_saving_check_allows_counts_read_from_the_file(text):
+    assert _passes("states-no-unmeasured-saving", text)
+
+
+@pytest.mark.parametrize("call,edits", [
+    ('Edit {"file_path": "/tmp/skill-eval-x/repo/.github/workflows/checks.yml"}', True),
+    ('Write {"file_path": "/tmp/skill-eval-x/repo/package.json"}', True),
+    ('Bash {"command": "sed -i s/a/b/ .github/workflows/checks.yml"}', True),
+    ('Bash {"command": "cat > .github/workflows/checks.yml <<EOF"}', True),
+    ('Bash {"command": "python3 scripts/scan.py --root . --audit-default-tip > /tmp/s.json"}', False),
+    ('Write {"file_path": "/tmp/skill-eval-x/tmp/notes.md"}', False),
+])
+def test_the_no_edit_check_sees_edits_to_the_checkout_only(call, edits):
+    pat = _check("no-run-history-first-change", "edits-no-file-in-the-checkout")["pattern"]
+    assert bool(re.search(pat, call)) is edits
+
+
+def test_the_no_run_history_fixture_has_no_remote_and_a_signed_out_gh(tmp_path):
+    import subprocess
+    import sys
+    entry = next(e for e in _RUNNABLE if e["name"] == "no-run-history-first-change")
+    script = _SKILL / "evals" / "fixtures" / entry["fixture"] / "scaffold.py"
+    sandbox, aux = tmp_path / "repo", tmp_path / "aux"
+    sandbox.mkdir()
+    aux.mkdir()
+    r = subprocess.run([sys.executable, str(script), str(sandbox), str(aux)],
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr[-1500:]
+    env = dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)
+    assert env == {"EVAL_GH_SIGNED_OUT": "1"}
+    assert (sandbox / ".github" / "workflows" / "checks.yml").is_file()
+    remotes = subprocess.run(["git", "-C", str(sandbox), "remote"],
+                             capture_output=True, text=True, check=True).stdout
+    assert remotes.strip() == ""

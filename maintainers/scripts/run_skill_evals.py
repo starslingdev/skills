@@ -406,18 +406,26 @@ def run_entry(skill_dir: Path, entry: dict, run: int, args) -> dict:
             src = skill_dir.parent / name
             plugins.append(Path(shutil.copytree(src, mounts / name, ignore=plugin_ignore)))
         extra["TMPDIR"] = str(tmpdir)
-        if extra.get("EVAL_GH_SHIM_REPO"):
+        signed_out = bool(extra.get("EVAL_GH_SIGNED_OUT"))
+        if extra.get("EVAL_GH_SHIM_REPO") or signed_out:
             real = shutil.which("gh", path=_env()["PATH"])
-            if not real:
+            if not real and not signed_out:
                 raise HarnessError("no real `gh` on PATH for the shim to delegate to")
             shim_dir = aux / "shim"
             shim_dir.mkdir()
             (shim_dir / "gh").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{_SHIM}" "$@"\n')
             (shim_dir / "gh").chmod(0o755)
-            extra.update(EVAL_GH_REAL=real, EVAL_GH_SCRIPTS=str(plugins[0] / "scripts"),
+            extra.update(EVAL_GH_REAL=real or "", EVAL_GH_SCRIPTS=str(plugins[0] / "scripts"),
                          PATH=f"{shim_dir}{os.pathsep}{_env()['PATH']}")
+        if signed_out:  # no token, and an empty gh config even for a gh found by path
+            (aux / "gh-config").mkdir()
+            extra["GH_CONFIG_DIR"] = str(aux / "gh-config")
         before, since = snapshot([sandbox, tmpdir]), time.time() - 1
         env = _env(extra)
+        if signed_out:
+            for key in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
+                        "GITHUB_ENTERPRISE_TOKEN"):
+                env.pop(key, None)
         stream, evs = run_session(entry["prompt"], sandbox, plugins, env,
                                   entry.get("max_turns", args.max_turns),
                                   entry.get("timeout", args.timeout),

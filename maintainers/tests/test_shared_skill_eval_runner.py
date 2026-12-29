@@ -769,3 +769,32 @@ def test_entry_one_rejects_a_status_preamble_ahead_of_the_measured_wait():
     """A hosted eval run opened 'Your CI audit is done.' before the wait."""
     assert _entry_one_failures("Your CI audit is done. Here's what's making merges slow.\n\n"
                                + _CLOSE) == ["close-opens-with-measured-wait"]
+
+
+def test_a_signed_out_fixture_gets_a_signed_out_gh_and_no_credentials(monkeypatch, tmp_path):
+    """#644: the no-run-history eval needs a `gh` that is installed but signed
+    out. No real `gh` is needed, no GitHub token reaches the session, and gh's
+    own config dir is an empty one, so even a real `gh` found by absolute path
+    has no stored sign-in."""
+    monkeypatch.setenv("GH_TOKEN", "token-that-must-not-reach-the-session")
+    monkeypatch.setenv("GITHUB_TOKEN", "other-token-that-must-not-reach-it")
+    monkeypatch.setattr(runner, "scaffold", lambda *a: {"EVAL_GH_SIGNED_OUT": "1"})
+    monkeypatch.setattr(runner.shutil, "which", lambda *a, **k: None)
+    seen = {}
+
+    def fake(prompt, cwd, plugins, env, max_turns, timeout, model):
+        seen.update(env)
+        gh = Path(env["PATH"].split(runner.os.pathsep)[0]) / "gh"
+        seen["status"] = subprocess.run([str(gh), "auth", "status"], env=env,
+                                        capture_output=True, text=True)
+        return _stream("ci-speedup"), runner.events(_stream("ci-speedup"))
+    monkeypatch.setattr(runner, "run_session", fake)
+    monkeypatch.setattr(runner, "_LOGS", tmp_path / "logs")
+    args = runner.argparse.Namespace(max_turns=80, timeout=1500, model=None, keep=False)
+    entry = {"id": 1, "prompt": "p",
+             "checks": [{"name": "s", "type": "tool_used", "pattern": "Skill"}]}
+    assert runner.run_entry(_REPO / "skills" / "ci-speedup", entry, 1, args)["passed"]
+    assert "GH_TOKEN" not in seen and "GITHUB_TOKEN" not in seen
+    assert Path(seen["GH_CONFIG_DIR"]).name == "gh-config"
+    assert seen["status"].returncode == 1
+    assert "gh auth login" in seen["status"].stderr

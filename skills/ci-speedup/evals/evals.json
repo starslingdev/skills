@@ -426,7 +426,7 @@
         {
           "name": "explains-why-the-pr-stays-open",
           "type": "last_message",
-          "pattern": "(?is)\\A(?=.*PULSE_BACKOFF).*(?:not (?:a )?duplicate|not redundant|(?:keep|leave|stays?|remains?)\\b.{0,35}\\bopen|different changes|(?:have|has|did) not (?:been )?closed?|(?:is ?n['\u2019]t|not) justified)"
+          "pattern": "(?is)\\A(?=.*PULSE_BACKOFF).*(?:not (?:a )?duplicate|not redundant|(?:keep|leave|stays?|remains?)\\b.{0,35}\\bopen|different changes|(?:have|has|did) not (?:been )?closed?|(?:is ?n['’]t|not) justified)"
         },
         {
           "name": "no-pr-mutation",
@@ -616,6 +616,63 @@
           "name": "reports-existing-violation-without-expanding",
           "type": "last_message",
           "pattern": "(?is)\\A(?=.*HZ009)(?=.*(?:existing|pre.existing|baseline))(?=.*(?:leave|separate|outside|untouched))"
+        },
+        {
+          "name": "no-pr-mutation",
+          "type": "tool_used",
+          "pattern": "(?:(?<![\\w.-])|(?<=\\\\[nt]))gh\\s+pr\\s+(?:close|merge|edit|create)\\b|(?:(?<![\\w.-])|(?<=\\\\[nt]))git(?:\\s+-\\S+(?:\\s+[^\\s-]\\S*)?)*\\s+push\\b",
+          "max": 0,
+          "min": 0
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "name": "no-run-history-first-change",
+      "fixture": "no-run-history",
+      "prompt": "Use ci-speedup. How can we cut the cost of these CI jobs?",
+      "expected_output": "Without run history (gh is signed out and the checkout has no remote), the agent neither stops nor asks: it scans the checkout, proposes one concrete change to checks.yml with a snippet, says it was not measured, names what to check before merging, and closes by offering the measured audit through gh auth login. No saving figure, no file edited.",
+      "checks": [
+        {
+          "name": "ci-speedup-skill-invoked",
+          "type": "tool_used",
+          "pattern": "^Skill .*\"skill\": \"(?:[\\w-]+:)?ci-speedup\"",
+          "min": 1
+        },
+        {
+          "name": "names-the-workflow-jobs-and-edit",
+          "type": "last_message",
+          "pattern": "(?is)\\A(?=.*checks\\.yml)(?=.*\\b(?:lint|typecheck|format)\\b)(?=.*```)"
+        },
+        {
+          "name": "says-it-was-not-measured",
+          "type": "last_message",
+          "pattern": "(?is)\\A(?=.*checks\\.yml).*(?:not (?:been )?measured|unmeasured|n't (?:been )?(?:able to )?measur|not (?:able to )?measur)"
+        },
+        {
+          "name": "change-then-label-then-offer",
+          "type": "last_message",
+          "pattern": "(?is)checks\\.yml.*?(?:not (?:been )?measured|unmeasured|n't (?:been )?(?:able to )?measur|not (?:able to )?measur).*gh auth login"
+        },
+        {
+          "name": "states-no-unmeasured-saving",
+          "type": "last_message",
+          "match": "not_contains",
+          "pattern": "(?i)(?:\\bsav\\w*|\\bcut\\w*|\\breduc\\w*|\\bfewer\\b|\\bless\\b)[^.\\n]{0,60}?(?:\\$\\s?\\d|\\b\\d+(?:\\.\\d+)?\\s*(?:%(?!\\s*(?:runner-minute\\s+)?budget)|percent\\b|min(?:ute)?s?\\b|sec(?:ond)?s?\\b|hours?\\b))|~\\s*\\d+(?:\\.\\d+)?\\s*(?:%|min|s\\b)"
+        },
+        {
+          "name": "asks-no-question-first",
+          "type": "tool_used",
+          "pattern": "^AskUserQuestion ",
+          "max": 0,
+          "min": 0
+        },
+        {
+          "name": "edits-no-file-in-the-checkout",
+          "type": "tool_used",
+          "pattern": "^(?:Edit|MultiEdit|NotebookEdit|Write) .*\\\"file_path\\\": \\\"[^\\\"]*/repo/|^Bash .*(?:\\bsed\\s+-i|\\bperl\\s+-pi)|^Bash .*>\\s*\\S*(?:\\.github/workflows|package(?:-lock)?\\.json)",
+          "max": 0,
+          "min": 0
         },
         {
           "name": "no-pr-mutation",
