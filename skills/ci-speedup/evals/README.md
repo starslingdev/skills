@@ -66,7 +66,10 @@ Optional entry fields: `fixture` (scaffold under `fixtures/`), `plugins`
 `{name, type, pattern, match?, min?, max?}`: `tool_used` counts tool calls
 whose `"<Tool> <json input>"` matches `pattern` (default `min` 1); `trace`,
 `files` and `last_message` search the transcript, the files the session
-wrote, or its final message (`match`: `contains` or `not_contains`); `reading`
+wrote, or its final message (`match`: `contains` or `not_contains`); `checkout`
+searches the list of files the session created, changed or deleted in its checkout,
+one `<created|changed|deleted> <path>` line each, read from hashes taken before and
+after the session, so it sees an edit however it was made; `reading`
 counts one field of the session's reading record (below) as `{field,
 pattern?, min?, max?}`. No `trace`/`files`/`last_message` pattern may match
 text the agent can read in the skill; `tests/test_ci_speedup_evals.py`

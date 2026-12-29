@@ -798,3 +798,36 @@ def test_a_signed_out_fixture_gets_a_signed_out_gh_and_no_credentials(monkeypatc
     assert Path(seen["GH_CONFIG_DIR"]).name == "gh-config"
     assert seen["status"].returncode == 1
     assert "gh auth login" in seen["status"].stderr
+
+
+def test_checkout_changes_sees_an_edit_made_any_way_and_a_delete(tmp_path):
+    """The no-run-history eval must see an edit to the checkout however it was
+    made: a Python `write_text`, `tee`, `cp` or a delete matches no command
+    pattern, so the record is read from before/after hashes of the checkout."""
+    root = tmp_path / "repo"
+    (root / ".github" / "workflows").mkdir(parents=True)
+    (root / ".git").mkdir()
+    (root / ".github" / "workflows" / "checks.yml").write_text("a")
+    (root / "package.json").write_text("{}")
+    (root / "same.txt").write_text("same")
+    before = runner.snapshot([root, tmp_path / "scratch"])
+    (root / ".github" / "workflows" / "checks.yml").write_text("b")
+    (root / "package.json").unlink()
+    (root / "notes.md").write_text("n")
+    (root / ".git" / "index").write_text("git's own")
+    assert runner.checkout_changes(root, before).splitlines() == [
+        "changed .github/workflows/checks.yml", "created notes.md", "deleted package.json"]
+
+
+def test_an_untouched_checkout_has_an_empty_checkout_record(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "a.txt").write_text("a")
+    assert runner.checkout_changes(root, runner.snapshot([root])) == ""
+
+
+def test_a_checkout_check_reads_the_checkout_record():
+    check = [{"name": "c", "type": "checkout", "match": "not_contains",
+              "pattern": "(?m)^(?:changed|deleted) "}]
+    assert runner.apply_checks(check, {"checkout": ""}) == [("c", True, "absent")]
+    assert runner.apply_checks(check, {"checkout": "changed a.yml"}) == [("c", False, "PRESENT")]

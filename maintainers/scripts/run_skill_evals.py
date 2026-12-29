@@ -65,7 +65,8 @@ import eval_reading  # noqa: E402  (reading accounting lives in its own module)
 _RESULTS = _REPO / "skill-eval-results"
 _LOGS = _REPO / "skill-eval-logs"
 _SHIM = Path(__file__).resolve().parent / "eval_gh_shim.py"
-_CHECK_TYPES = ("tool_used", "trace", "files", "last_message", "close_menu", "reading")
+_CHECK_TYPES = ("tool_used", "trace", "files", "last_message", "close_menu", "reading",
+                "checkout")
 _MAX_FILE = 4 * 1024 * 1024
 _FINAL_MESSAGE_LIMIT = 8192  # characters, after masking
 _PEM_KEY_BLOCK = re.compile(r"(?s)-----BEGIN ([A-Z ]*PRIVATE KEY)-----.*?(?:-----END \1-----|\Z)")
@@ -251,6 +252,22 @@ def snapshot(roots: list[Path]) -> dict[str, str]:
     return {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in _files(roots)}
 
 
+def checkout_changes(root: Path, before: dict) -> str:
+    """One line per file under `root`, the session's checkout (`.git` aside),
+    that the session created, changed or deleted: `<created|changed|deleted>
+    <path relative to root>`, sorted by path. Read from before/after hashes,
+    not from the tool calls, so an edit made any way at all (a Python write,
+    `tee`, `cp`, a delete) is seen."""
+    now = snapshot([root])
+    prefix = str(root) + os.sep
+    was = {k: v for k, v in before.items() if k.startswith(prefix)}
+    lines = [("created" if k not in was else "changed", k) for k, v in now.items()
+             if was.get(k) != v]
+    lines += [("deleted", k) for k in was if k not in now]
+    return "\n".join(f"{kind} {Path(k).relative_to(root).as_posix()}"
+                     for kind, k in sorted(lines, key=lambda kv: kv[1]))
+
+
 def files_written(roots: list[Path], before: dict, calls: list[str], since: float) -> str:
     """Every file the session created or changed under `roots`, plus any `.md`
     at an absolute path one of its Bash commands names, or a Write / Edit /
@@ -288,7 +305,7 @@ def required_files(files: str, files_require: str) -> list[tuple[str, str]]:
 
 def apply_checks(checks: list[dict], rec: dict,
                  files_require: str | None = None) -> list[tuple[str, bool, str]]:
-    """(name, passed, detail) per check. `rec` holds the four records.
+    """(name, passed, detail) per check. `rec` holds the session's records.
     `files_require` (an entry field) names, as a regex, the file a `files`
     check reads, and the check then reads only that file: when none is
     collected, or one is empty, a `files` check is a harness error, so scratch
@@ -436,6 +453,7 @@ def run_entry(skill_dir: Path, entry: dict, run: int, args) -> dict:
         rec = {"tool_used": calls, "trace": transcript(evs),
                "last_message": final, "close_menu": close_menu(evs, final),
                "files": files_written([sandbox, tmpdir], before, calls, since),
+               "checkout": checkout_changes(sandbox, before),
                "reading": eval_reading.summarize(evs, skill_dir.name,
                                                  eval_reading.reference_names(skill_dir),
                                                  time.time() - since - 1, str(plugins[0]))}

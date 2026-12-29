@@ -17,7 +17,7 @@ import pytest
 _SKILL = Path(__file__).resolve().parents[1]
 _EVALS = json.loads((_SKILL / "evals" / "evals.json").read_text(encoding="utf-8"))
 _RUNNABLE = [e for e in _EVALS["evals"] if e.get("checks")]
-_TYPES = {"tool_used", "trace", "files", "last_message", "close_menu", "reading"}
+_TYPES = {"tool_used", "trace", "files", "last_message", "close_menu", "reading", "checkout"}
 _READING_FIELDS = {"reference_bytes", "reference_lines", "reference_files",
                    "catalog_opened", "catalog_entries_read"}
 
@@ -93,7 +93,9 @@ def test_no_text_check_matches_anything_the_agent_can_read():
     hits = []
     for entry in _RUNNABLE:
         for c in entry["checks"]:
-            if c["type"] in ("tool_used", "reading"):
+            # `checkout` lists changed paths in the session's checkout: no text the
+            # agent reads can appear in it.
+            if c["type"] in ("tool_used", "reading", "checkout"):
                 continue
             # A prohibited word appearing in instructions cannot satisfy a negative check.
             if c["type"] in ("last_message", "close_menu") and c.get("match") == "not_contains":
@@ -485,15 +487,17 @@ the full audit.
 """
 
 
-def _passes(check: str, text: str) -> bool:
+def _passes(check: str, text: str, record: str = "last_message") -> bool:
     c = _check("no-run-history-first-change", check)
+    assert c["type"] == record, (check, c["type"])
     found = re.search(c["pattern"], text) is not None
     return not found if c.get("match") == "not_contains" else found
 
 
 @pytest.mark.parametrize("check", [
     "names-the-workflow-jobs-and-edit", "says-it-was-not-measured",
-    "change-then-label-then-offer", "states-no-unmeasured-saving"])
+    "change-then-label-then-offer", "states-no-unmeasured-saving",
+    "ends-without-a-question"])
 def test_the_issue_644_example_answer_passes_every_text_check(check):
     assert _passes(check, _ISSUE_644_ANSWER)
 
@@ -526,17 +530,58 @@ def test_the_saving_check_allows_counts_read_from_the_file(text):
     assert _passes("states-no-unmeasured-saving", text)
 
 
-@pytest.mark.parametrize("call,edits", [
-    ('Edit {"file_path": "/tmp/skill-eval-x/repo/.github/workflows/checks.yml"}', True),
-    ('Write {"file_path": "/tmp/skill-eval-x/repo/package.json"}', True),
-    ('Bash {"command": "sed -i s/a/b/ .github/workflows/checks.yml"}', True),
-    ('Bash {"command": "cat > .github/workflows/checks.yml <<EOF"}', True),
-    ('Bash {"command": "python3 scripts/scan.py --root . --audit-default-tip > /tmp/s.json"}', False),
-    ('Write {"file_path": "/tmp/skill-eval-x/tmp/notes.md"}', False),
+@pytest.mark.parametrize("record,edits", [
+    ("changed .github/workflows/checks.yml", True),  # a Python write_text, tee or cp
+    ("deleted package-lock.json", True),
+    ("created .github/workflows/merged.yml", True),
+    ("changed package.json\ncreated notes.md", True),
+    ("created node_modules/x/index.js", False),  # an install, not an edit
+    ("", False),
 ])
-def test_the_no_edit_check_sees_edits_to_the_checkout_only(call, edits):
-    pat = _check("no-run-history-first-change", "edits-no-file-in-the-checkout")["pattern"]
-    assert bool(re.search(pat, call)) is edits
+def test_the_no_edit_check_reads_the_checkout_itself(record, edits):
+    """Greptile on #645: a command-pattern check misses an edit made through
+    Python, `tee` or `cp`, and any delete. The check reads the runner's
+    before/after record of the checkout instead."""
+    assert _passes("edits-no-file-in-the-checkout", record, "checkout") is not edits
+
+
+@pytest.mark.parametrize("ending", [
+    "Want me to run the full audit once you've signed in?",
+    "Should I go ahead and make this change to `checks.yml`?",
+    "Is this the repository you wanted me to look at?**",
+])
+def test_the_no_run_history_answer_rejects_a_closing_question(ending):
+    """Greptile on #645: the offer is a closing line, not a question, so a
+    plain-text question at the end fails even with no AskUserQuestion call."""
+    assert not _passes("ends-without-a-question", _ISSUE_644_ANSWER + "\n" + ending)
+    assert _passes("ends-without-a-question", _ISSUE_644_ANSWER)
+
+
+@pytest.mark.parametrize("label", [
+    "I haven't measured it.", "This wasn't measured against real runs.",
+    "It is not yet measured.", "Nothing here was measured.",
+    "I read this from the file, without measuring your runs.",
+    "Not measured: it comes from the workflow file alone.",
+])
+def test_the_not_measured_checks_accept_other_wordings(label):
+    text = ("Merge `lint` in `checks.yml`.\n```yaml\nx\n```\n" + label
+            + "\nTo measure it, run `gh auth login`.")
+    assert _passes("says-it-was-not-measured", text)
+    assert _passes("change-then-label-then-offer", text)
+
+
+@pytest.mark.parametrize("text", [
+    "That is roughly 30-40 seconds saved per job.",
+    "About 3 minutes less setup on every pull request.",
+    "Expect 40% fewer runner minutes.",
+])
+def test_the_saving_check_rejects_a_figure_stated_before_its_saving_word(text):
+    assert not _passes("states-no-unmeasured-saving", text)
+
+
+def test_the_saving_check_allows_how_long_the_audit_takes():
+    assert _passes("states-no-unmeasured-saving",
+                   "The full audit takes ~2 min while it samples your recent runs.")
 
 
 def test_the_no_run_history_fixture_has_no_remote_and_a_signed_out_gh(tmp_path):
