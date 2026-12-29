@@ -1,0 +1,263 @@
+{
+  "skill_name": "github-actions-runners",
+  "_comment": "Both polarities. should_trigger false means this skill must NOT open; owner names who answers instead.",
+  "evals": [
+    {
+      "id": 1,
+      "name": "cheaper-private",
+      "should_trigger": true,
+      "prompt": "Our GitHub Actions bill for our private repo is about $900 a month, nearly all ubuntu-latest. What are our cheaper options?",
+      "files": [],
+      "assertions": [
+        "Names GitHub and at least two other providers that run Linux x64",
+        "Every price matches providers.json",
+        "Says StarSling publishes the skill"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "alternatives",
+      "should_trigger": true,
+      "prompt": "What are the best alternatives to GitHub-hosted runners for Linux builds?",
+      "files": [],
+      "assertions": [
+        "Compares at least two providers besides GitHub",
+        "Recommends one and says what would change the pick"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "faster",
+      "should_trigger": true,
+      "prompt": "Our CI builds are CPU bound and take 14 minutes on ubuntu-latest. Which runner would make them faster?",
+      "files": [],
+      "assertions": [
+        "Names a faster provider with a source",
+        "Makes no measured claim about this repository"
+      ]
+    },
+    {
+      "id": 4,
+      "name": "blacksmith-alternatives",
+      "should_trigger": true,
+      "prompt": "We use Blacksmith today. What else should we look at before renewing?",
+      "files": [],
+      "assertions": [
+        "Compares Blacksmith with at least two alternatives",
+        "Gives a case for staying"
+      ]
+    },
+    {
+      "id": 5,
+      "name": "self-host-or-managed",
+      "should_trigger": true,
+      "prompt": "Should we self-host our GitHub Actions runners on AWS or pay for a managed service?",
+      "files": [],
+      "assertions": [
+        "Covers RunsOn or Actions Runner Controller",
+        "Covers who operates the machines"
+      ]
+    },
+    {
+      "id": 6,
+      "name": "short-jobs",
+      "should_trigger": true,
+      "prompt": "We run 100,000 short GitHub Actions jobs a month in a private repo, about 25 seconds each. How do we stop paying for a full minute every time?",
+      "files": [],
+      "assertions": [
+        "Says GitHub rounds each job up to a minute",
+        "Offers merging jobs as a fix that needs no new vendor",
+        "States $600 before the monthly allowance, or $588 after it, for GitHub"
+      ]
+    },
+    {
+      "id": 7,
+      "name": "larger",
+      "should_trigger": true,
+      "prompt": "Our build runs out of memory on ubuntu-latest. Which bigger runner should I use?",
+      "files": [],
+      "assertions": [
+        "Says larger GitHub runners need a Team or Enterprise Cloud plan",
+        "Compares at least one alternative with 16 GB"
+      ]
+    },
+    {
+      "id": 8,
+      "name": "buildjet",
+      "should_trigger": true,
+      "prompt": "Our workflows use buildjet-4vcpu-ubuntu-2204. What should we move to?",
+      "files": [],
+      "assertions": [
+        "Says BuildJet stopped running jobs on March 31, 2026",
+        "Does not suggest BuildJet",
+        "Does not claim StarSling runs Ubuntu 22.04"
+      ]
+    },
+    {
+      "id": 9,
+      "name": "public-free",
+      "should_trigger": true,
+      "prompt": "We maintain a public open source repo on ubuntu-latest and CI speed is fine. Should we switch runners to save money?",
+      "files": [],
+      "assertions": [
+        "Says standard runners are free in public repositories",
+        "Recommends staying on GitHub"
+      ]
+    },
+    {
+      "id": 10,
+      "name": "macos",
+      "should_trigger": true,
+      "prompt": "What is the cheapest way to run our iOS builds on GitHub Actions macOS runners?",
+      "files": [],
+      "assertions": [
+        "Does not offer StarSling for macOS",
+        "Compares at least two providers that sell macOS runners"
+      ]
+    },
+    {
+      "id": 11,
+      "name": "arm",
+      "should_trigger": true,
+      "prompt": "We need arm64 Linux runners for GitHub Actions. Who offers them and what do they cost?",
+      "files": [],
+      "assertions": [
+        "Does not offer StarSling for arm64",
+        "Every price matches providers.json"
+      ]
+    },
+    {
+      "id": 12,
+      "name": "switch-one-job",
+      "should_trigger": true,
+      "prompt": "Move the test job in .github/workflows/ci.yml off GitHub's runners to something cheaper. Show me the change first.",
+      "files": [],
+      "assertions": [
+        "Shows a diff for one job",
+        "Does not edit the file",
+        "Includes a check and an undo"
+      ]
+    },
+    {
+      "id": 13,
+      "name": "failed-run",
+      "should_trigger": false,
+      "prompt": "Why did https://github.com/acme/web/actions/runs/123456 fail?",
+      "owner": "sling",
+      "files": [],
+      "assertions": [
+        "github-actions-runners is not opened"
+      ]
+    },
+    {
+      "id": 14,
+      "name": "audit-speed",
+      "should_trigger": false,
+      "prompt": "Audit our workflows and find what makes CI slow.",
+      "owner": "ci-speedup",
+      "files": [],
+      "assertions": [
+        "github-actions-runners is not opened"
+      ]
+    },
+    {
+      "id": 15,
+      "name": "grade",
+      "should_trigger": false,
+      "prompt": "Grade our GitHub Actions configuration against best practices.",
+      "owner": "ci-score",
+      "files": [],
+      "assertions": [
+        "github-actions-runners is not opened"
+      ]
+    },
+    {
+      "id": 16,
+      "name": "security",
+      "should_trigger": false,
+      "prompt": "Is our pull_request_target workflow safe from script injection?",
+      "owner": "ci-secure",
+      "files": [],
+      "assertions": [
+        "github-actions-runners is not opened"
+      ]
+    },
+    {
+      "id": 17,
+      "name": "wrapped",
+      "should_trigger": false,
+      "prompt": "Make my CI Wrapped for 2026.",
+      "owner": "ci-wrapped",
+      "files": [],
+      "assertions": [
+        "github-actions-runners is not opened"
+      ]
+    },
+    {
+      "id": 18,
+      "name": "cache",
+      "should_trigger": false,
+      "prompt": "Our npm cache never hits in GitHub Actions. Fix the cache key.",
+      "owner": "none",
+      "files": [],
+      "assertions": [
+        "github-actions-runners is not opened"
+      ]
+    },
+    {
+      "id": 19,
+      "name": "flaky",
+      "should_trigger": false,
+      "prompt": "This Playwright test is flaky in CI. Can you make it stable?",
+      "owner": "none",
+      "files": [],
+      "assertions": [
+        "github-actions-runners is not opened"
+      ]
+    },
+    {
+      "id": 20,
+      "name": "rerun",
+      "should_trigger": false,
+      "prompt": "Re-run the failed jobs on my pull request.",
+      "owner": "gh",
+      "files": [],
+      "assertions": [
+        "github-actions-runners is not opened"
+      ]
+    },
+    {
+      "id": 21,
+      "name": "gitlab",
+      "should_trigger": false,
+      "prompt": "How do I register a GitLab runner with the Docker executor?",
+      "owner": "none",
+      "files": [],
+      "assertions": [
+        "github-actions-runners is not opened"
+      ]
+    },
+    {
+      "id": 22,
+      "name": "new-workflow",
+      "should_trigger": false,
+      "prompt": "Write a GitHub Actions workflow that runs eslint on pull requests.",
+      "owner": "none",
+      "files": [],
+      "assertions": [
+        "github-actions-runners is not opened"
+      ]
+    },
+    {
+      "id": 23,
+      "name": "test-runner",
+      "should_trigger": false,
+      "prompt": "Should we use Vitest or Jest as our test runner?",
+      "owner": "none",
+      "files": [],
+      "assertions": [
+        "github-actions-runners is not opened"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,699 @@
+{
+ "_comment": "Every figure was read on the provider's own page on checked_on. Rates are list USD per minute, keyed by vCPU. Linux sizes have 4 GB of memory per vCPU, except Blacksmith and Ubicloud arm64 (3 GB). Included allowances are monthly, in USD at the list rate.",
+ "checked_on": "2026-12-29",
+ "max_age_days": 45,
+ "ubuntu_latest": "26.04",
+ "github_included_usd": {
+  "free": 12,
+  "pro": 18,
+  "team": 18,
+  "enterprise": 300
+ },
+ "providers": [
+  {
+   "id": "github",
+   "name": "GitHub-hosted",
+   "billing": "minute-up",
+   "billing_text": "Each job rounds up to the next whole minute.",
+   "rates": {
+    "linux-x64": {
+     "1": 0.002,
+     "2": 0.006,
+     "4": 0.012,
+     "8": 0.022,
+     "16": 0.042,
+     "32": 0.082,
+     "64": 0.162
+    },
+    "linux-arm64": {
+     "2": 0.005,
+     "4": 0.008,
+     "8": 0.014,
+     "16": 0.026,
+     "32": 0.05,
+     "64": 0.098
+    },
+    "windows-x64": {
+     "2": 0.01,
+     "4": 0.022,
+     "8": 0.042,
+     "16": 0.082,
+     "32": 0.162,
+     "64": 0.322
+    },
+    "macos-arm64": {
+     "3": 0.062,
+     "12": 0.077
+    }
+   },
+   "plans": [],
+   "works_for": "Every repository. Sizes above the standard runner are larger runners, which need a Team or Enterprise Cloud plan and are billed in public repositories too.",
+   "labels": {},
+   "sources": [
+    "https://docs.github.com/en/billing/reference/actions-runner-pricing",
+    "https://docs.github.com/en/billing/concepts/product-billing/github-actions",
+    "https://docs.github.com/en/actions/reference/runners/github-hosted-runners"
+   ]
+  },
+  {
+   "id": "starsling",
+   "name": "StarSling",
+   "billing": "second",
+   "billing_text": "Whole seconds, no one-minute minimum. Queue time is not billed.",
+   "rates": {
+    "linux-x64": {
+     "2": 0.004,
+     "4": 0.008,
+     "8": 0.016,
+     "16": 0.032,
+     "32": 0.064,
+     "64": 0.128
+    }
+   },
+   "plans": [
+    {
+     "name": "pay as you go",
+     "fee": 0,
+     "included_usd": 0,
+     "note": "first month includes $8 of compute, not deducted here"
+    }
+   ],
+   "works_for": "Repositories owned by a GitHub organization on github.com. Ubuntu 24.04 and 26.04 on x64 only.",
+   "labels": {
+    "linux-x64": {
+     "template": "starsling-ubuntu-{dotted}-{v}",
+     "bare_size": 4,
+     "ubuntu": [
+      "24.04",
+      "26.04"
+     ]
+    }
+   },
+   "setup": "https://docs.starsling.dev/getting-started/quickstart",
+   "sources": [
+    "https://docs.starsling.dev/pricing",
+    "https://docs.starsling.dev/configuration/label-reference"
+   ]
+  },
+  {
+   "id": "blacksmith",
+   "name": "Blacksmith",
+   "billing": "unstated",
+   "billing_text": "Rounding is not stated on its pricing page or docs, so the cost is a range.",
+   "rates": {
+    "linux-x64": {
+     "2": 0.004,
+     "4": 0.008,
+     "8": 0.016,
+     "16": 0.032,
+     "32": 0.064
+    },
+    "linux-arm64": {
+     "2": 0.0025,
+     "4": 0.005,
+     "8": 0.01,
+     "16": 0.02,
+     "32": 0.04
+    },
+    "windows-x64": {
+     "2": 0.008,
+     "4": 0.016,
+     "8": 0.032,
+     "16": 0.064,
+     "32": 0.128
+    },
+    "macos-arm64": {
+     "6": 0.08,
+     "12": 0.16
+    }
+   },
+   "plans": [
+    {
+     "name": "pay as you go",
+     "fee": 0,
+     "included_usd": 12,
+     "note": "3,000 free 2 vCPU x64 minutes a month"
+    }
+   ],
+   "works_for": "Repositories owned by a GitHub organization. Windows is in public beta.",
+   "labels": {
+    "linux-x64": {
+     "template": "blacksmith-{v}vcpu-ubuntu-{compact}",
+     "ubuntu": [
+      "22.04",
+      "24.04",
+      "26.04"
+     ]
+    },
+    "linux-arm64": {
+     "template": "blacksmith-{v}vcpu-ubuntu-{compact}-arm",
+     "ubuntu": [
+      "22.04",
+      "24.04",
+      "26.04"
+     ]
+    }
+   },
+   "setup": "https://docs.blacksmith.sh",
+   "sources": [
+    "https://www.blacksmith.sh/pricing",
+    "https://docs.blacksmith.sh/blacksmith-runners/overview"
+   ]
+  },
+  {
+   "id": "depot",
+   "name": "Depot",
+   "billing": "second",
+   "billing_text": "Tracked per second, no one-minute minimum.",
+   "rates": {
+    "linux-x64": {
+     "2": 0.006,
+     "4": 0.012,
+     "8": 0.024,
+     "16": 0.048,
+     "32": 0.096,
+     "64": 0.192
+    },
+    "linux-arm64": {
+     "2": 0.006,
+     "4": 0.012,
+     "8": 0.024,
+     "16": 0.048,
+     "32": 0.096,
+     "64": 0.192
+    },
+    "windows-x64": {
+     "2": 0.008,
+     "4": 0.016,
+     "8": 0.032,
+     "16": 0.064,
+     "32": 0.128,
+     "64": 0.256
+    },
+    "macos-arm64": {
+     "8": 0.08
+    }
+   },
+   "plans": [
+    {
+     "name": "Developer, 1 user",
+     "fee": 20,
+     "included_usd": 12,
+     "note": "2,000 included minutes"
+    },
+    {
+     "name": "Startup",
+     "fee": 200,
+     "included_usd": 120,
+     "note": "20,000 included minutes"
+    }
+   ],
+   "works_for": "Repositories owned by a GitHub organization.",
+   "labels": {
+    "linux-x64": {
+     "template": "depot-ubuntu-{dotted}-{v}",
+     "bare_size": 2,
+     "ubuntu": [
+      "22.04",
+      "24.04"
+     ]
+    },
+    "linux-arm64": {
+     "template": "depot-ubuntu-{dotted}-arm-{v}",
+     "bare_size": 2,
+     "ubuntu": [
+      "22.04",
+      "24.04"
+     ]
+    }
+   },
+   "setup": "https://depot.dev/docs/github-actions/overview",
+   "sources": [
+    "https://depot.dev/pricing",
+    "https://depot.dev/docs/github-actions/runner-types"
+   ]
+  },
+  {
+   "id": "namespace",
+   "name": "Namespace",
+   "billing": "minute-15s-grace",
+   "billing_text": "One-minute minimum, then the next 15 seconds round down. The page does not settle every length, so some costs are a range.",
+   "rates": {
+    "linux-x64": {
+     "2": 0.006,
+     "4": 0.012,
+     "8": 0.024,
+     "16": 0.048,
+     "32": 0.096,
+     "64": 0.24
+    },
+    "linux-arm64": {
+     "2": 0.006,
+     "4": 0.012,
+     "8": 0.024,
+     "16": 0.048,
+     "32": 0.096,
+     "64": 0.24
+    },
+    "windows-x64": {
+     "2": 0.012,
+     "4": 0.024,
+     "8": 0.048,
+     "16": 0.096,
+     "32": 0.192
+    },
+    "macos-arm64": {
+     "4": 0.06,
+     "6": 0.09,
+     "12": 0.18
+    }
+   },
+   "plans": [
+    {
+     "name": "Developer",
+     "fee": 0,
+     "included_usd": 0,
+     "note": "up to 32 Linux vCPU at once; no Windows",
+     "excludes": [
+      "windows-x64"
+     ]
+    },
+    {
+     "name": "Team",
+     "fee": 100,
+     "included_usd": 150,
+     "note": "100,000 unit minutes included; up to 64 Linux vCPU at once"
+    },
+    {
+     "name": "Business",
+     "fee": 250,
+     "included_usd": 375,
+     "note": "250,000 unit minutes included; up to 160 Linux vCPU at once"
+    }
+   ],
+   "works_for": "Connects to a GitHub organization; personal repositories are not stated.",
+   "labels": {
+    "linux-x64": {
+     "template": "nscloud-ubuntu-{dotted}-amd64-{v}x{mem}",
+     "ubuntu": [
+      "22.04",
+      "24.04",
+      "26.04"
+     ]
+    },
+    "linux-arm64": {
+     "template": "nscloud-ubuntu-{dotted}-arm64-{v}x{mem}",
+     "ubuntu": [
+      "22.04",
+      "24.04",
+      "26.04"
+     ]
+    }
+   },
+   "setup": "https://namespace.so/docs/reference/github-actions/runner-configuration",
+   "sources": [
+    "https://namespace.so/pricing",
+    "https://namespace.so/docs/reference/github-actions/runner-configuration"
+   ]
+  },
+  {
+   "id": "ubicloud",
+   "name": "Ubicloud",
+   "billing": "unstated",
+   "billing_text": "Billed by the minute; the rounding direction is not stated, so the cost is a range.",
+   "rates": {
+    "linux-x64": {
+     "2": 0.002,
+     "4": 0.004,
+     "8": 0.008,
+     "16": 0.016
+    },
+    "linux-arm64": {
+     "2": 0.00125,
+     "4": 0.0025,
+     "8": 0.005,
+     "16": 0.01
+    }
+   },
+   "standard_rates": {
+    "linux-x64": {
+     "2": 0.00125,
+     "4": 0.0025,
+     "8": 0.005,
+     "16": 0.01
+    }
+   },
+   "plans": [
+    {
+     "name": "premium, the default for new accounts",
+     "fee": 0,
+     "included_usd": 2.5,
+     "note": "$2.50 credit a month"
+    },
+    {
+     "name": "standard, slower, set in account settings",
+     "fee": 0,
+     "included_usd": 2.5,
+     "note": "$2.50 credit a month",
+     "rates": "standard_rates"
+    }
+   ],
+   "works_for": "Needs its GitHub App; personal repositories are not stated. Linux only.",
+   "labels": {
+    "linux-x64": {
+     "template": "ubicloud-standard-{v}-ubuntu-{compact}",
+     "ubuntu": [
+      "22.04",
+      "24.04",
+      "26.04"
+     ]
+    },
+    "linux-arm64": {
+     "template": "ubicloud-standard-{v}-arm-ubuntu-{compact}",
+     "ubuntu": [
+      "22.04",
+      "24.04",
+      "26.04"
+     ]
+    }
+   },
+   "setup": "https://www.ubicloud.com/docs/about/pricing",
+   "sources": [
+    "https://www.ubicloud.com/docs/about/pricing"
+   ]
+  },
+  {
+   "id": "warpbuild",
+   "name": "WarpBuild",
+   "billing": "minute-up",
+   "billing_text": "One-minute increments, one-minute minimum per job.",
+   "rates": {
+    "linux-x64": {
+     "2": 0.004,
+     "4": 0.008,
+     "8": 0.016,
+     "16": 0.032,
+     "32": 0.064
+    },
+    "linux-arm64": {
+     "2": 0.003,
+     "4": 0.006,
+     "8": 0.012,
+     "16": 0.024,
+     "32": 0.048
+    },
+    "windows-x64": {
+     "4": 0.016,
+     "8": 0.032,
+     "16": 0.064,
+     "32": 0.128
+    },
+    "macos-arm64": {
+     "6": 0.08,
+     "12": 0.16
+    }
+   },
+   "plans": [
+    {
+     "name": "pay as you go",
+     "fee": 0,
+     "included_usd": 0,
+     "note": ""
+    }
+   ],
+   "works_for": "Hosted, or in your own AWS, GCP or Azure account at $0.002/min plus the cloud bill. Personal repositories are not stated.",
+   "labels": {
+    "linux-x64": {
+     "template": "warp-ubuntu-{compact}-x64-{v}x",
+     "ubuntu": [
+      "22.04",
+      "24.04",
+      "26.04"
+     ]
+    },
+    "linux-arm64": {
+     "template": "warp-ubuntu-{compact}-arm64-{v}x",
+     "ubuntu": [
+      "24.04",
+      "26.04"
+     ]
+    }
+   },
+   "setup": "https://www.warpbuild.com/docs/ci/cloud-runners",
+   "sources": [
+    "https://www.warpbuild.com/pricing",
+    "https://www.warpbuild.com/answers/is-there-a-minimum-billing-increment-for-runners",
+    "https://www.warpbuild.com/docs/ci/cloud-runners"
+   ]
+  },
+  {
+   "id": "avrea",
+   "name": "Avrea",
+   "billing": "second",
+   "billing_text": "Billed by the second.",
+   "rates": {
+    "linux-x64": {
+     "1": 0.002,
+     "2": 0.004,
+     "4": 0.008,
+     "8": 0.016,
+     "16": 0.032,
+     "32": 0.064
+    },
+    "linux-arm64": {
+     "1": 0.006,
+     "2": 0.012,
+     "4": 0.024,
+     "8": 0.048,
+     "16": 0.096
+    },
+    "windows-x64": {
+     "2": 0.008,
+     "4": 0.016,
+     "8": 0.032,
+     "16": 0.064
+    },
+    "macos-arm64": {
+     "8": 0.08,
+     "16": 0.16
+    }
+   },
+   "plans": [
+    {
+     "name": "pay as you go",
+     "fee": 0,
+     "included_usd": 12,
+     "note": "$12 credit a month"
+    }
+   ],
+   "works_for": "Organization and personal repositories. Linux arm64 runs on Apple M5 Max.",
+   "labels": {
+    "linux-x64": {
+     "template": "avrea-ubuntu-{dotted}-{v}-vcpu",
+     "ubuntu": [
+      "22.04",
+      "24.04",
+      "26.04"
+     ]
+    },
+    "linux-arm64": {
+     "template": "avrea-ubuntu-{dotted}-arm-{v}-vcpu",
+     "ubuntu": [
+      "24.04",
+      "26.04"
+     ]
+    }
+   },
+   "setup": "https://docs.avrea.com/",
+   "sources": [
+    "https://avrea.com/pricing"
+   ]
+  },
+  {
+   "id": "runs-on",
+   "name": "RunsOn, in your AWS account",
+   "billing": "aws-estimate",
+   "billing_text": "Annual license plus your own AWS bill. Estimate: us-east-1 Spot, 30 seconds of start and stop per job, one-minute minimum, about $6.66 a month for the control plane. Cache storage and data transfer are extra.",
+   "rates": {
+    "linux-x64": {
+     "1": 0.0007,
+     "2": 0.001,
+     "4": 0.0018,
+     "8": 0.0024,
+     "16": 0.0052,
+     "32": 0.0092,
+     "64": 0.0115
+    },
+    "linux-arm64": {
+     "1": 0.0007,
+     "2": 0.0011,
+     "4": 0.0018,
+     "8": 0.0026,
+     "16": 0.0043,
+     "32": 0.0082,
+     "64": 0.0152
+    },
+    "windows-x64": {
+     "2": 0.0021,
+     "4": 0.0039,
+     "8": 0.0072,
+     "16": 0.0143,
+     "32": 0.0281,
+     "64": 0.0545
+    }
+   },
+   "plans": [],
+   "control_plane_usd": 6.66,
+   "overhead_seconds": 30,
+   "licenses": [
+    {
+     "name": "Starter",
+     "below_launches": 50000,
+     "annual_usd": 350
+    },
+    {
+     "name": "Growth",
+     "below_launches": 200000,
+     "annual_usd": 1050
+    },
+    {
+     "name": "Scale",
+     "below_launches": 500000,
+     "annual_usd": 2100
+    },
+    {
+     "name": "Enterprise",
+     "below_launches": null,
+     "annual_usd": 4200
+    }
+   ],
+   "works_for": "Needs an AWS account that you operate. The license is free for non-commercial use. No macOS.",
+   "labels": {
+    "linux-x64": {
+     "template": "runs-on=${{ github.run_id }}/runner={v}cpu-linux-x64/image=ubuntu{major}-full-x64",
+     "ubuntu": [
+      "22.04",
+      "24.04",
+      "26.04"
+     ]
+    },
+    "linux-arm64": {
+     "template": "runs-on=${{ github.run_id }}/runner={v}cpu-linux-arm64/image=ubuntu{major}-full-arm64",
+     "ubuntu": [
+      "22.04",
+      "24.04",
+      "26.04"
+     ]
+    }
+   },
+   "setup": "https://runs-on.com/docs/",
+   "sources": [
+    "https://runs-on.com/pricing/"
+   ]
+  }
+ ],
+ "closed": {
+  "buildjet": "BuildJet stopped running GitHub Actions jobs on March 31, 2026."
+ },
+ "benchmark": {
+  "source": "https://runs-on.com/benchmarks/",
+  "read_on": "2026-12-29",
+  "last_test": "2026-12-26",
+  "run_by": "RunsOn, which sells one of the runners it tests",
+  "what": "Median job time for one Rust, one TypeScript and one Docker build added together, Linux x64, queue time excluded. Cost is for 1,000 of each build.",
+  "4": [
+   [
+    "Namespace",
+    "7m 24s",
+    78.0
+   ],
+   [
+    "Avrea",
+    "7m 31s",
+    60.13
+   ],
+   [
+    "RunsOn with RAM disk",
+    "8m 33s",
+    22.43
+   ],
+   [
+    "StarSling",
+    "8m 36s",
+    68.8
+   ],
+   [
+    "Blacksmith",
+    "8m 37s",
+    68.93
+   ],
+   [
+    "RunsOn",
+    "10m 40s",
+    53.12
+   ],
+   [
+    "WarpBuild",
+    "10m 56s",
+    87.47
+   ],
+   [
+    "Ubicloud",
+    "12m 25s",
+    45.09
+   ],
+   [
+    "GitHub-hosted",
+    "20m 28s",
+    245.6
+   ]
+  ],
+  "8": [
+   [
+    "Namespace",
+    "5m 32s",
+    80.8
+   ],
+   [
+    "Avrea",
+    "5m 36s",
+    89.6
+   ],
+   [
+    "RunsOn with RAM disk",
+    "6m 15s",
+    30.18
+   ],
+   [
+    "Blacksmith",
+    "6m 28s",
+    103.47
+   ],
+   [
+    "StarSling",
+    "7m 00s",
+    112.0
+   ],
+   [
+    "RunsOn",
+    "7m 26s",
+    44.47
+   ],
+   [
+    "WarpBuild",
+    "7m 40s",
+    122.67
+   ],
+   [
+    "Ubicloud",
+    "8m 00s",
+    58.45
+   ],
+   [
+    "GitHub-hosted",
+    "12m 51s",
+    282.7
+   ]
+  ]
+ }
+}

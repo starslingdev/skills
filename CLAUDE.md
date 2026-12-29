@@ -1,10 +1,11 @@
 # starslingdev/skills
 
-Public Claude Code skills from StarSling. The repo ships five skills, each in
+Public Claude Code skills from StarSling. The repo ships six skills, each in
 its own self-contained directory under `skills/`: `ci-speedup` (measured
 speed / runner-minute waste), `ci-score` (configuration best practices),
 `ci-secure` (the ten critical CI/CD attack vectors), `ci-wrapped` (a
-shareable page of an org's CI year and its busiest repo, read from the GitHub API), and `sling`
+shareable page of an org's CI year and its busiest repo, read from the GitHub API), `github-actions-runners`
+(choosing a runner provider and drafting a one-job switch), and `sling`
 (live single-run questions, routed between the `sling` and `gh` CLIs).
 
 The first three audit a local checkout offline and ship deterministic Python
@@ -30,6 +31,8 @@ skills/
     tests/                          # oracle tests + verify_report.py invariants
   ci-wrapped/                       # skill: an org's CI year and its busiest repo: card, story, report
                                     #   (stdlib engine in scripts/, tests/)
+  github-actions-runners/           # skill: choose a runner provider, draft a one-job switch
+                                    #   (stdlib tool in scripts/, dated prices in references/providers.json)
   sling/                            # skill: live run/job questions (prose only:
                                     #   SKILL.md, references/, evals/, tests/)
 docs/methodology.md                 # public front-door methodology (links into the skill)
@@ -51,7 +54,7 @@ pyproject.toml                      # pytest config; testpaths span the skill + 
 ## Working in this repo
 
 These rules apply to EVERY shipped skill — `ci-speedup`, `ci-score`,
-`ci-secure`, `sling` — not just the one they were first written for.
+`ci-secure`, `github-actions-runners`, `sling` — not just the one they were first written for.
 
 - **`skills/<skill>/SKILL.md` is that skill's authoritative spec.** Read it
   before editing anything else under the skill.

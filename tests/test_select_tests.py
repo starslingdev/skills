@@ -107,11 +107,12 @@ def _expected(*skills: str, maintainers: bool = False) -> list[str]:
     (["skills/ci-score/evals/evals.json"], ["ci-score"]),
     (["skills/ci-speedup/scripts/run.py"], ["ci-speedup"]),
     (["skills/ci-wrapped/scripts/x.py"], ["ci-wrapped"]),
+    (["skills/github-actions-runners/scripts/x.py"], ["github-actions-runners"]),
     (["README.md", "skills/sling/SKILL.md", "skills/ci-wrapped/evals/evals.json"],
      ["sling", "ci-wrapped"]),
 ], ids=["readme", "docs-and-examples", "github-scripts", "root-tests", "odd-name", "skill-md",
         "script", "reference", "report-checker", "unrecognised-skill-file", "evals", "ci-speedup",
-        "ci-wrapped", "two-skills"])
+        "ci-wrapped", "github-actions-runners", "two-skills"])
 def test_a_pull_request_runs_the_tests_of_what_it_changed(tmp_path, paths, skills):
     tests, playwright = _select(_merge(tmp_path, _write(*paths)))
     assert sorted(tests) == _expected(*skills)

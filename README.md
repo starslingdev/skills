@@ -72,6 +72,7 @@ same fix and links their result.
 | 📋&#160;[**ci&#8209;score**](#ci-score) | Grade CI configuration against best practices | 10+ configuration checks | Local checkout | [`SKILL.md`](skills/ci-score/SKILL.md) |
 | 🔒&#160;[**ci&#8209;secure**](#ci-secure) | Find critical, exploitable GitHub Actions attack paths | 10+ critical attack vectors | Local workflows; optional GitHub API checks | [`SKILL.md`](skills/ci-secure/SKILL.md) |
 | 🎁&#160;[**ci&#8209;wrapped**](#ci-wrapped) | Get a shareable page of your org's year in CI and its busiest repo | 1 page: a card, a story and a cost report | GitHub run and PR history | [`SKILL.md`](skills/ci-wrapped/SKILL.md) |
+| 🧭&#160;[**github&#8209;actions&#8209;runners**](#github-actions-runners) | Choose a faster, cheaper or larger runner, or confirm you should stay on GitHub | 9 providers with dated prices | Local workflows | [`SKILL.md`](skills/github-actions-runners/SKILL.md) |
 | 💫&#160;[**sling**](#sling) | Understand usage, performance, billing, and CI activity across your StarSling account | 15+ account and CI commands | Your StarSling account | [`SKILL.md`](skills/sling/SKILL.md) |
 
 The first three audit a repository. They produce a report, then offer to fix
@@ -82,6 +83,9 @@ unless you explicitly ask.
 `ci-wrapped` looks back instead: it reads a year of an organization's GitHub
 run and PR history and writes one shareable HTML page on your machine. It
 changes nothing in the repository.
+
+`github-actions-runners` compares runner providers for your jobs and prints the
+change for one job. It writes nothing.
 
 `sling` is different: it requires a StarSling account and gives you the
 operational view of that account—usage, performance, billing, runs, failures,
@@ -97,6 +101,7 @@ or CI state; requests that do are routed to the GitHub CLI.
 | <code>ci&#8209;score</code> | Python 3.9+, PyYAML | Fully offline |
 | <code>ci&#8209;secure</code> | Python 3.9+, PyYAML; `gh` optional | Runs locally; `gh` enables nine additional checks |
 | <code>ci&#8209;wrapped</code> | Python 3.10+, authenticated `gh` | Reads GitHub run and PR history through the GitHub API; writes one HTML page on your machine. With `--sling` and a signed-in `sling` CLI, also asks StarSling for the repo's StarSling-runner counts |
+| <code>github&#8209;actions&#8209;runners</code> | Python 3.9+ for exact costs; works without it | Runs locally with no network; prices ship with the skill, dated and sourced |
 | `sling` | StarSling account, `sling` CLI, login, and StarSling GitHub App | Queries your account through StarSling's control plane |
 
 The repository-audit skills do not send audit results or repository contents
@@ -308,6 +313,37 @@ card, the story and the post text.
 
 **Reference:** [Methodology](skills/ci-wrapped/references/methodology.md)
 · [Changelog](skills/ci-wrapped/CHANGELOG.md) · [All files](skills/ci-wrapped/)
+
+---
+
+## github-actions-runners
+
+🧭 **Choose a GitHub Actions runner with exact costs, then try it on one job.**
+
+**[Open the github-actions-runners skill file →](skills/github-actions-runners/SKILL.md)**
+
+```bash
+npx skills add starslingdev/skills --skill github-actions-runners
+```
+
+Invoke it as `/github-actions-runners` (`$github-actions-runners` in Codex), or
+ask: *“What are the best alternatives to GitHub-hosted runners?”*, *“How do we cut
+our Actions bill?”*, or *“Which runner is faster for this build?”*
+
+StarSling publishes this skill and sells one of the runners in it. The skill says
+so in its answers and recommends a rival, or no change, when that fits better.
+
+- **Exact monthly cost:** GitHub, StarSling, Blacksmith, Depot, Namespace,
+  Ubicloud, WarpBuild, Avrea and RunsOn, with each provider's rounding, plan fee
+  and free allowance applied to your job length and volume.
+- **When to stay:** public repositories, bills inside the included usage, and
+  short jobs that can be merged.
+- **One job at a time:** a diff that keeps the Ubuntu version and job name, with
+  setup, a check and an undo. You approve it before any file changes.
+
+**Reference:** [Where each runner fits](skills/github-actions-runners/references/fit.md)
+· [Prices, billing rules and sources](skills/github-actions-runners/references/providers.json)
+· [Changelog](skills/github-actions-runners/CHANGELOG.md) · [All files](skills/github-actions-runners/)
 
 ---
 

@@ -6,3 +6,4 @@ skills/ci-speedup/tests/test_ci_speedup_evals.py
 skills/ci-speedup/tests/test_guard_engine_contract.py
 skills/ci-speedup/tests/test_opt84_render.py
 skills/ci-speedup/tests/test_sling_timing_source.py
+skills/github-actions-runners/tests/test_github_actions_runners.py
