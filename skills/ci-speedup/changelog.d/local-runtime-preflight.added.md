@@ -1,0 +1,1 @@
+- **2026-12-19** — Check repository and workflow runtime pins before local test timing, and stop on a mismatch or unreadable pin (#632).

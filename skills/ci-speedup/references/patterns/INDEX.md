@@ -33,7 +33,7 @@ This order is also the compiled file's order; contributors see `README.md`.
 - OPT105 — Local Hook Work Is Repeated in Pull-Request CI (MEDIUM, data-driven) — measured PR steps repeat a resolved local-hook command
 - OPT113 — A Test Fixture Is Much Larger Than Its Contract Needs (MEDIUM, static) — test archives or hashes a full executable when bytes suffice
 ## Category 3 — Docker
-- OPT17 — Sleep-Based Container Readiness (MEDIUM, static) — sleep instead of healthchecks
+- OPT17 — Sleep-Based Container Readiness (MEDIUM, static) — fixed sleeps or slow service health probes
 - OPT18 — All Containers Started for Single-Service Tests (MEDIUM, static) — compose up starts every service
 - OPT19 — Test Source Sleep Dominance (includes Playwright `waitForTimeout`) (HIGH, static) — fixed sleeps / waitForTimeout in tests
 - OPT20 — Unpinned Docker Image Tags (LOW, static) — docker images on :latest
@@ -74,9 +74,11 @@ This order is also the compiled file's order; contributors see `README.md`.
 - OPT90 — Every Pull Request Pays for Coverage That Could Run After Merge (HIGH, data-driven) — full matrix on PRs, subset would do
 - OPT107 — Default-Branch Full CI Runs Too Often to Stay Current (HIGH, data-driven) — dense post-merge validation can batch against the current tip
 - OPT117 — Job holds a runner while polling another run (MEDIUM, data-driven) — measured Actions status waiting
+- OPT125 — Default branch re-runs what the merge queue already passed (MEDIUM, data-driven) — post-merge run repeats a commit the queue passed
 ## Category 8 — Release Workflow
 - OPT41 — `TURBO_FORCE: true` Disabling All Caching (HIGH, static) — TURBO_FORCE in release
 - OPT42 — `TURBO_CACHE: remote:rw` in Release (HIGH, static) — TURBO_CACHE remote:rw in release
+- OPT124 — Adjacent build invocations differ only by target (MEDIUM, static) — batch compatible per-target release builds
 ## Category 9 — Queue Times and Concurrency
 - OPT43 — Excessive Queue Time (MEDIUM, data-driven) — jobs wait long for a runner
 - OPT97 — Queue Caused by a One-at-a-Time Resource (MEDIUM, data-driven) — queue grows with in-flight jobs while execution stays flat
@@ -137,3 +139,4 @@ This order is also the compiled file's order; contributors see `README.md`.
 - OPT84 — A Slow Step on the Long Pole Runs a Tool That Has a Native Drop-in (MEDIUM, structural) — Prettier/ESLint/tsc with native drop-ins; npm/pnpm/Yarn install → bun install; oxlint → bun lint
 - OPT85 — Repeated Work Runs in Many Processes Instead of Bounded Batches (HIGH, structural) — repeated process or worker-pool startup per item
 - OPT87 — Tests Wait on a Slow Dependency They Do Not Verify (HIGH, structural) — tests call a slow real dependency
+- OPT122 — Setup I/O runs before an independent install (MEDIUM, structural) — serial setup download and dependency-install step timings

@@ -302,7 +302,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    the file's intent and **makes the change**; it is **verified** only when exactly the commands
    that gate CI pass (a scoped local run is pre-flight only; if they need a commit or push, say
    verification awaits authorization; after an authorized push, the repository's own CI gate
-   passing on that branch also verifies it). It checks with the user **before committing or opening a PR**. On their pick, run that pole's agent prompt verbatim through that same pause, first comparing local edits with `origin/<default>` so shipped changes are not read as unfinished work (§ 3 of that page); the
+   passing on that branch also verifies it). Before timing a local test, run `python3 scripts/local_runtime_preflight.py --root <checkout> <runtime>` for each runtime used (add `--workflow <path>` to also check the setup action's version input or version file). Stop local timing on a mismatch or unknown pin. Ask before installing the pinned version or running paid CI. Check with the user **before committing or opening a PR**. On their pick, run that pole's agent prompt verbatim through that same pause, first comparing local edits with `origin/<default>` so shipped changes are not read as unfinished work (§ 3 of that page); the
    bill-savings pick runs the Tier-2 R-row prompts (or, with only the modeled pointer, the "Also noticed" bill prompts). **When a picked fix
    completes** — it lands, or the user closes it out (the completion point, *not* the
    pre-commit pause) — restate the report's remaining findings as the next-step
@@ -319,7 +319,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    Re-run `run.py` with `--verify-branch <branch>` and one `--verify-changed-file <path>` per changed file; it resumes beside the scratch findings, counts the first cohort as sample one, prints wall-clock and runner-minute cost before rerunning, reuses completed samples, and discards samples when the head moves.
    For cache configuration, key, or image-layer changes, add `--verify-cache-sensitive`: warm reruns are invalid, so it waits for three distinct consecutive default-branch pushes. If the cache can only be written or seeded from the default branch, use `--verify-default-branch-cache` to defer verification until merge. `CI_SPEEDUP_VERIFY_RUNS=0` disables the phase and verdict.
    Reruns start CI on the user's branch but never change repository contents, create branches, commit, or push.
-   Full rules, including the optional `--account-weekly-series` account export: [before/after verification](references/before-after-verification-spec.md).
+   For a pasteable required-check timeline, use `--verify-waterfall <windows.json>` with a recorded baseline. Full rules, including the optional `--account-weekly-series` account export: [before/after verification](references/before-after-verification-spec.md).
 
 `scripts/run.py` orchestrates the deterministic phases 2–3; the agent then calls
 `blocking_path.py` to render phase 4 and grounds any catalog gap from the log in

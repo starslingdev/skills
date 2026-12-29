@@ -69,7 +69,9 @@ TRIAGE_ALLOWLIST = {
     "every #pole-N / #also-noticed / #pre-start-wait / #runner-minute-reductions reference resolves to an anchor": AUTO_SEED,  # check_pole_anchors_resolve
     "RCA hands off via prompts (never prescribes a fix, never dead-ends)": AUTO_SEED,               # check_rca_hands_off_never_prescribes
     "job-adding prompts state their runner-minute effect": AUTO_SEED,                               # check_job_adding_prompts_state_runner_minute_effect
+    "job-split prompts preserve required checks": AUTO_SEED,                                        # check_split_job_prompts_preserve_gate
     "wall-clock fixes state a signed runner-minute effect": AUTO_SEED,                             # check_wall_clock_runner_minute_effects
+    "secondary step observations": AUTO_SEED,  # check_secondary_step_observations
     "agent-prompt MEASURED CAUSE never asserts timeline steps the pole doesn't render": AUTO_SEED,  # check_measured_cause_matches_rendered_timeline
     "TOC 'Also noticed' count == appendix rows + hidden pointer": AUTO_SEED,                        # check_also_noticed_count_honest
     "an unsized runner-minute saving never reads `no bill saving` or neutral": AUTO_SEED,  # check_no_bill_heading_for_unsized_saving
@@ -147,6 +149,7 @@ TRIAGE_ALLOWLIST = {
     "Tier-2 R-rows use measured sizing basis": AUTO_SEED,                                        # check_tier2_measured_basis
     "uncredited net-negative caches re-derive from their own runs": AUTO_SEED,                   # check_opt79_uncredited_rows_rederived
     "type-aware lint findings are uncredited, name their rules and carry the ledger": AUTO_SEED,  # check_opt82_type_aware_lint_uncredited
+    "adjacent per-target build findings are uncredited and state why": AUTO_SEED,  # check_opt124_release_build_targets_uncredited
     "parallel-step findings re-derive from the pole, stay uncredited and pair with their card": AUTO_SEED,  # check_opt83_parallel_steps
     "tool-swap findings re-derive from the pole, stay uncredited and pair with their card": AUTO_SEED,  # check_opt84_tool_swap
     "OPT79 findings re-derive by their arm, and pole caches render": AUTO_SEED,                  # check_opt79_findings_rederived
@@ -213,7 +216,9 @@ CHECK_CLASS = {
     "every #pole-N / #also-noticed / #pre-start-wait / #runner-minute-reductions reference resolves to an anchor": "missing-phase-check",  # broken cross-reference — a rendering-completeness gap
     "RCA hands off via prompts (never prescribes a fix, never dead-ends)": "prescribed-a-fix",  # exact match
     "job-adding prompts state their runner-minute effect": "missing-phase-check",  # a required cost disclosure is absent from a job-expanding hand-off
+    "job-split prompts preserve required checks": "missing-phase-check",  # a job-split hand-off omits the admin's required-check update
     "wall-clock fixes state a signed runner-minute effect": "fabricated-or-unsupported-finding",  # a signed cost/saving fails to re-derive, or the axis silently reads as zero
+    "secondary step observations": "fabricated-or-unsupported-finding",  # a timing observation asserts an untested cause
     "agent-prompt MEASURED CAUSE never asserts timeline steps the pole doesn't render": "fabricated-or-unsupported-finding",  # a canned cause asserts a timeline shape the report contradicts
     "TOC 'Also noticed' count == appendix rows + hidden pointer": "fabricated-or-unsupported-finding",  # a rendered count not backed by the data
     "an unsized runner-minute saving never reads `no bill saving` or neutral": "fabricated-or-unsupported-finding",  # a "no bill saving" claim the finding's own sizing does not support
@@ -290,6 +295,7 @@ CHECK_CLASS = {
     "Tier-2 R-rows use measured sizing basis": "estimated-not-measured",  # exact match: promoted bill rows must be measured, not modeled
     "uncredited net-negative caches re-derive from their own runs": "fabricated-or-unsupported-finding",  # a numberless cache row whose measurements the data does not support
     "type-aware lint findings are uncredited, name their rules and carry the ledger": "fabricated-or-unsupported-finding",  # an uncredited lint finding carrying a number, naming no rule, or missing its ledger
+    "adjacent per-target build findings are uncredited and state why": "fabricated-or-unsupported-finding",  # a static per-target build finding carrying a saving no paired build measured
     "parallel-step findings re-derive from the pole, stay uncredited and pair with their card": "fabricated-or-unsupported-finding",  # a parallel-steps finding carrying a number, an un-re-derivable upper bound, or a card that claims more
     "tool-swap findings re-derive from the pole, stay uncredited and pair with their card": "fabricated-or-unsupported-finding",  # a tool-swap finding carrying a number, a ceiling that is not the step's own p50, or a card that claims more
     "OPT79 findings re-derive by their arm, and pole caches render": "fabricated-or-unsupported-finding",  # a merge-wait figure the measured excess and headroom do not support

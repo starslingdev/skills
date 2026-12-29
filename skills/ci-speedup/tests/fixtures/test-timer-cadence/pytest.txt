@@ -1,0 +1,5 @@
+============================== slowest durations ===============================
+10.03s call tests/test_heartbeat.py::test_two_events
+5.02s call tests/test_heartbeat.py::test_lease_expires
+5.01s call tests/test_heartbeat.py::test_first_event
+============================== 3 passed in 20.20s ===============================
