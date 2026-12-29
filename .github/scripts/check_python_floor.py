@@ -86,6 +86,29 @@ def import_in_subprocess(
     GitHub annotation; the full output is printed beneath it so a red job can
     be read without reproducing it.
     """
+    # A module inside a package (a directory with `__init__.py`, such as
+    # ci-speedup's `scripts/detectors/`) is imported by its dotted name from
+    # the directory above the outermost package, which is how the engine loads
+    # it. Loaded as a loose file, its `from . import ...` has no parent package
+    # and a healthy module would read as broken.
+    package_parts: list[str] = []
+    parent = module.parent
+    while (parent / "__init__.py").is_file():
+        package_parts.insert(0, parent.name)
+        parent = parent.parent
+    if package_parts:
+        dotted = ".".join([*package_parts, module.stem])
+        code = (
+            "import importlib, sys\n"
+            f"sys.path.insert(0, {str(parent)!r})\n"
+            # Bare sibling imports (`from config import ...`) keep resolving,
+            # as they do for a loose module: ci-secure's `scripts/` carries an
+            # `__init__.py` while its modules import each other by bare name.
+            f"sys.path.insert(0, {str(module.parent)!r})\n"
+            f"importlib.import_module({dotted!r})\n"
+            f"sys.stdout.write({_COMPLETED!r})\n"
+        )
+        return _run_probe(code, timeout)
     code = (
         "import importlib.util, sys\n"
         f"spec = importlib.util.spec_from_file_location('_floor_probe', {str(module)!r})\n"
@@ -111,6 +134,11 @@ def import_in_subprocess(
         # line below the exit went unread.
         f"sys.stdout.write({_COMPLETED!r})\n"
     )
+    return _run_probe(code, timeout)
+
+
+def _run_probe(code: str, timeout: float) -> tuple[bool, str, str]:
+    """Run one import probe in its own interpreter and classify the result."""
     # A module that hangs at import — waiting on stdin, or reaching for the
     # network at module scope — is as broken on the floor as one that raises,
     # and it is caught here rather than allowed to escape. Letting

@@ -30,7 +30,7 @@ def _plain(text: str) -> str:
 
 def test_every_shipped_skill_is_discovered():
     names = {path.parent.name for path in SKILL_FILES}
-    assert {"ci-score", "ci-secure", "ci-speedup", "sling"} <= names, names
+    assert {"ci-score", "ci-secure", "ci-speedup", "ci-wrapped", "sling"} <= names, names
 
 
 @pytest.mark.parametrize("skill_md", SKILL_FILES, ids=lambda p: p.parent.name)

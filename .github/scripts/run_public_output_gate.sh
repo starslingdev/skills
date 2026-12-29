@@ -13,4 +13,5 @@ exec python3 .github/scripts/check_public_output.py --target "$GITHUB_REPOSITORY
   --pr-author "${PR_AUTHOR:-}" \
   --allow home-assistant/core --allow vercel/next.js \
   --allow ethereum/go-ethereum --allow microsoft/playwright \
-  --allow openclaw/openclaw --allow openclaw/crabbox
+  --allow openclaw/openclaw --allow openclaw/crabbox \
+  --allow Dicotype/Afacad --allow vercel/geist-font

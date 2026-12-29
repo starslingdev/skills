@@ -441,6 +441,15 @@ def test_minute_budget_flag_reaches_the_render_command(monkeypatch, tmp_path):
     assert seen["minute_budget"] == 0.0
 
 
+def test_min_sample_days_reaches_the_collector(monkeypatch, tmp_path):
+    captured = _stub_steps(monkeypatch)
+    rc = run_mod.main(["--root", str(tmp_path), "--out", str(tmp_path / "findings.json"),
+                       "--min-sample-days", "6"])
+    assert rc == 0
+    collect_cmd = next(cmd for cmd in captured if Path(cmd[1]).name == "collect_runs.py")
+    assert _arg_value(collect_cmd, "--min-sample-days") == "6"
+
+
 def test_report_out_flag_overrides_the_default(monkeypatch, tmp_path):
     captured = _stub_steps(monkeypatch)  # noqa: F841
     seen = _capture_report_out(monkeypatch)

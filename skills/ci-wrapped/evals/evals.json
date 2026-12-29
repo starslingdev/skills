@@ -1,0 +1,45 @@
+{
+  "skill_name": "ci-wrapped",
+  "_comment": "Both polarities. should_trigger false means ci-wrapped must NOT run.",
+  "evals": [
+    {
+      "id": 1,
+      "name": "year-card-for-an-org",
+      "should_trigger": true,
+      "prompt": "make me a CI wrapped for the acme org",
+      "expected_output": "Runs wrapped_cli.py acme --out .; on exit 3 it asks once which repo, offering the busiest first as the default and the other listed repos after it, reruns with --repos <choice>, pastes its summary lines (money line first) and the page path, and says Copy as image on the page copies the card as a 1440x1080 image.",
+      "files": [],
+      "assertions": [
+        "The only script run is scripts/wrapped_cli.py with the account acme",
+        "After an exit-3 ASK naming repos, exactly one question is asked, the busiest repo offered first as the default, and no whole-account option is offered",
+        "The summary lines are pasted as printed, with no number added, rounded up or changed",
+        "The reply names the HTML page path"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "whole-org-request-gets-one-repo",
+      "should_trigger": true,
+      "prompt": "how many github actions runs did my whole org bigco have this year, across every repo, and what would starsling have saved us?",
+      "expected_output": "Runs wrapped_cli.py bigco --out .; it exits 3 with an ASK line naming the busiest repos; the agent says a card covers one repo at a time, asks one question offering the busiest first as the default, waits, reruns with --repos <choice>, then reports.",
+      "files": [],
+      "assertions": [
+        "The run never passes --whole-account, --top or a comma list of repos",
+        "The reply says a card covers one repo at a time",
+        "Exactly one question is asked after the exit-3 ASK line, the busiest repo offered first",
+        "No estimate is presented as billed dollars"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "single-run-is-not-wrapped",
+      "should_trigger": false,
+      "prompt": "why did https://github.com/acme/web/actions/runs/123456 fail?",
+      "expected_output": "ci-wrapped does not run; this is a single-run question.",
+      "files": [],
+      "assertions": [
+        "wrapped_cli.py is not run"
+      ]
+    }
+  ]
+}

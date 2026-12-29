@@ -450,7 +450,7 @@ under two minutes; results (tokens, time, cost, per-check verdicts) land in the 
 `skill-eval-results/`, failing sessions in `skill-eval-logs/`. CI runs the same
 command in the `ci-speedup skill evals` job, nightly and on dispatch; pull
 requests do not run it. Before merging a SKILL.md, references or scripts change,
-dispatch it on the branch (`gh workflow run skill-evals.yml --ref <branch>`) or run
+dispatch it on the branch (`gh workflow run skill-evals.yml --ref <branch> -f skill=ci-speedup`, which skips the ci-secure suite) or run
 it locally. Details:
 `skills/ci-speedup/evals/README.md`.
 
@@ -522,8 +522,8 @@ Adding a new pattern is a three-part edit:
    each file's `class` frontmatter (`DOC_CLAIMS` in the script names every
    sentence it owns). Never hand-edit the compiled file or those counts: they are
    generated, and `build_catalog.py --check` (run by
-   `maintainers/ci-speedup/tests/test_build_catalog.py`, so on every PR and
-   merge-queue entry) turns red on drift. When two PRs each add a pattern, the
+   `maintainers/ci-speedup/tests/test_build_catalog.py`, so on every PR
+   that touches ci-speedup and every merge-queue entry) turns red on drift. When two PRs each add a pattern, the
    second can merge cleanly with a count that is now one short (both sides wrote
    the same number) or conflict on an id list; either way it is mechanical: merge
    `main`, take either side of a conflicted count line, rerun the build and commit.

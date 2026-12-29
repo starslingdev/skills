@@ -77,6 +77,7 @@
       "every rendered cache claim carries a cross-run cache distribution",
       "headline leads with the observed wall when the chain sum diverges from the makespan",
       "headline reconciles a non-universal slowest check with the population floor",
+      "job-split prompts preserve required checks",
       "minority slow tails on merge-blocking checks are re-derived",
       "no drilled pole measures a pre-change config era without the era disclosure",
       "no finding cites a step longer than its job's measured window",
@@ -90,6 +91,7 @@
       "scanned date matches the date in the filename",
       "shallow cost-spine sample is disclosed (re-derived from the stamped workflows)",
       "static-only banner matches CI shape",
+      "test schema-build evidence matches the captured job",
       "the per-PR chain/makespan spine is bound to the kept config era (no dropped-era PR blends in)",
       "the rendered era disclosure matches the enumerated config (no pre-only caveat over post-era checks)",
       "unconfirmed checks carry no direct credit or critical-path framing"

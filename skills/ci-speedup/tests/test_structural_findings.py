@@ -31,6 +31,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 _SKILL_DIR = Path(__file__).resolve().parents[1]
 _SCRIPTS = _SKILL_DIR / "scripts"
 sys.path.insert(0, str(_SCRIPTS))
@@ -4418,6 +4420,88 @@ def test_collect_uses_pr_check_run_timing_when_declared_pr_workflow_sample_is_pu
         and f.get("pattern") in {"OPT70", "OPT71", "OPT72", "OPT75"}
         for f in out.get("findings", [])
     ), "no structural fix should be inferred from all-events push job timing"
+
+
+@pytest.mark.parametrize("condition", ["", "job", "step", "computed runner",
+                                       "inputs step", "inputs job", "event matrix",
+                                       "reusable workflow"])
+def test_non_pr_step_drill_requires_the_same_job_across_events(monkeypatch, tmp_path, condition):
+    import verify_report as vr
+    class SameJobClient(_FakeDeclaredPrButPushSampleClient):
+        def __init__(self) -> None:
+            super().__init__()
+            if condition == "inputs step":
+                # The jobs API lists every declared step, skipped ones included,
+                # so the step-name sequence alone cannot tell the two events apart.
+                for jobs in self._jobs.values():
+                    for job in jobs:
+                        if job["name"] == "Windows (firefox)":
+                            job["steps"].append({**job["steps"][0], "name": "e2e"})
+
+        def json(self, endpoint: str, allow_missing: bool = False):
+            if endpoint.endswith("contents/.github/workflows/secondary.yml"):
+                spec = {"name": "Windows (firefox)", "runs-on": "ubuntu-latest",
+                        "steps": [{"name": "run", "run": "npm test"}]}
+                if condition == "job":
+                    spec["if"] = "github.event_name == 'push'"
+                elif condition == "step":
+                    spec["steps"][0]["if"] = "github.event.pull_request.draft == false"
+                elif condition == "computed runner":
+                    spec["runs-on"] = "${{ github.event.inputs.runner }}"
+                elif condition == "inputs step":
+                    # `inputs` is set only for workflow_dispatch / workflow_call.
+                    spec["steps"].append({"name": "e2e", "if": "inputs.full",
+                                          "run": "npm run e2e"})
+                elif condition == "inputs job":
+                    spec["if"] = "inputs.full != true"
+                elif condition == "event matrix":
+                    spec["name"] = "Windows"
+                    spec["strategy"] = {"matrix": {"browser":
+                        "${{ fromJSON(github.event_name == 'push' && '[\"firefox\"]'"
+                        " || '[\"chrome\"]') }}"}}
+                elif condition == "reusable workflow":
+                    spec = {"name": "Windows (firefox)",
+                            "uses": "./.github/workflows/reusable.yml"}
+                raw = json.dumps({"on": ["push", "pull_request"], "jobs": {"win": spec}})
+                return {"content": base64.b64encode(raw.encode()).decode()}
+            return super().json(endpoint, allow_missing)
+
+    monkeypatch.setattr(cr, "GhClient", SameJobClient)
+    doc = {"repo": "o/r", "skill_commit_sha": "installed:unversioned",
+           "workflow_job_graph": {
+        ".github/workflows/secondary.yml": {"win": {"name": "Windows (firefox)", "needs": []}},
+        ".github/workflows/lint.yml": {"lint": {"name": "lint", "needs": []}},
+    }, "findings": [{"id": "f1", "workflow_file": ".github/workflows/secondary.yml"},
+                    {"id": "f2", "workflow_file": ".github/workflows/lint.yml"}]}
+    out = cr.collect(doc, "o/r", max_runs=8, shallow_runs=8)
+    pole = out["pr_critical_path"]["poles"][0]
+    assert pole["p50_s"] == 300
+    assert pole["timing_source"] == "pr_check_runs"
+    report = bp.render(out, {}, {}, {}, "2026-07-06")
+    if condition:
+        assert "job_timing_unavailable" in pole
+        assert "non_pr_step_drill" not in pole
+        assert "workflow-job drill withheld" in report
+    else:
+        assert pole["non_pr_step_drill"]["events"] == ["push"]
+        assert pole["non_pr_step_drill"]["steps"][0]["p50_s"] == 900
+        assert "job_timing_unavailable" not in pole
+        assert "Step breakdown from non-PR runs (push)" in report
+        assert "workflow-job drill withheld" not in report
+        path = tmp_path / "findings.json"
+        path.write_text(json.dumps(out), encoding="utf-8")
+        report_path = tmp_path / "report.md"
+        report_path.write_text(report, encoding="utf-8")
+        report_path.with_name("report.md.claims.json").write_text(
+            json.dumps(bp._LAST_CLAIMS.to_json()), encoding="utf-8")
+        failed = [(c.name, c.detail) for c in vr.run_checks(
+            report, report_path, path, skill_repo=None) if not c.ok and not c.skipped]
+        assert failed == []
+        check = vr.check_non_pr_step_drill_source(report, path)
+        assert check.ok, check.detail
+        lied = report.replace("Step breakdown from non-PR runs (push)",
+                              "Step breakdown from non-PR runs (schedule)")
+        assert not vr.check_non_pr_step_drill_source(lied, path).ok
 
 
 # ---------------------------------------------------------------------------

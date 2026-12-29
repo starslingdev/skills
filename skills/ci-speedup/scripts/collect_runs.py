@@ -45,7 +45,7 @@ from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 _DIR = Path(__file__).resolve().parent
 if str(_DIR) not in sys.path:
@@ -55,6 +55,7 @@ from gate_frequency_contract import (
     GATE_BOOKKEEPING_CUTOFF_S as _GATE_BOOKKEEPING_CUTOFF_S,
     GATE_INTERVAL_Z as _GATE_INTERVAL_Z,
     GATE_MIN_COUNT_FOR_RANKING as _GATE_MIN_COUNT_FOR_RANKING,
+    GATE_SHORT_SAMPLE_DAYS,
 )
 from pr_sample_contract import (
     PR_SAMPLE_CANDIDATE_PAGE_CAP as _PR_CANDIDATE_PAGE_CAP,
@@ -69,6 +70,12 @@ from pr_sample_contract import (
 # traceable without spamming the default run. Named, not `__name__`: run as a
 # program, `__name__` is "__main__", and every line would read `__main__:`.
 logger = logging.getLogger("collect_runs")
+# Detector modules import collector primitives with `from collect_runs import
+# ...`. Run as a script this module is `__main__`; without the alias that
+# import would execute a second copy whose run-time globals were never set.
+sys.modules.setdefault("collect_runs", sys.modules[__name__])
+
+import sling_source  # noqa: E402  (sling-first run timings, issue #562)
 
 # The wall-clock lever model (critical-path / cross-workflow bound cascade)
 # lives in its own leaf module so the bounds are unit-testable in isolation.
@@ -97,6 +104,12 @@ from wall_clock import (  # noqa: E402
 from workflow_steps import is_group_step, job_walk  # noqa: E402
 import joint_scenario as joint  # noqa: E402
 from tsconfig import project_no_emit  # noqa: E402
+from detectors import (  # noqa: E402
+    PATTERNS as _REGISTERED_PATTERNS,
+    CollectedRuns,
+    append_collected_findings,
+    registered_mapping,
+)
 
 
 # =============================================================================
@@ -227,7 +240,7 @@ def _resolve_fetch_concurrency() -> int:
     return clamped
 
 
-_FETCH_CONCURRENCY = _resolve_fetch_concurrency()
+_FETCH_CONCURRENCY = _resolve_fetch_concurrency()  # report-defaults: internal
 
 # PEAK-MEMORY bound on the raw-log (text) prefetch — see `GhClient.prefetch_text`.
 #
@@ -784,6 +797,14 @@ class GhClient:
     def __init__(self) -> None:
         self.queries = 0
         self.errors = 0
+        self.rest_request_budget: int | None = None
+        self.rest_budget_exhausted = False
+        self._rest_core_attempts = 0
+        self._rest_search_attempts = 0
+        self._rest_remaining: int | None = None
+        self._graphql_attempts = 0
+        self._graphql_points: int | None = 0
+        self._graphql_remaining: int | None = None
         # The check-run sampling fetches concurrently (see _select_repr_shas), so
         # the `queries`/`errors` counters are read-modify-write under threads — guard
         # them. The gh subprocess itself is thread-safe (its own process); only these
@@ -887,6 +908,56 @@ class GhClient:
         with self._lock:
             self.queries += int(query)
             self.errors += int(error)
+
+    def _reserve_rest_request(self, endpoint: str) -> bool:
+        """Reserve one real invocation, including retries, before spawning gh."""
+        with self._lock:
+            if self._gave_up:
+                self.errors += 1
+                return False
+            if endpoint.partition("/")[0] == "search":
+                self._rest_search_attempts += 1
+                return True
+            if (self.rest_request_budget is not None
+                    and self._rest_core_attempts >= self.rest_request_budget):
+                self.errors += 1
+                self.rest_budget_exhausted = True
+                self._gave_up = True
+                logger.warning("GitHub REST request budget exhausted; collection will stop")
+                return False
+            self._rest_core_attempts += 1
+            return True
+
+    def _observe_rest_quota(self, headers: dict[str, str]) -> None:
+        if headers.get("x-ratelimit-resource", "core") != "core":
+            return
+        remaining = headers.get("x-ratelimit-remaining", "")
+        if not remaining.isdecimal():
+            return
+        with self._lock:
+            value = int(remaining)
+            # Responses can race: retain the lowest returned balance in this pass.
+            if self._rest_remaining is None or value < self._rest_remaining:
+                self._rest_remaining = value
+            if self.rest_request_budget is not None:
+                # A concurrent client may have spent quota since preflight.
+                self.rest_request_budget = min(
+                    self.rest_request_budget, self._rest_core_attempts + max(0, value - 1))
+                if value <= 1:
+                    self.rest_budget_exhausted = True
+                    self._gave_up = True
+
+    def api_usage(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "rest_core_requests": self._rest_core_attempts,
+                "rest_search_requests": self._rest_search_attempts,
+                "rest_remaining": self._rest_remaining,
+                "graphql_requests": self._graphql_attempts,
+                "graphql_points": self._graphql_points,
+                "graphql_remaining": self._graphql_remaining,
+                "rest_budget_exhausted": self.rest_budget_exhausted,
+            }
 
     def record_job_fetch(self, failed: bool) -> None:
         """Count logical run-job fetches, not pages, retries or memo hits.
@@ -1404,8 +1475,7 @@ class GhClient:
             # replay short-circuits in `_json_live`/`_text_live` and never reaches here — so
             # the governor is acquired once per real subprocess and never in offline tests.
             self._governor.acquire(_route_key(endpoint))
-            if self.gave_up:
-                self._bump(error=True)
+            if not self._reserve_rest_request(endpoint):
                 return None
             headers: dict[str, str] = {}
             status: int | None = None
@@ -1435,6 +1505,8 @@ class GhClient:
                     # once, so an unmetered re-issue would be a pool-width burst
                     # the pacing never saw and the call budget never recorded.
                     self._governor.acquire(_route_key(endpoint))
+                    if not self._reserve_rest_request(endpoint):
+                        return None
                     self._bump(query=True)
                     r = subprocess.run(
                         _gh_argv(endpoint),
@@ -1469,6 +1541,7 @@ class GhClient:
                 return None
             else:
                 status, headers, body = _split_headers_body(r.stdout or "")
+                self._observe_rest_quota(headers)
                 body = _strip_terminal_escapes(body)
                 if r.returncode == 0:
                     # A success means the failure (if any) was transient — don't let two
@@ -1616,10 +1689,26 @@ class GhClient:
             return None
         return None                                             # pragma: no cover
 
-    def graphql(self, query: str) -> Any:
-        """One read-only GraphQL request. No retries: lifecycle has a hard call cap."""
+    @property
+    def use_bulk_graphql(self) -> bool:
+        return not self._fixtures_dir and not self._record_dir
+
+    def graphql(self, query: str, variables: dict[str, str | int] | None = None) -> Any:
+        """One read-only GraphQL request. No retries: lifecycle has a hard call cap.
+
+        `variables` carry every value a query depends on: strings go raw (`-f`,
+        never read as `@file`), integers typed (`-F`)."""
         import hashlib
-        key = "graphql/lifecycle/" + hashlib.sha256(query.encode()).hexdigest()
+        variable_args: list[str] = []
+        for name, value in (variables or {}).items():
+            if type(value) is int:
+                variable_args += ["-F", f"{name}={value}"]
+            elif isinstance(value, str):
+                variable_args += ["-f", f"{name}={value}"]
+            else:
+                raise TypeError(f"GraphQL variable {name} must be a string or an integer")
+        keyed = query if not variables else query + "\n" + json.dumps(variables, sort_keys=True)
+        key = "graphql/lifecycle/" + hashlib.sha256(keyed.encode()).hexdigest()
         self._bump(query=True)
         if self._fixtures_dir:
             return self._replay_json(key, True)
@@ -1627,13 +1716,24 @@ class GhClient:
             return None
         self._sleep_until_unblocked()
         self._governor.acquire("graphql")
+        # Keep the recorded key of the original query stable. Live responses also
+        # carry the actual cost and balance, which are separate from REST.
+        query = query.rstrip()
+        if query.endswith("}"):
+            query = query[:-1] + " rateLimit { cost remaining } }"
+        rate = {}
+        with self._lock:
+            self._graphql_attempts += 1
         try:
-            result = subprocess.run(_gh_argv("graphql") + ["-f", "query=" + query],
-                                    capture_output=True, text=True, timeout=60)
+            result = subprocess.run(
+                _gh_argv("graphql") + ["-f", "query=" + query] + variable_args,
+                capture_output=True, text=True, timeout=60)
             if result.returncode:
                 return None
             _, _, body = _split_headers_body(result.stdout or "")
             data = json.loads(_strip_terminal_escapes(body))
+            if isinstance(data, dict) and isinstance(data.get("data"), dict):
+                rate = data["data"].get("rateLimit") or {}
             if not isinstance(data, dict) or data.get("errors"):
                 return None
             if self._record_dir:
@@ -1641,6 +1741,17 @@ class GhClient:
             return data
         except (OSError, UnicodeDecodeError, subprocess.TimeoutExpired, json.JSONDecodeError):
             return None
+        finally:
+            with self._lock:
+                cost = rate.get("cost") if isinstance(rate, dict) else None
+                remaining = rate.get("remaining") if isinstance(rate, dict) else None
+                if type(cost) is int and cost >= 0:
+                    if self._graphql_points is not None:
+                        self._graphql_points += cost
+                else:
+                    self._graphql_points = None
+                if type(remaining) is int and remaining >= 0:
+                    self._graphql_remaining = remaining
 
     def json(self, endpoint: str, allow_missing: bool = False) -> Any:
         """Run `gh api <endpoint>` and parse JSON. Returns None on failure.
@@ -1756,6 +1867,9 @@ class GhClient:
         except (OSError, subprocess.TimeoutExpired) as e:
             self.probe_failure = f"`gh auth status` could not run: {e}"
             return False
+        # `gh auth status` verifies the token with one live API request.
+        with self._lock:
+            self._rest_core_attempts += 1
         if r.returncode == 0:
             return True
         # Keep the probe's own words: a sandboxed / offline shell and a logged-out gh
@@ -2075,6 +2189,21 @@ def _partial_kind(errors: int,
     return None
 
 
+_BUDGET_ABORT_CAUSE = "because the reserved REST request budget was reached"
+
+
+def _stamp_budget_exhaustion(ds: dict[str, Any], client: GhClient) -> None:
+    """Name the request budget, not API failures, as the cause of a budget stop."""
+    if getattr(client, "rest_budget_exhausted", False) is not True:
+        return
+    reason = str(ds.get("partial_reason") or "")
+    ds["partial_reason"] = (reason.replace(_GENERIC_ABORT_CAUSE, _BUDGET_ABORT_CAUSE)
+                            if _GENERIC_ABORT_CAUSE in reason else
+                            "the reserved REST request budget was reached before "
+                            "measurement completed"
+                            + ("; " + reason.replace(" (gh API error)", "") if reason else ""))
+
+
 def _stamp_auth_interruption(ds: dict[str, Any], client: GhClient) -> None:
     """Preserve the cause and logical job-fetch counts on every collector exit."""
     if getattr(client, "auth_interrupted", False) is not True:
@@ -2222,6 +2351,8 @@ def _chain_facts_for_pr(
     caps: dict[str, float],
     job_graph: "dict[str, dict[str, dict[str, Any]]] | None",
     crit_by_wf: dict[str, dict[str, Any]],
+    *,
+    output_nodes: dict[tuple[str, str], str] | None = None,
 ) -> "dict[str, Any] | None":
     """ENG-1 PR-N1: the per-PR chain TIMING facts — the longest path through each
     workflow-local `needs:` DAG, path length = sum of the members' CAPPED spans
@@ -2255,7 +2386,7 @@ def _chain_facts_for_pr(
     node_checks: dict[tuple[str, str], list[str]] = {}
     peers: list[str] = []
     for name in sorted(capped):
-        node = _check_to_job_node(name, graph, crit_by_wf)
+        node = _check_to_job_node(name, graph, crit_by_wf, output_nodes=output_nodes)
         if node is None:
             peers.append(name)
         else:
@@ -2544,6 +2675,8 @@ def _stamp_chain_facts(
     job_graph: "dict[str, dict[str, dict[str, Any]]] | None",
     crit_by_wf: dict[str, dict[str, Any]],
     sha_intervals: "dict[str, dict[str, tuple[str, str]]]",
+    *,
+    output_nodes_by_sha: dict[str, dict[tuple[str, str], str]] | None = None,
 ) -> "list[dict[str, Any]]":
     """PR-N2 requirement (i), as a pure seam so its revert turns a unit test
     red: BOTH legs of the chain cross-check are scoped to the SPINE's check
@@ -2555,7 +2688,10 @@ def _stamp_chain_facts(
     out: list[dict[str, Any]] = []
     for sha, sha_checks in zip(repr_shas, per_sha_checks):
         scoped = {n: v for n, v in sha_checks.items() if n in spine_checks}
-        cf = _chain_facts_for_pr(scoped, caps, job_graph, crit_by_wf)
+        cf = _chain_facts_for_pr(
+            scoped, caps, job_graph, crit_by_wf,
+            output_nodes=(None if output_nodes_by_sha is None
+                          else output_nodes_by_sha.get(sha, {})))
         if cf is None:
             continue
         intervals = {n: iv for n, iv in (sha_intervals.get(sha) or {}).items()
@@ -5318,7 +5454,16 @@ def _sampling_provenance_fields(sample_diag: dict[str, Any]) -> dict[str, Any]:
     key-mapping (diag key -> doc key) is unit-testable: a typo here would silently
     zero out a coverage caveat in the report, which no end-to-end test would catch
     (collect() makes live gh calls, so it isn't exercised in the suite)."""
+    first = _parse_dt(sample_diag.get("span_first"))
+    last = _parse_dt(sample_diag.get("span_last"))
+    window = {}
+    if first is not None and last is not None and _utc(first) <= _utc(last):
+        window["gate_sample_coverage"] = {
+            "elapsed_s": (_utc(last) - _utc(first)).total_seconds(),
+            "short_window_days": GATE_SHORT_SAMPLE_DAYS,
+        }
     return {
+        **window,
         "sample_target": sample_diag["target"],
         "sample_complete": sample_diag["complete"],
         "sample_stop_reason": sample_diag.get(
@@ -5340,6 +5485,8 @@ def _sampling_provenance_fields(sample_diag: dict[str, Any]) -> dict[str, Any]:
             "selection_limited", False),
         "sample_distinct_days": sample_diag.get("distinct_days", 0),
         "sample_min_distinct_days": _PR_SAMPLE_MIN_DISTINCT_DAYS,
+        **({"sample_min_elapsed_days": sample_diag["min_elapsed_days"]}
+           if sample_diag.get("min_elapsed_days") is not None else {}),
         "sample_span_first": sample_diag.get("span_first", ""),
         "sample_span_last": sample_diag.get("span_last", ""),
         "sample_partial_count": sample_diag.get("partial_count", 0),
@@ -6059,10 +6206,9 @@ _ALL_RUNS_EXCLUDED_NOTE = (
     "(timed out, cancelled, or failed at or past the 6-hour default timeout), so "
     "there is no completed-run compute to measure this saving against")
 
-_SIZING: dict[str, dict[str, Any]] = {
+_LEGACY_SIZING: dict[str, dict[str, Any]] = {
     # --- Static fast-path patterns (scan.py registers detectors for these) ---
     "OPT17": {"model": "direct", "default_s": 30.0},
-    "OPT23": {"model": "parallel-rebalance"},
     "OPT28": {"model": "direct", "default_s": 5.0},
     "OPT32": {"model": "runner-min-only"},
     # OPT35's STATIC fallback (residual appendix rows, when a shard matrix has no
@@ -6129,7 +6275,6 @@ _SIZING: dict[str, dict[str, Any]] = {
               "note": "maintainability only — a composite action de-duplicates "
                       "the YAML but changes zero runtime (each job still runs "
                       "checkout + install); no wall-clock or runner-minute saving"},
-    "OPT13": {"model": "direct", "default_s": 90.0},  # build step in jobs that don't need it
     "OPT14": {"model": "direct", "default_s": 45.0},  # repeated checkout/setup
     "OPT15": {"model": "direct", "default_s": 90.0},  # cross-workflow build redundancy
     "OPT16": {"model": "direct", "default_s": 10.0},  # within-job duplicate commands
@@ -6236,6 +6381,16 @@ _SIZING: dict[str, dict[str, Any]] = {
     "OPT68": {"model": "runner-min-only", "hit_rate": 0.0},  # broken step masked — reliability
     "OPT69": {"model": "runner-min-only", "hit_rate": 0.0},  # dead env vars — cosmetic
 }
+_SIZING = registered_mapping((
+    *_LEGACY_SIZING.items(),
+    *((p.id, p.sizing) for p in _REGISTERED_PATTERNS.values()
+      if p.sizing is not None and not callable(p.sizing)),
+))
+_REGISTERED_SIZERS = {
+    p.id: p.sizing for p in _REGISTERED_PATTERNS.values() if callable(p.sizing)
+}
+if _LEGACY_SIZING.keys() & _REGISTERED_PATTERNS.keys():
+    raise ValueError("a registered pattern still owns a legacy sizing model")
 
 # Patterns whose canonical fix inserts a SERIAL gate (build-once → fan-out,
 # artifact handoff). Per wall-clock-methodology.md §4 (serial-gate /
@@ -6744,6 +6899,10 @@ def _measure_opt32_path_filters(
         for number in numbers_by_workflow.get(
             str(finding.get("workflow_file") or ""), [])))
     changed = changed_files if changed_files is not None else {}
+    from github_bulk_reads import changed_files as bulk_changed_files
+
+    changed.update(bulk_changed_files(
+        client, repo, [number for number in all_numbers if number not in changed]))
     for number in all_numbers:
         if number not in changed:
             changed[number] = _opt32_changed_files(client, repo, number)
@@ -7250,12 +7409,16 @@ def _cache_guard_changed_files(
     sampled_runs_by_wf: dict[str, list[dict[str, Any]]],
     changed: dict[int, list[str] | None],
 ) -> None:
+    from github_bulk_reads import changed_files as bulk_changed_files
+
     workflows = {str(f.get("workflow_file") or "") for f in candidates}
-    for workflow in workflows:
-        for run in sampled_runs_by_wf.get(workflow, []):
-            number = _run_pr_number(run)
-            if isinstance(number, int) and number not in changed:
-                changed[number] = _opt32_changed_files(client, repo, number)
+    numbers = dict.fromkeys(number for workflow in sorted(workflows)
+                            for run in sampled_runs_by_wf.get(workflow, [])
+                            if isinstance(number := _run_pr_number(run), int))
+    changed.update(bulk_changed_files(client, repo, [n for n in numbers if n not in changed]))
+    for number in numbers:
+        if number not in changed:
+            changed[number] = _opt32_changed_files(client, repo, number)
 
 
 def _cache_guard_check(status: str, detail: str, **data: Any) -> dict[str, Any]:
@@ -7595,6 +7758,19 @@ def _size_finding(f: dict[str, Any], crit: dict[str, Any],
     Every branch that leaves `runner_min_saving` at None (unsized) also stamps
     a literally true `runner_min_unsized_reason`; a branch that sizes the
     effect to zero sets 0.0 (`tests/test_unsized_reason_guard.py`)."""
+    if f.get("opt2_setup_io_static") or f.get("setup_io_overlap"):
+        # Neither a source-only command match nor the sum of two serial step
+        # timings measures the net effect of changing the setup.
+        reason = f.get("runner_min_unsized_reason") or "the proposed setup change has not been measured"
+        f.update(wall_clock_p50_s=None, runner_min_saving=None, tier=2, realization="none",
+                 sizing_basis="uncredited", wall_clock_unsized_reason=reason,
+                 size_note=f"runner-minute effect: unsized ({reason})")
+        _unsized_runner_min(f, reason)
+        return
+    registered_sizer = _REGISTERED_SIZERS.get(f.get("pattern"))
+    if registered_sizer is not None:
+        registered_sizer(f, crit, monthly_volume)
+        return
     if f.get("pattern") in _JOB_EXPANDING_EFFECT_PATTERNS:
         floor = f.get("runner_minute_setup_floor_s")
         if isinstance(floor, (int, float)) and floor > 0 and monthly_volume:
@@ -7611,6 +7787,8 @@ def _size_finding(f: dict[str, Any], crit: dict[str, Any],
                 "reason": "no measured repeated setup floor or monthly run volume",
                 "assumed_shards": 2,
             }
+    if f.get("mutable_shard_timings_static"):
+        return  # Pinning a timing record does not establish a measured saving.
     if f.get("positional_splitter_static"):
         # Source proves an unstable assignment rule, not a duration or current
         # imbalance. Any runner-minute saving (fewer shard timeouts and reruns)
@@ -7680,6 +7858,15 @@ def _size_finding(f: dict[str, Any], crit: dict[str, Any],
             "runner_min_unsized_reason",
             "affected test duration and monthly run count were not measured",
         )
+        return
+    if f.get("bun_install_cache_missing"):
+        f["wall_clock_p50_s"] = None
+        f["runner_min_saving"] = None
+        f["tier"] = 2
+        f["realization"] = "none"
+        reason = "the proposed cache's hit rate and warm Bun install time have not been measured"
+        f["size_note"] = f"runner-minute saving: unsized ({reason})"
+        _unsized_runner_min(f, reason)
         return
     cache_confirmation = f.get("cache_log_confirmation")
     confirmed_miss_majority = (
@@ -8118,7 +8305,7 @@ def _resolve_job_runner(job_key: str, job_runner: dict[str, str],
 def _stamp_sizing_basis(f: dict[str, Any]) -> None:
     """Stamp `sizing_basis` in place (never touches the pre-existing
     `measured_signal` — see _sizing_basis)."""
-    if f.get("sizing_basis") in {"measured", "modeled"}:
+    if f.get("opt2_setup_io_static") or f.get("sizing_basis") in {"measured", "modeled"}:
         return
     basis = _sizing_basis(f.get("pattern", ""))
     if basis is not None:
@@ -8816,6 +9003,8 @@ def _rm_door_policy(pattern: str) -> tuple[str, str]:
                 f"pattern {pattern!r} credits a runner-minute saving but has no door "
                 "policy — classify it in _RM_DOOR_OVERRIDES or give it a _SIZING model")
     model = cfg.get("model")
+    if model == "measured" and cfg.get("cap_to_measured_compute"):
+        return (_RM_DOOR_CLAMP, "measured step-based estimate capped to the affected jobs' completed compute")
     if model == "measured":
         return (_RM_DOOR_NOT_DERIVABLE,
                 "measured run-elimination detector — basis is the eliminated runs / "
@@ -9654,6 +9843,81 @@ def _stamp_pole_decomposition(entry: dict[str, Any], decomp: dict[str, Any] | No
             entry[key] = decomp[key]
 
 
+def _non_pr_step_drill(wf_doc: dict[str, Any], job_name: str,
+                       jobs: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Use a literal job shared by PR and sampled non-PR triggers for context."""
+    events = {str(job.get("_run_event") or "") for job in jobs}
+    declared = _workflow_declared_events(_wf_on(wf_doc))
+    if (not events or any(not _re.fullmatch(r"[a-z_]+", event) for event in events)
+            or events.intersection(_DEVELOPER_EVENTS)
+            or not events <= declared or not declared.intersection(_DEVELOPER_EVENTS)):
+        return None
+    specs = wf_doc.get("jobs")
+    match = _opt83_match_yaml_job(specs, job_name) if isinstance(specs, dict) else None
+    if match is None:
+        return None
+    _, spec = match
+    runner = spec.get("runs-on")
+    if isinstance(runner, str):
+        runner = [runner]
+    if (not isinstance(runner, list) or not runner
+            or not all(isinstance(label, str) and label for label in runner)):
+        return None
+    labels = set(runner)
+    if any(not isinstance(job.get("labels"), list)
+           or not all(isinstance(label, str) for label in job["labels"])
+           or set(job["labels"]) != labels for job in jobs):
+        return None
+    steps = spec.get("steps")
+    walk = job_walk(spec)
+    if (spec.get("uses") or not isinstance(steps, list) or not walk.leaves
+            or walk.malformed_reasons or walk.invalid_groups
+            or any(value.get("if") is not None and not isinstance(value["if"], (str, bool))
+                   for value in [spec, *walk.steps()])):
+        return None
+    # A literal configuration resolves to the same job for both triggers.
+    # Refuse computed steps, labels and inherited defaults instead of trying
+    # to evaluate expressions or following event data into a shell.
+    # `strategy` too: a matrix computed from the event is refused, not reasoned
+    # about. `inputs` exists only on workflow_dispatch / workflow_call, so a bare
+    # `if: inputs.x` (no `${{`) is event-dependent as well.
+    surfaces = [runner, steps, spec.get("if"), spec.get("env"), spec.get("defaults"),
+                spec.get("container"), spec.get("services"), spec.get("strategy"),
+                wf_doc.get("env"), wf_doc.get("defaults")]
+    runtime_context = _re.compile(
+        r"\$\{\{|github\s*(?:\.|\[)\s*['\"]?(?:event|ref|head_ref|base_ref)"
+        r"|\binputs\s*(?:\.|\[)"
+        r"|\bGITHUB_(?:EVENT|REF|HEAD_REF|BASE_REF)\w*", _re.IGNORECASE)
+    seen: set[int] = set()
+    for _ in range(10_000):
+        if not surfaces:
+            break
+        value = surfaces.pop()
+        if isinstance(value, str) and runtime_context.search(value):
+            return None
+        if isinstance(value, (list, dict)) and id(value) not in seen:
+            seen.add(id(value))
+            if isinstance(value, dict):
+                surfaces.extend(value.keys())
+                surfaces.extend(value.values())
+            else:
+                surfaces.extend(value)
+    else:
+        return None
+    # Every observed job must show the same step sequence before we pool it.
+    sequences = {tuple(str(step.get("name") or "") for step in (job.get("steps") or [])
+                       if isinstance(step, dict)) for job in jobs}
+    if len(sequences) != 1:
+        return None
+    observed = iter(next(iter(sequences)))
+    if not all(any(name == step["name"] for name in observed)
+               for step in walk.steps() if step.get("name")):
+        return None
+    drill: dict[str, Any] = {"events": sorted(events)}
+    _stamp_pole_decomposition(drill, _decompose_job_steps(jobs))
+    return drill if drill.get("steps") else None
+
+
 def _step_timeline(job: dict[str, Any], job_name: str,
                    job_dur_s: float) -> dict[str, Any]:
     """One job instance's per-step timeline in EXECUTION ORDER: each step's start
@@ -10270,6 +10534,15 @@ def _fetch_required_checks(
     masquerade as an authoritative not-required answer.
 
     Repo-agnostic: driven entirely off the GitHub API, no hardcoded names."""
+    from github_bulk_reads import protected_ref
+
+    protected = protected_ref(client, repo, branch) if branch else None
+    if protected is not None:
+        if branch_rules is not None:
+            branch_rules.update(strict=protected["strict"], merge_queue=protected["merge_queue"],
+                                complete=True)
+        return RequiredChecks(protected["names"], True, True, True)
+
     names: set[str] = set()
     strict_values: list[bool] = []
     merge_queue = False
@@ -10377,6 +10650,35 @@ def _fetch_required_checks(
         return None
     return RequiredChecks(
         frozenset(names), complete, classic_read, rulesets_read)
+
+
+def _merge_queue_bypass(client: "GhClient", repo: str, branch: str | None) -> bool | None:
+    """Whether anyone may merge to `branch` around its merge queue (OPT125).
+
+    GitHub returns a ruleset's `bypass_actors` only to callers who can edit it, so
+    an absent list is None (unknown), never "nobody". One enforced queue rule with
+    an empty list is enough: no other ruleset can loosen it."""
+    if not branch:
+        return None
+    rulesets = client.json(f"repos/{repo}/rulesets?includes_parents=true", allow_missing=True)
+    answers: list[bool | None] = []
+    for row in rulesets if isinstance(rulesets, list) else []:
+        rid = row.get("id") if isinstance(row, dict) else None
+        detail = (client.json(f"repos/{repo}/rulesets/{rid}", allow_missing=True)
+                  if rid is not None else None)
+        if not isinstance(detail, dict):
+            answers.append(None)
+            continue
+        if ((detail.get("enforcement") or "active") != "active"
+                or not _ruleset_ref_in_scope(detail, branch)
+                or not any(isinstance(rule, dict) and rule.get("type") == "merge_queue"
+                           for rule in detail.get("rules") or [])):
+            continue
+        actors = detail.get("bypass_actors")
+        answers.append(bool(actors) if isinstance(actors, list) else None)
+    if False in answers:
+        return False
+    return True if answers and None not in answers else None
 
 
 _OPT98_MIN_MERGES_PER_DAY = 30      # C1: below this the up-to-date rule is cheap
@@ -10542,11 +10844,17 @@ def _opt98_rebase_churn(client: 'GhClient', repo: str, numbers: list[Any]) -> di
     is the base NOW, not at run time. A timeline over one page is read to its
     first page, so the count is a lower bound.
     """
+    from github_bulk_reads import timelines as bulk_timelines
+
     sample = [n for n in numbers if isinstance(n, int)][:_OPT98_CHURN_SAMPLE]
+    measured = bulk_timelines(client, repo, sample)
     out = {'sampled': 0, 'unreadable': 0, 'merged_base': 0, 'force_pushed': 0,
            'updated': 0, 'truncated': 0}
     for number in sample:
-        events = client.json(f'repos/{repo}/issues/{number}/timeline?per_page=100', allow_missing=True)
+        events = measured.get(number)
+        if events is None:
+            events = client.json(
+                f'repos/{repo}/issues/{number}/timeline?per_page=100', allow_missing=True)
         if not isinstance(events, list):
             out['unreadable'] += 1
             continue
@@ -10974,8 +11282,9 @@ _STRUCTURAL_META: dict[str, dict[str, Any]] = {
             "test-failure exit; output-diff scoped vs full before adoption"),
         "rollout": (
             "run scoped + full in parallel for N runs (>=1-2 weeks of PRs) and "
-            "compare pass/fail + coverage before adoption; keep the full job on "
-            "the default branch and merge queue after adoption"),
+            "compare pass/fail + coverage before adoption; after adoption keep the "
+            "full job in a merge queue every change must pass, or otherwise on the "
+            "default branch or a schedule"),
     },
     "OPT71": {
         "severity": "HIGH", "risk": "MEDIUM",
@@ -11234,6 +11543,18 @@ def _opt25_family(variant: str) -> str | None:
     return ", ".join(parts)
 
 
+def _matrix_output_source(job: dict[str, Any]) -> tuple[str, str] | None:
+    """Read a direct needs output used as a matrix or its include list."""
+    strategy = job.get("strategy")
+    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+    if isinstance(matrix, dict):
+        matrix = matrix.get("include")
+    match = _re.fullmatch(
+        r"\s*\$\{\{\s*fromJSON\(\s*needs\.([\w-]+)\.outputs\.([\w-]+)\s*\)\s*\}\}\s*",
+        matrix, _re.IGNORECASE) if isinstance(matrix, str) else None
+    return (match[1], match[2]) if match else None
+
+
 def _opt25_planner_knobs(base: str, workflow_doc: dict[str, Any]) -> list[str]:
     """Follow matrix -> job output -> producing step, never execute repo code."""
     import shlex
@@ -11247,18 +11568,15 @@ def _opt25_planner_knobs(base: str, workflow_doc: dict[str, Any]) -> list[str]:
                         and _matrix_base_name(str(job["name"])) == base))]
     if len(matches) != 1:
         return []
-    strategy = matches[0].get("strategy") or {}
-    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
-    producer = _re.fullmatch(
-        r"\s*\$\{\{\s*fromJSON\(\s*needs\.([\w-]+)\.outputs\.([\w-]+)\s*\)\s*\}\}\s*",
-        matrix or "") if isinstance(matrix, str) else None
+    producer = _matrix_output_source(matches[0])
     if not producer:
         return []
-    job = jobs.get(producer[1]) or {}
+    producer_key, output_key = producer
+    job = jobs.get(producer_key) or {}
     if not isinstance(job, dict):
         return []
     outputs = job.get("outputs") or {}
-    expression = outputs.get(producer[2], "") if isinstance(outputs, dict) else ""
+    expression = outputs.get(output_key, "") if isinstance(outputs, dict) else ""
     step_ref = _re.fullmatch(
         r"\s*\$\{\{\s*steps\.([\w-]+)\.outputs\.[\w-]+\s*\}\}\s*", str(expression))
     if not step_ref:
@@ -12129,6 +12447,156 @@ def _opt97_job(doc: dict[str, Any], name: str) -> tuple[str, dict[str, Any]] | N
     return candidates[0] if len(candidates) == 1 else None
 
 
+# Workflow file -> head SHAs whose copy of that file is byte-identical to the
+# YAML this collection parsed (`collect` fills it once per collection). A run
+# from any other revision may carry jobs the current YAML no longer declares,
+# so an output-named matrix never claims that run's unnamed jobs (#514).
+_OUTPUT_MATRIX_CURRENT_HEADS: dict[str, set[str]] = {}
+
+
+def _git_blob_sha(data: bytes) -> str:
+    """The git blob id of `data`, the identity the contents API reports."""
+    # SHA-1 is the git object-id algorithm: a content identity, not a security check.
+    return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
+
+
+def _job_head_sha(job: dict[str, Any]) -> str:
+    return str(job.get("head_sha") or job.get("_run_head_sha") or "")
+
+
+def _static_matrix_job_names(spec: dict[str, Any]) -> set[str] | None:
+    """Every name a `name: ${{ matrix.<key> }}` job over a literal matrix can
+    render, or None when the matrix cannot be read without guessing."""
+    name = spec.get("name")
+    key = _re.fullmatch(r"\s*\$\{\{\s*matrix\.([A-Za-z_][\w-]*)\s*\}\}\s*",
+                        name) if isinstance(name, str) else None
+    strategy = spec.get("strategy")
+    matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+    if key is None or not isinstance(matrix, dict):
+        return None
+
+    def render(value: Any) -> str | None:
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        if isinstance(value, int) or (isinstance(value, str) and "${{" not in value):
+            return str(value)
+        return None
+
+    names: set[str] = set()
+    values = matrix.get(key[1])
+    if values is not None:
+        if not isinstance(values, list) or not values:
+            return None
+        names.update(render(v) for v in values)
+    include = matrix.get("include")
+    if include is not None:
+        if not isinstance(include, list):
+            return None
+        for entry in include:
+            if not isinstance(entry, dict):
+                return None
+            if key[1] in entry:
+                names.add(render(entry[key[1]]))
+            elif values is None or set(matrix) - {key[1], "include", "exclude"}:
+                # The entry may form a new leg with no `key` value at all.
+                return None
+    return names if names and None not in names else None
+
+
+def _output_named_matrix_job(job: dict[str, Any]) -> bool:
+    name = job.get("name")
+    return (not job.get("uses") and isinstance(name, str)
+            and bool(_re.fullmatch(r"\s*\$\{\{\s*matrix\.[\w.-]+\s*\}\}\s*", name))
+            and _matrix_output_source(job) is not None)
+
+
+def _output_matrix_matches(
+    doc: dict[str, Any], run: list[dict[str, Any]],
+    current_heads: "set[str] | frozenset[str] | None",
+) -> dict[int, tuple[str, dict[str, Any]]]:
+    """Bind otherwise unclaimed jobs using the producer in this job list.
+
+    Only for a run whose head ran the same workflow file as `doc`
+    (`current_heads`); without that proof nothing is bound."""
+    if not current_heads:
+        return {}
+    jobs = doc.get("jobs")
+    if not isinstance(jobs, dict):
+        return {}
+    candidates = [(str(key), job) for key, job in jobs.items()
+                  if isinstance(job, dict) and _output_named_matrix_job(job)]
+    if len(candidates) != 1:
+        return {}
+    candidate = candidates[0]
+    source = _matrix_output_source(candidate[1])
+    assert source is not None
+    producer, output = source
+    needs = candidate[1].get("needs")
+    producer_job = jobs.get(producer)
+    outputs = producer_job.get("outputs") if isinstance(producer_job, dict) else None
+    if (not (needs == producer or isinstance(needs, list) and producer in needs)
+            or not isinstance(outputs, dict) or output not in outputs):
+        return {}
+
+    def run_id(job: dict[str, Any]) -> str:
+        api_id, context_id = job.get("run_id"), job.get("_run_id")
+        if api_id and context_id and str(api_id) != str(context_id):
+            return ""
+        return str(api_id or context_id or "")
+
+    # A direct, templated, or reusable-caller claim blocks the fallback, even
+    # when several named jobs claim the row and ordinary resolution refuses it.
+    def claims(key: str, spec: dict[str, Any], name: str) -> bool:
+        display = str(spec.get("name") or key)
+        strategy = spec.get("strategy")
+        if _name_template_is_degenerate(display):
+            # A placeholder-only name over a literal matrix claims only the
+            # names that matrix renders; any other placeholder-only name
+            # could render anything, so it claims every job.
+            rendered = _static_matrix_job_names(spec)
+            return (rendered is None or name in rendered
+                    or bool(spec.get("uses")) and any(
+                        name.startswith(leg + " / ") for leg in rendered))
+        return (display == name
+                or _name_template_regex(display).fullmatch(name) is not None
+                or _static_matrix_leg_match(
+                    display, isinstance(strategy, dict) and bool(strategy.get("matrix")), name)
+                or bool(spec.get("uses") and name.startswith(display + " / ")))
+
+    other_jobs = [(str(key), job) for key, job in jobs.items()
+                  if str(key) != candidate[0] and isinstance(job, dict)]
+    upstream = [
+        job for job in run
+        if job.get("conclusion") not in {"skipped", "cancelled"}
+        and job.get("status") in {None, "completed"}
+        and _opt97_job(doc, str(job.get("name") or "")) == (producer, producer_job)
+    ]
+    if len(upstream) != 1:
+        return {}
+    parent = upstream[0]
+    parent_head = _job_head_sha(parent)
+    if parent_head not in current_heads:
+        return {}
+    parent_run = run_id(parent)
+    parent_end = _parse_dt(parent.get("completed_at"))
+    if not parent_run or parent_end is None:
+        return {}
+    proven = {}
+    for job in run:
+        name = str(job.get("name") or "")
+        started = _parse_dt(job.get("started_at"))
+        child_attempt = job.get("run_attempt") or job.get("_run_attempt")
+        parent_attempt = parent.get("run_attempt") or parent.get("_run_attempt")
+        if (name and job.get("conclusion") != "skipped" and run_id(job) == parent_run
+                and _job_head_sha(job) == parent_head
+                and started is not None and started > parent_end
+                and (child_attempt is None or parent_attempt is None
+                     or child_attempt == parent_attempt)
+                and not any(claims(key, spec, name) for key, spec in other_jobs)):
+            proven[id(job)] = candidate
+    return proven
+
+
 # A group key naming any of these differs per ref, PR, commit or run, so it never
 # makes unrelated PRs wait on each other. Anything else is shared across PRs.
 _OPT97_SCOPED_GROUP = re.compile(
@@ -12169,7 +12637,10 @@ def _opt97_intervals(wf_path, run, doc):
     the group frees), else the job's created_at, moved past the last needed
     upstream completion. None when an upstream completion is unknown. Unresolved
     jobs (no single YAML job) keep their created_at and carry no group."""
-    resolved = {id(j): _opt97_job(doc, str(j.get("name", ""))) for j in run}
+    matrix_matches = _output_matrix_matches(
+        doc, run, _OUTPUT_MATRIX_CURRENT_HEADS.get(wf_path))
+    resolved = {id(j): _opt97_job(doc, str(j.get("name", ""))) or matrix_matches.get(id(j))
+                for j in run}
     out = []
     for j in run:
         if j.get("conclusion") == "skipped":
@@ -17636,6 +18107,7 @@ class ResolvedLeaves:
     # False when the scan's manifest walk stopped early: the OPT84 binary read
     # then trusts only a package.json read in the step's own directory.
     walk_complete: bool = True
+    nx_project_root: Path | None = None
 
 
 def _resolve_run_leaves(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
@@ -17644,7 +18116,8 @@ def _resolve_run_leaves(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, s
                         stop: "Callable[..., tuple | None] | None" = None,
                         chain: "list[str] | None" = None, depth: int = 0,
                         runner: str = "npx",
-                        walk_complete: bool = True) -> ResolvedLeaves:
+                        walk_complete: bool = True,
+                        nx_project_root: Path | None = None) -> ResolvedLeaves:
     """Every leaf command `cmd` runs: split on `&&`, `||`, `;`, `|` and newlines,
     package-manager script calls followed into `scripts_by_dir[wd]` up to
     `_OPT82_MAX_SCRIPT_DEPTH`, runner wrappers unwrapped. A literal `cd` is
@@ -17658,7 +18131,8 @@ def _resolve_run_leaves(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, s
     `_opt82_script_ref`).
     `stop(rest, wd, runner, chain)` ends the walk at the first leaf it returns
     a tuple for (OPT82's ESLint leaf); the result is then `verdict`."""
-    acc = ResolvedLeaves([], [], walk_complete=walk_complete)
+    acc = ResolvedLeaves([], [], walk_complete=walk_complete,
+                         nx_project_root=nx_project_root)
     acc.verdict = _rl_walk(cmd, wd, scripts_by_dir, scripts_unreadable, relevant,
                            stop, chain, depth, runner, acc)
     return acc
@@ -18265,6 +18739,108 @@ def _rl_effective_scripts(wd: str, scripts_by_dir: dict[str, dict[str, str]],
         d = posixpath.dirname(d)
 
 
+def _rl_nx_script_target(
+    root: Path, address: str, scripts_by_dir: dict[str, dict[str, str]],
+) -> tuple[str, str] | None:
+    """Resolve a literal Nx project:target backed by an explicit run-script executor."""
+    match = _re.fullmatch(r"([@\w./-]+):([\w.-]+)", address)
+    if match is None:
+        return None
+    project, target = match.groups()
+    choices = []
+    try:
+        base = root.resolve(strict=True)
+        for directory in scripts_by_dir:
+            config = (base / directory / "project.json").resolve()
+            if not config.is_relative_to(base):
+                return None
+            if not config.exists():
+                continue
+            if not config.is_file() or config.stat().st_size > 256 * 1024:
+                return None
+            config_doc = json.loads(config.read_text(encoding="utf-8"))
+            if not isinstance(config_doc, dict):
+                return None
+            if config_doc.get("name") != project:
+                continue
+            if config_doc.get("root", directory) != directory:
+                return None
+            spec = config_doc.get("targets", {}).get(target)
+            if not isinstance(spec, dict) or spec.get("executor") != "nx:run-script":
+                return None
+            if spec.get("configurations") or spec.get("defaultConfiguration"):
+                return None
+            options = spec.get("options")
+            script = (options.get("script") if isinstance(options, dict)
+                      and set(options) == {"script"} else None)
+            if not isinstance(script, str) or script not in scripts_by_dir[directory]:
+                return None
+            choices.append((directory, script))
+    except (OSError, ValueError, AttributeError, RuntimeError):
+        return None
+    return choices[0] if len(choices) == 1 else None
+
+
+def _rl_nx_runs_script(root: Path, directory: str, task: str) -> bool:
+    """Whether `nx run-many -t <task>` runs `directory`'s package.json script.
+
+    Nx prefers a project.json target, a package.json `nx` target and the
+    targets plugins infer over the script of the same name, and nx.json
+    `targetDefaults` can supply a command. Anything other than a plain script
+    target, or a config that cannot be read, is not proof."""
+    def _doc(path: Path) -> "dict | None":
+        real = path.resolve()
+        if not real.is_relative_to(base):
+            raise ValueError("Nx config outside the checkout")
+        if not real.exists():
+            return None
+        if not real.is_file() or real.stat().st_size > 256 * 1024:
+            raise ValueError("Nx config unreadable")
+        doc = json.loads(real.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict):
+            raise ValueError("Nx config is not an object")
+        return doc
+
+    try:
+        base = root.resolve(strict=True)
+        nx = _doc(base / "nx.json") or {}
+        if nx.get("plugins"):
+            return False
+        defaults = nx.get("targetDefaults") or {}
+        if not isinstance(defaults, dict):
+            return False
+        spec = defaults.get(task)
+        if isinstance(spec, dict) and {"executor", "command", "options"} & set(spec):
+            return False
+        pkg = _doc(base / directory / "package.json") or {}
+        nx_block = pkg.get("nx")
+        if nx_block is not None:
+            if not isinstance(nx_block, dict) or not isinstance(nx_block.get("targets", {}), dict):
+                return False
+            if task in (nx_block.get("targets") or {}):
+                return False
+        project = _doc(base / directory / "project.json")
+        if project is None:
+            return True
+        targets = project.get("targets", {})
+        if not isinstance(targets, dict):
+            return False
+        spec = targets.get(task)
+        if spec is None:
+            return True
+        options = spec.get("options") if isinstance(spec, dict) else None
+        return (isinstance(spec, dict) and spec.get("executor") == "nx:run-script"
+                and not spec.get("configurations") and not spec.get("defaultConfiguration")
+                and isinstance(options, dict) and options == {"script": task})
+    except (OSError, ValueError, AttributeError, RuntimeError):
+        return False
+
+
+# Bun builtins that defer to a package script of the same name except inside
+# that script or under `--no-script` (bun.com/docs/lint, bun.com/docs/format).
+_RL_BUN_BUILTIN_TOOLS = frozenset({"lint", "fmt"})
+
+
 def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
              scripts_unreadable: "frozenset[str]",
              relevant: "Callable[[str], bool] | None",
@@ -18272,7 +18848,8 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
              chain: "list[str] | None", depth: int, runner: str,
              acc: ResolvedLeaves, in_runner: "str | None" = None,
              stack: "frozenset[tuple[str, str]]" = frozenset(),
-             inherited_env: "tuple[str, ...] | None" = ()) -> "tuple | None":
+             inherited_env: "tuple[str, ...] | None" = (),
+             task_selection_unknown: bool = False) -> "tuple | None":
     """One level of `_resolve_run_leaves`. Control flow is OPT82's original
     resolver, verbatim, so its verdict is byte-identical (a snapshot test pins
     it); the leaves and unresolved records are collected beside it.
@@ -18345,7 +18922,7 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
         if call is not None:               # `npx -c '<command>'`
             sub = _rl_walk(call, wd, scripts_by_dir, scripts_unreadable, relevant,
                            stop, chain, depth + 1, seg_runner, acc,
-                           in_runner, stack, effective_env)
+                           in_runner, stack, effective_env, task_selection_unknown)
             if sub is not None and sub[0] != "unresolvable":
                 return _found(sub)
             if sub is not None:
@@ -18355,6 +18932,17 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
             hit = stop(rest, wd, seg_runner, chain)
             if hit is not None:
                 return _found(hit)
+        if (relevant is None and acc.nx_project_root is not None
+                and len(rest) == 3 and rest[:2] == ["nx", "run"]
+                and not in_runner and not scripts_unreadable
+                and depth < _OPT82_MAX_SCRIPT_DEPTH and acc.walk_complete):
+            target = _rl_nx_script_target(acc.nx_project_root, rest[2], scripts_by_dir)
+            if target is not None and target not in stack:
+                d, task = target
+                _rl_walk(scripts_by_dir[d][task], d, scripts_by_dir, scripts_unreadable,
+                         relevant, stop, chain + [f"nx run {rest[2]}"], depth + 1,
+                         seg_runner, acc, "nx", stack | {target}, effective_env)
+                continue
         tr = _rl_task_runner(toks) if relevant is None else None
         if tr is not None:
             tool, tasks, tr_fwd = tr
@@ -18397,12 +18985,25 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
                     break
                 targets += [(d, task) for d in dirs]
             pm_runner = _OPT82_RUNNER_BY_PM.get(toks[0] if toks else "", runner)
+            selector_args = rest[:rest.index("--")] if "--" in rest else rest
+            selector_flags = {arg.split("=", 1)[0] for arg in selector_args[1:]
+                              if arg.startswith("-")}
+            # The generic walker can enumerate possible scripts even for a
+            # filtered task. That is not proof of which configs TypeScript ran.
+            unknown_selection = (
+                (tool == "turbo" and bool(selector_flags))
+                or (tool == "nx" and (selector_args[1:2] != ["run-many"]
+                    or not selector_flags <= {"-t", "--target", "--targets", "--all"})))
             for d, task in targets:
                 body = scripts_by_dir[d][task]
+                # Nx may run a configured or inferred target, not this script.
+                script_unproven = (tool == "nx" and acc.nx_project_root is not None
+                                   and not _rl_nx_runs_script(acc.nx_project_root, d, task))
                 _rl_walk(body + (" " + shlex.join(tr_fwd) if tr_fwd else ""), d,
                          scripts_by_dir, scripts_unreadable, relevant, stop,
                          chain + [f"{tool} run {task} ({d or '.'})"], depth + 1,
-                         pm_runner, acc, tool, stack | {(d, task)}, effective_env)
+                         pm_runner, acc, tool, stack | {(d, task)}, effective_env,
+                         unknown_selection or script_unproven)
             continue
         dlg = _opt82_delegator(toks)
         if relevant is None and dlg in _RL_NON_JS_DELEGATORS:
@@ -18418,6 +19019,14 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
             effective=(_rl_effective_scripts(wd, scripts_by_dir, scripts_unreadable,
                                              acc.walk_complete)
                        if relevant is None and lost is None else None))
+        if (ref is not None and relevant is None and toks[:1] == ["bun"]
+                and toks[1:2] == [ref[0]] and ref[0] in _RL_BUN_BUILTIN_TOOLS
+                and ("--no-script" in toks or (wd, ref[0]) in stack)):
+            # Bun's docs: `bun lint` / `bun fmt` runs a package script of that
+            # name, but inside that script, or with `--no-script`, it is Bun's
+            # own linter / formatter (`bun run lint` is always the script).
+            # The all-leaves read only: OPT82 unchanged.
+            ref = None
         if ref is None:
             if rest:
                 acc.leaves.append({"command": shlex.join(rest), "tokens": list(rest),
@@ -18425,7 +19034,9 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
                                    "runner": seg_runner, "chain": list(chain),
                                    "env": (list(effective_env)
                                            if effective_env is not None else None),
-                                   **({"task_runner": {"tool": in_runner}}
+                                   **({"task_runner": {"tool": in_runner,
+                                                       **({"selection_unknown": True}
+                                                          if task_selection_unknown else {})}}
                                       if in_runner else {})})
             continue
         name, scoped = ref
@@ -18449,7 +19060,7 @@ def _rl_walk(cmd: str, wd: str, scripts_by_dir: dict[str, dict[str, str]],
                        wd, scripts_by_dir, scripts_unreadable, relevant, stop,
                        chain + [f"{toks[0]} run {name}"], depth + 1,
                        _OPT82_RUNNER_BY_PM.get(toks[0], "npx"), acc, in_runner,
-                       stack | {(wd, name)}, effective_env)
+                       stack | {(wd, name)}, effective_env, task_selection_unknown)
         if sub is not None and sub[0] != "unresolvable":
             return _found(sub)
         if sub is not None and lint_named:
@@ -19879,7 +20490,8 @@ def _opt107_side_effect_job_names(wf_doc: dict[str, Any]) -> set[str]:
             run, uses = step.get("run"), step.get("uses")
             if ((isinstance(run, str) and _OPT107_SIDE_EFFECT_STEP_RE.search(run))
                     or (isinstance(uses, str)
-                        and _OPT107_SIDE_EFFECT_USES_RE.search(uses))):
+                        # The action, never its ref: `@release/v1` is a version.
+                        and _OPT107_SIDE_EFFECT_USES_RE.search(uses.split("@", 1)[0]))):
                 side_effect = True
         if side_effect:
             names.update(label.strip().lower() for label in labels if label.strip())
@@ -21074,6 +21686,8 @@ def _static_matrix_leg_match(name: str, is_matrix: bool, check: str) -> bool:
 def _check_to_job_node(
     check: str, job_graph: dict[str, dict[str, dict[str, Any]]],
     crit_by_wf: dict[str, dict[str, Any]],
+    *,
+    output_nodes: dict[tuple[str, str], str] | None = None,
 ) -> tuple[str, str] | None:
     """Map a measured check-run name to its (workflow_file, job_id) in `job_graph`,
     or None when no job produces it (a fileless/managed/external check, or one we
@@ -21121,7 +21735,16 @@ def _check_to_job_node(
         for jid, info in jobs.items():           # exact display-name match
             if (info.get("name") or jid) == check:
                 return (wf, jid)
+        if m[1] == check:
+            # A run-proven output-named matrix leg (no other job's name claims
+            # it) outranks another job's placeholder-only template.
+            observed = (output_nodes.get((wf, check)) if output_nodes is not None
+                        else (crit_by_wf[wf].get("output_matrix_job_nodes") or {}).get(check))
+            if observed is not None and jobs.get(observed, {}).get("output_named_matrix"):
+                return wf, observed
         for jid, info in jobs.items():           # matrix-template match
+            if info.get("output_named_matrix"):
+                continue  # a placeholder-only name is not attribution evidence
             nm = info.get("name") or jid
             # Same leading-placeholder refusal as the scanned/static resolvers, but only for a
             # NON-direct (token-subset) anchor: `_map_check_to_job` anchors a WORKFLOW, so a subset
@@ -22428,6 +23051,361 @@ def _deepen_candidates(crit_by_wf: dict[str, dict[str, Any]],
             and (c.get("long_pole_p50") or 0) > 0}
 
 
+@dataclass(frozen=True)
+class _PredecessorStage:
+    node: str
+    job: dict[str, Any]
+    duration_s: float
+    margin_s: float
+    wait_s: float
+
+
+@dataclass(frozen=True)
+class _ReplayRun:
+    """One sampled run's job graph, enough to replay it with a job made shorter.
+
+    `legs` holds every ancestor of the pole as (wait after its last `needs:` finished,
+    duration) per recorded job (matrix legs included). Times are seconds from the run's
+    first job start, so a root job's wait is its observed start offset."""
+    needs: dict[str, tuple[str, ...]]
+    legs: dict[str, tuple[tuple[float, float], ...]]
+    pole: str
+    pole_wait: float
+    checkouts: dict[str, float]
+
+
+@dataclass(frozen=True)
+class _StartDelayObservation:
+    offset_s: float
+    stages: list[_PredecessorStage]
+    replay: _ReplayRun | None = None
+
+    @property
+    def path(self) -> tuple[str, ...]:
+        return tuple(stage.node for stage in self.stages)
+
+
+def _replay_pole_start(run: _ReplayRun, shorten: dict[str, float] | None = None,
+                       drop_edge: tuple[str, str] | None = None) -> float:
+    """Forward replay (#542): each job starts its observed wait after the last of its
+    `needs:` finishes and keeps its observed duration; a shortened job's legs run
+    `shorten[node]` seconds less (never below zero)."""
+    shorten = shorten or {}
+    finish: dict[str, float] = {}
+
+    def release(node: str) -> float:
+        return max((end(parent) for parent in run.needs[node]
+                    if (parent, node) != drop_edge), default=0.0)
+
+    def end(node: str) -> float:
+        if node not in finish:
+            start = release(node)
+            cut = shorten.get(node, 0.0)
+            finish[node] = max(start + wait + max(dur - cut, 0.0)
+                               for wait, dur in run.legs[node])
+        return finish[node]
+
+    return release(run.pole) + run.pole_wait
+
+
+def _replay_gain(runs: list[_ReplayRun | None], *,
+                 shorten: dict[str, float] | list[dict[str, float]] | None = None,
+                 drop_edge: tuple[str, str] | None = None) -> float | None:
+    """Median seconds the pole would start earlier across the sampled runs, or None
+    when any run's graph or timestamps were incomplete (never guessed). `shorten` may
+    be one mapping for every run or one per run."""
+    if not runs or any(run is None for run in runs):
+        return None
+    per_run = shorten if isinstance(shorten, list) else [shorten or {}] * len(runs)
+    gains = []
+    for run, cut in zip(runs, per_run):
+        if cut is None:
+            return None
+        gain = _replay_pole_start(run) - _replay_pole_start(run, cut, drop_edge)
+        if cut:
+            gain = min(gain, max(cut.values()))
+        gains.append(max(gain, 0.0))
+    return round(statistics.median(gains), 1)
+
+
+def _replay_run(target_node: str, target: dict[str, Any], origin: Any,
+                by_node: dict[str, list[dict[str, Any]]],
+                graph: dict[str, dict[str, Any]]) -> _ReplayRun | None:
+    """The pole's ancestor graph for one run, or None when any ancestor is missing,
+    unsuccessful, untimed, reusable or started before its `needs:` finished."""
+    needs: dict[str, tuple[str, ...]] = {}
+    pending = list(graph[target_node].get("needs") or [])
+    while pending:
+        node = pending.pop()
+        if node in needs:
+            continue
+        if node not in graph or graph[node].get("reusable"):
+            return None
+        needs[node] = tuple(graph[node].get("needs") or [])
+        pending += needs[node]
+    times: dict[str, list[tuple[Any, Any]]] = {}
+    for node in needs:
+        rows = by_node.get(node) or []
+        if not rows:
+            return None
+        spans = []
+        for job in rows:
+            begin = _parse_dt(job.get("started_at"))
+            end = _parse_dt(job.get("completed_at"))
+            if job.get("conclusion") != "success" or begin is None or end is None \
+                    or not origin <= begin <= end:
+                return None
+            spans.append((begin, end))
+        times[node] = spans
+
+    def released(parents: tuple[str, ...]) -> Any:
+        return max((end for parent in parents for _, end in times[parent]), default=origin)
+
+    legs = {}
+    for node, spans in times.items():
+        ready = released(needs[node])
+        if any(begin < ready for begin, _ in spans):
+            return None
+        legs[node] = tuple(((begin - ready).total_seconds(), (end - begin).total_seconds())
+                           for begin, end in spans)
+    started = _parse_dt(target.get("started_at"))
+    ready = released(tuple(graph[target_node].get("needs") or []))
+    if started is None or started < ready:
+        return None
+    checkouts = {}
+    for node in needs:
+        if len(by_node[node]) == 1:
+            row = by_node[node][0]
+            name = str(row.get("name") or node)
+            steps = _step_timeline(row, name, legs[node][0][1])["steps"]
+            found = [step["dur_s"] for step in steps if _re.fullmatch(
+                r"Run actions/checkout@v[0-9]+(?:\.[0-9]+)*", step["name"])]
+            if len(found) == 1:
+                checkouts[node] = float(found[0])
+    needs[target_node] = tuple(graph[target_node].get("needs") or [])
+    return _ReplayRun(needs, legs, target_node, (started - ready).total_seconds(), checkouts)
+
+
+def _pole_start_delay(
+    job_name: str,
+    runs: list[list[dict[str, Any]]],
+    graph: dict[str, dict[str, Any]],
+    workflow: dict[str, Any],
+    proved_heads: set[str] | frozenset[str] | None,
+) -> dict[str, Any] | None:
+    """Follow the last measured completion at each join, within the same run.
+
+    The result carries a private `replay` list (one `_ReplayRun` per sampled run on the
+    reported path) that `_stamp_predecessor_levers` consumes and removes."""
+    if not any(node.get("needs") for node in graph.values()):
+        return None
+    observations: list[_StartDelayObservation] = []
+    possible = 0
+    for jobs in runs:
+        targets = [job for job in jobs if job.get("name") == job_name
+                   and job.get("conclusion") == "success"]
+        if len(targets) != 1:
+            continue
+        target = targets[0]
+        started = _parse_dt(target.get("started_at"))
+        if started is None:
+            continue
+        possible += 1
+        proved = _output_matrix_matches(workflow, jobs, proved_heads)
+        by_node: dict[str, list[dict]] = defaultdict(list)
+        for job in jobs:
+            name = str(job.get("name") or "")
+            if id(job) in proved:
+                matches = [proved[id(job)][0]]
+            else:
+                matches = [key for key, node in graph.items()
+                           if not node.get("output_named_matrix")
+                           and ((node.get("name") or key) == name
+                                or (not _name_template_is_degenerate(node.get("name") or key)
+                                    and _name_template_regex(node.get("name") or key).match(name))
+                                or _static_matrix_leg_match(node.get("name") or key,
+                                                            node.get("matrix"), name))]
+            if len(matches) == 1:
+                by_node[matches[0]].append(job)
+        node = next((key for key, rows in by_node.items()
+                     if any(job is target for job in rows)), None)
+        if node is None or graph[node].get("reusable") or not graph[node].get("needs"):
+            continue
+        target_node = node
+        starts = [_parse_dt(job.get("started_at")) for job in jobs
+                  if job.get("conclusion") != "skipped"]
+        if any(value is None for value in starts):
+            continue
+        origin = min(starts)
+        cursor = started
+        stages = []
+        seen: set[str] = set()
+        pending = graph[node].get("needs")
+        while pending and node not in seen:
+            seen.add(node)
+            candidates = []
+            for parent in pending:
+                parent_jobs = by_node.get(parent) or []
+                if not parent_jobs or graph[parent].get("reusable"):
+                    break
+                for job in parent_jobs:
+                    begin = _parse_dt(job.get("started_at"))
+                    end = _parse_dt(job.get("completed_at"))
+                    if (job.get("conclusion") != "success" or begin is None
+                            or end is None or not origin <= begin <= end <= cursor):
+                        break
+                    candidates.append((end, parent, job, begin))
+                else:
+                    continue
+                break
+            else:
+                candidates.sort(key=lambda row: row[0], reverse=True)
+                end, parent, job, begin = candidates[0]
+                stage_wait = (cursor - end).total_seconds()
+                margin = ((end - candidates[1][0]).total_seconds()
+                          if len(candidates) > 1 else (end - begin).total_seconds())
+                if margin == 0:
+                    break  # simultaneous completions cannot identify one last releaser
+                stages.append(_PredecessorStage(
+                    parent, job, (end - begin).total_seconds(), margin, stage_wait))
+                node, cursor = parent, begin
+                pending = graph[node].get("needs")
+                continue
+            break
+        if not pending and stages:
+            observations.append(_StartDelayObservation(
+                (started - origin).total_seconds(), stages,
+                _replay_run(target_node, target, origin, by_node, graph)))
+    if not observations:
+        return None
+    path, count = Counter(row.path for row in observations).most_common(1)[0]
+    if 2 * count <= possible:
+        return None
+    same_path = [row for row in observations if row.path == path]
+    offset = statistics.median(row.offset_s for row in same_path)
+    typical = min(same_path, key=lambda row: abs(row.offset_s - offset))
+    predecessors = []
+    for index in reversed(range(len(path))):
+        stage = typical.stages[index]
+        name = str(stage.job.get("name") or stage.node)
+        checkout_times = []
+        for row in same_path:
+            observed = row.stages[index]
+            steps = _step_timeline(observed.job, name, observed.duration_s)["steps"]
+            checkouts = [step["dur_s"] for step in steps if _re.fullmatch(
+                r"Run actions/checkout@v[0-9]+(?:\.[0-9]+)*", step["name"])]
+            if len(checkouts) == 1:
+                checkout_times.append(checkouts[0])
+        predecessors.append({
+            "node": stage.node,
+            "job": name,
+            "job_id": stage.job.get("id"),
+            "median_duration_s": round(statistics.median(
+                row.stages[index].duration_s for row in same_path), 1),
+            "median_wait_after_s": round(statistics.median(
+                row.stages[index].wait_s for row in same_path), 1),
+            "median_checkout_s": (round(statistics.median(checkout_times), 1)
+                                  if len(checkout_times) == count else None),
+            "timeline": _step_timeline(stage.job, name, stage.duration_s),
+        })
+    return {
+        "median_start_offset_s": round(offset, 1),
+        "median_post_needs_wait_s": round(statistics.median(
+            row.stages[0].wait_s for row in same_path), 1),
+        "sample_count": count,
+        "candidate_count": possible,
+        "predecessors": predecessors,
+        "replay": [row.replay for row in same_path],
+    }
+
+
+def _start_delay_graph_current(wf: str, current_graph_wfs: set[str],
+                               config_era_facts: list[dict[str, Any]]) -> bool:
+    """True when the workflow's FINAL kept runs used its current file, so the scanned
+    `needs:` graph explains their starts (#542). The partition-time set covers runs that
+    were post-change from the start; a `post_only_thin` flip re-drilled the spine from
+    post-change runs only, after that set was filled."""
+    return wf in current_graph_wfs or any(
+        fact.get("workflow_file") == wf and fact.get("rule") == "post_only_thin"
+        for fact in config_era_facts)
+
+
+def _drop_start_delay_replays(*pole_lists: list[dict[str, Any]]) -> None:
+    """The replay model is collection-time state; it never reaches findings.json."""
+    for poles in pole_lists:
+        for pole in poles or []:
+            delay = pole.get("start_delay") if isinstance(pole, dict) else None
+            if isinstance(delay, dict):
+                delay.pop("replay", None)
+
+
+def _stamp_predecessor_levers(
+    poles: list[dict[str, Any]], findings: list[dict[str, Any]],
+    workflows: dict[str, Any],
+) -> None:
+    """Attach replayed ceilings to pole stages without crediting unmeasured savings.
+
+    Each ceiling is the median, over the sampled runs, of how much earlier the pole
+    would start if the job were that much shorter (or the `needs:` edge were gone),
+    replaying the run's own job graph (#542). An incomplete run withholds it."""
+    by_workflow: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for finding in findings:
+        if finding.get("pattern") in {"OPT13", "OPT21", "OPT28"}:
+            by_workflow[finding.get("workflow_file") or ""].append(finding)
+    for pole in poles:
+        delay = pole.get("start_delay")
+        if not delay:
+            continue
+        replays = delay.pop("replay", None) or []
+        workflow = pole.get("workflow_file") or ""
+        specs = (workflows.get(workflow) or {}).get("jobs") or {}
+        stages = delay["predecessors"]
+        # Each stage's dependent on the path: the next stage, or the pole itself for the
+        # last one (its graph node comes from the replay; none means withheld).
+        pole_node = replays[0].pole if replays and replays[0] is not None else None
+        dependents = [(stages[i + 1]["node"], stages[i + 1]["job"]) if i + 1 < len(stages)
+                      else (pole_node, str(pole.get("job") or pole.get("check") or pole_node))
+                      for i in range(len(stages))]
+        for earlier, stage in enumerate(stages):
+            node = stage["node"]
+            for finding in by_workflow.get(workflow, []):
+                pattern = finding["pattern"]
+                names = finding.get("affected_jobs") or []
+                matched = node in names or stage["job"] in names
+                seconds = None
+                if matched and pattern == "OPT28":
+                    spec = specs.get(node) or {}
+                    # A unique YAML checkout and a unique recorded checkout are
+                    # needed to attribute the observed duration to this hit.
+                    checkouts = [step for step in spec.get("steps") or []
+                                 if isinstance(step, dict)
+                                 and str(step.get("uses") or "").startswith("actions/checkout@")]
+                    if (len(checkouts) == 1 and not checkouts[0].get("name")
+                            and (checkouts[0].get("with") or {}).get("fetch-depth") in (0, "0")
+                            and all(run is not None for run in replays)):
+                        seconds = _replay_gain(replays, shorten=[
+                            {node: run.checkouts[node]} if node in run.checkouts else None
+                            for run in replays])
+                elif matched and pattern == "OPT13":
+                    ceiling = finding.get("opt13_wall_clock_ceiling_s")
+                    if isinstance(ceiling, (int, float)) and ceiling > 0:
+                        seconds = _replay_gain(replays, shorten={node: float(ceiling)})
+                elif pattern == "OPT21" and dependents[earlier][0]:
+                    edge = finding.get("opt21_edge_sizing") or {}
+                    dependent = dependents[earlier][0]
+                    if edge.get("dependency") == node and edge.get("dependent") == dependent:
+                        gain = _replay_gain(replays, drop_edge=(node, dependent))
+                        bound = edge["chain_before_s"] - edge["chain_after_s"]
+                        seconds = None if gain is None else min(gain, bound)
+                if isinstance(seconds, (int, float)) and seconds > 0:
+                    lever = {"finding_id": finding["id"], "pattern": pattern,
+                             "ceiling_s": round(seconds, 1)}
+                    if pattern == "OPT21":
+                        # The lever is the edge, not the job it leaves.
+                        lever["edge_to"] = dependents[earlier][1]
+                    stage.setdefault("levers", []).append(lever)
+
+
 def _pole_mapping(check_name: str, crit_by_wf: dict[str, dict[str, Any]],
                   mapping: tuple[str, str] | None,
                   job_graph: dict[str, dict[str, dict[str, Any]]] | None = None,
@@ -22782,6 +23760,185 @@ def _opt83_same_tree(a: str, b: str) -> bool:
     return a == b or a == "." or b == "." or b.startswith(a + "/") or a.startswith(b + "/")
 
 
+_OPT83_DATABASE_IMAGE_RE = _re.compile(
+    r"(?:(?:docker\.io/)?library/)?(?:postgres|mysql|redis)(?::[\w.-]+)?"
+)
+_OPT83_DATABASE_ACTION_RE = _re.compile(
+    r"(?:supercharge/redis-github-action|harmon758/postgresql-action|"
+    r"mirromutth/mysql-action)@[\w.-]+"
+)
+# Below this, a same-runner overlap is noise next to a long pole's run-to-run
+# spread. VERBATIM-SYNC: `verify_report._VR_OPT83_DATABASE_MIN_OVERLAP_S`.
+_OPT83_DATABASE_MIN_OVERLAP_S = 10.0
+_OPT83_OVERLAP_INSTALL_RE = _re.compile(
+    r"(?:npm (?:ci|install)|pnpm install|yarn install|bun install|"
+    r"uv sync|pip install -r [\w./-]+)(?: --(?:frozen-lockfile|ignore-scripts|immutable))*"
+)
+
+
+def _opt83_compose_database(root: Path | None, args: list[str]) -> bool:
+    """Only a single literal service in the default, readable Compose file."""
+    if root is None or not args or not _re.fullmatch(r"[\w.-]+", args[-1]):
+        return False
+    if any(arg not in {"-d", "--wait", "--no-build"} for arg in args[:-1]):
+        return False
+    if not {"--wait", "-d"}.intersection(args[:-1]):
+        return False
+    files = [root / name for name in (
+        "compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"
+    ) if (root / name).exists()]
+    if len(files) != 1 or any(
+        (root / name).exists() for name in (
+            ".env", "compose.override.yaml", "compose.override.yml",
+            "docker-compose.override.yaml", "docker-compose.override.yml"
+        )
+    ):
+        return False
+    import yaml
+
+    try:
+        path = files[0].resolve()
+        if path.parent != root.resolve() or not path.is_file():
+            return False
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, yaml.YAMLError):
+        return False
+    if not isinstance(doc, dict) or set(doc) - {"services", "version", "name"}:
+        return False
+    services = doc.get("services")
+    service = services.get(args[-1]) if isinstance(services, dict) else None
+    # A build, mount, side service, custom entrypoint or external input can
+    # make the install a prerequisite. Only accept the plain image case.
+    return (isinstance(service, dict)
+            and not (set(service) - {"image", "environment", "ports", "healthcheck"})
+            and "${" not in str(service)
+            and bool(_OPT83_DATABASE_IMAGE_RE.fullmatch(str(service.get("image", "")))))
+
+
+def _opt83_database_start(step: dict[str, Any], root: Path | None) -> str | None:
+    action = step.get("uses")
+    if isinstance(action, str):
+        allowed_inputs = {"redis-version", "redis-port", "postgresql version",
+                          "postgresql db", "postgresql user", "postgresql password",
+                          "mysql version", "mysql database", "mysql user", "mysql password"}
+        inputs = step.get("with") or {}
+        if (_OPT83_DATABASE_ACTION_RE.fullmatch(action) and isinstance(inputs, dict)
+                and set(inputs) <= allowed_inputs):
+            return "action"
+        return None
+    run = str(step.get("run") or "").strip()
+    if not _re.fullmatch(r"[\w./:@ =,-]+", run):
+        return None
+    args = run.split()
+    if args[:3] == ["docker", "compose", "up"]:
+        return "compose" if _opt83_compose_database(root, args[3:]) else None
+    if args[:2] != ["docker", "run"] or "-d" not in args:
+        return None
+    # Check every option rather than relying on the image name alone.
+    flags = iter(args[2:-1])
+    for flag in flags:
+        if flag in {"-d", "--rm"}:
+            continue
+        if flag not in {"--name", "-p", "--publish", "-e", "--env"}:
+            return None
+        value = next(flags, None)
+        if not value or value.startswith("-") or (flag in {"-e", "--env"} and "=" not in value):
+            return None
+    return "docker" if _OPT83_DATABASE_IMAGE_RE.fullmatch(args[-1]) else None
+
+
+def _opt83_database_overlap(
+    spec: dict[str, Any], doc: dict[str, Any], root: Path | None,
+    measured: dict[str, tuple[str, float]],
+) -> tuple[list[str], str] | None:
+    top = spec.get("steps")
+    if not isinstance(top, list) or spec.get("services") or spec.get("container"):
+        return None
+    if any("COMPOSE_" in str(scope.get("env") or {}) for scope in (doc, spec)):
+        return None
+    walk = job_walk(spec)
+    names = [_opt79_yaml_step_display(leaf.step) for leaf in walk.leaves]
+    for index, (install, start) in enumerate(zip(top, top[1:])):
+        if not isinstance(install, dict) or not isinstance(start, dict):
+            continue
+        if not _OPT83_OVERLAP_INSTALL_RE.fullmatch(str(install.get("run") or "").strip()):
+            continue
+        if any(set(step) - {"run", "uses", "name", "id", "with", "working-directory"}
+               or "$" in str({k: v for k, v in step.items() if k != "name"})
+               or _opt83_effective_wd(step, spec, doc) != "."
+               or step.get("working-directory") not in (None, ".", "./")
+               for step in (install, start)):
+            continue
+        if any(scope.get("defaults", {}).get("run", {}).get("working-directory")
+               not in (None, ".", "./") for scope in (doc, spec)
+               if isinstance(scope.get("defaults"), dict)
+               and isinstance(scope["defaults"].get("run"), dict)):
+            continue
+        install_name = _opt79_yaml_step_display(install)
+        start_name = _opt79_yaml_step_display(start)
+        if any(names.count(name) != 1 or measured.get(name, ("", 0))[1] <= 0
+               for name in (install_name, start_name)):
+            continue
+        kind = _opt83_database_start(start, root)
+        # A prior container command can already have started the database.
+        if not kind or any(
+            _OPT83_DOCKER_RE.search(str(leaf.step.get("run") or ""))
+            or _OPT83_CONTAINER_ACTION_RE.search(str(leaf.step.get("uses") or ""))
+            or _OPT83_DATABASE_ACTION_RE.fullmatch(str(leaf.step.get("uses") or ""))
+            for step in top[:index] if isinstance(step, dict)
+            for leaf in job_walk({"steps": [step]}).leaves
+        ):
+            continue
+        step_names = [install_name, start_name]
+        # Count a separately measured readiness step only when it immediately
+        # follows the start and explicitly waits on the same Compose service.
+        start_args = str(start.get("run") or "").split()
+        if kind == "compose" and "--wait" not in start_args and index + 2 < len(top):
+            wait = top[index + 2]
+            if isinstance(wait, dict):
+                wait_args = str(wait.get("run") or "").split()
+                if (wait_args == ["docker", "compose", "up", "--wait", start_args[-1]]
+                        and not set(wait) - {"run", "name", "id"}):
+                    wait_name = _opt79_yaml_step_display(wait)
+                    if names.count(wait_name) == 1 and measured.get(wait_name, ("", 0))[1] > 0:
+                        step_names.append(wait_name)
+        install_s, *database_s = [measured[name][1] for name in step_names]
+        if min(install_s, sum(database_s)) < _OPT83_DATABASE_MIN_OVERLAP_S:
+            return None
+        return step_names, kind
+    return None
+
+
+def _opt83_database_finding(
+    overlap: tuple[list[str], str], measured: dict[str, tuple[str, float]],
+    wf: str, job: str, yaml_key: str, pole: dict[str, Any], index: int,
+) -> dict[str, Any]:
+    step_names, source = overlap
+    install_s, *database_s = [measured[name][1] for name in step_names]
+    ceiling = round(min(install_s, sum(database_s)), 1)
+    evidence = "Dependency installation and database startup run in sequence on the same runner."
+    f = _new_finding(
+        "OPT83", "MEDIUM", "Test database startup waits for dependency installation",
+        wf, job, evidence, _OPT83_FIX_STRATEGY, _catalog_anchor("OPT83", _OPT83_TITLE),
+        index, size_note=f"Up to {ceiling:g}s of overlap from measured step timings.",
+        realization="none",
+    )
+    f.update(
+        pattern_class="structural", sizing_basis="uncredited", risk="MEDIUM",
+        runner_min_unsized_reason="the overlap has not been benchmarked on the same runner",
+        guardrail="Keep the same tests and fail the job if the database is unhealthy.",
+        rollout="Compare the wait step and total job time over the same commits.",
+        independent_steps={
+            "kind": "opt83_database_overlap", "source": source, "job": job,
+            "yaml_job": yaml_key, "workflow_file": wf, "pole_check": pole.get("check"),
+            "steps": [{"step": name, "category": measured[name][0],
+                       "p50_s": measured[name][1]} for name in step_names],
+            "ceiling_s": ceiling,
+        },
+    )
+    return f
+
+
 def _detect_opt83_parallel_steps(
     poles: list[dict[str, Any]],
     wf_docs: dict[str, Any],
@@ -22790,6 +23947,7 @@ def _detect_opt83_parallel_steps(
     withheld: dict[str, int] | None = None,
     withheld_candidates: list[dict[str, Any]] | None = None,
     seen: "set[tuple[str, str]] | None" = None,
+    *, root: Path | None = None,
 ) -> list[dict[str, Any]]:
     """OPT83: on a drilled long pole, two or more compute steps that run one
     after another and that the workflow YAML shows to be independent. Uncredited.
@@ -22871,17 +24029,16 @@ def _detect_opt83_parallel_steps(
             continue
         qualifying = {n for n, (c, d) in measured.items()
                       if _opt83_step_qualifies(n, c, d, job_p50)}
-        if len(qualifying) < 2:
-            _no("fewer_than_two_qualifying_steps", wf, job, n=len(qualifying))
-            continue
         doc = wf_docs.get(wf) if isinstance(wf_docs, dict) else None
         jobs = doc.get("jobs") if isinstance(doc, dict) else None
         if not isinstance(jobs, dict):
-            _no("workflow_yaml_unavailable", wf, job)
+            _no("workflow_yaml_unavailable" if len(qualifying) >= 2 else
+                "fewer_than_two_qualifying_steps", wf, job)
             continue
         hit = _opt83_match_yaml_job(jobs, job)
         if hit is None:
-            _no("pole_job_not_matched_in_yaml", wf, job)
+            _no("pole_job_not_matched_in_yaml" if len(qualifying) >= 2 else
+                "fewer_than_two_qualifying_steps", wf, job)
             continue
         yaml_key, spec = hit
         walk = job_walk(spec)
@@ -22890,7 +24047,16 @@ def _detect_opt83_parallel_steps(
             # one of them writes the build tree, starts a server or sets
             # GITHUB_ENV cannot be ruled out: the independence read is
             # incomplete. Held back with the scan's reason, never reported.
-            _no("job_has_an_unreadable_parallel_group", wf, job)
+            _no("job_has_an_unreadable_parallel_group" if len(qualifying) >= 2 else
+                "fewer_than_two_qualifying_steps", wf, job)
+            continue
+        overlap = _opt83_database_overlap(spec, doc, root, measured)
+        if overlap:
+            out.append(_opt83_database_finding(
+                overlap, measured, wf, job, yaml_key, p, start_idx + len(out) + 1))
+            continue
+        if len(qualifying) < 2:
+            _no("fewer_than_two_qualifying_steps", wf, job, n=len(qualifying))
             continue
         names = [_opt79_yaml_step_display(lf.step) for lf in walk.leaves]
         by_name: dict[str, list[int]] = {}
@@ -23295,6 +24461,8 @@ _OPT84_CATEGORIES = frozenset({"scan", "build"})
 # step that installs first reports the row only when its p50 clears the floor.
 _OPT84_INSTALL_CATEGORY = "install"
 _OPT84_INSTALL_MIN_SHARE = 0.15
+_OPT84_TEST_CATEGORY = "test"
+_OPT84_TEST_MIN_SHARE = 0.15
 _OPT84_CEILING_BASIS = (
     "the step's own measured p50: the most swapping its tool can remove from this "
     "pole, not a forecast of the saving")
@@ -23334,6 +24502,7 @@ _OPT84_HELD_BACK_GATES = frozenset({
     "eslint_config_unreadable",
     "typescript_version_unreadable",
     "typescript_project_unreadable",
+    "python_config_unreadable",
     "working_directory_unknown",
     # Pole-level, decided before any candidate work (as OPT82 does): the
     # findings doc has no `type_aware_lint` block, or the scan's reader crashed
@@ -23355,7 +24524,7 @@ _OPT84_STEP_GATES = frozenset({
     "delegated_script_unresolved", "package_json_unreadable",
     "candidate_is_an_action", "eslint_config_unreadable",
     "typescript_version_unreadable", "typescript_project_unreadable",
-    "working_directory_unknown",
+    "python_config_unreadable", "working_directory_unknown",
     "install_layout_unreadable",
 })
 
@@ -23406,6 +24575,16 @@ _OPT84_DOCS: dict[str, dict[str, "str | None"]] = {
         "docs_url": "https://bun.com/docs/pm/cli/install",
         "migration_docs_url": "https://bun.com/docs/pm/lockfile",
     },
+    "test": {
+        "docs_url": "https://bun.com/docs/test",
+        "migration_docs_url": "https://bun.com/docs/guides/test/migrate-from-jest",
+    },
+    # Checked 2026-12-07: Bun's linter page, and its oxlint migration guide
+    # (bun.com/docs/guides/lint/migrate-from-oxlint redirects there).
+    "oxlint": {
+        "docs_url": "https://bun.com/docs/lint",
+        "migration_docs_url": "https://bun.com/guides/lint/migrate-from-oxlint",
+    },
 }
 # The swap table's DETECTED rows, as data. `binaries`: {leaf binary: flags of
 # which at least one must be present (empty = any invocation)}. `targets`: leaf
@@ -23417,11 +24596,23 @@ _OPT84_TABLE: dict[str, dict[str, Any]] = {
                               "pretty-quick": ("--check",)},
                  "targets": ("oxfmt",), "target_major": None,
                  "published_range": "~4-30×"},
+    # An `oxlint` leaf is this row's target too: `_detect_opt84_tool_swap`
+    # adds "eslint" to the step's targets whenever the oxlint row is seen.
     "eslint": {"source_tool": "ESLint", "package": "eslint", "target": "oxlint",
-               "binaries": {"eslint": ()}, "targets": ("oxlint",),
+               "binaries": {"eslint": ()}, "targets": (),
                "target_major": None, "published_range": "~8-20×"},
+    # oxlint -> Bun's built-in linter, which reads `.oxlintrc.json`, its
+    # `jsPlugins` and the inline suppressions (bun.com/docs/lint). Its target
+    # is `bun lint` (`_opt84_classify` reads it before the leaf's `bun` is
+    # dropped). No published range: one writeup's whole-repo timing is
+    # evidence in the catalog, never a default saving.
+    "oxlint": {"source_tool": "oxlint", "package": "oxlint", "target": "bun lint",
+               "binaries": {"oxlint": ()}, "targets": (),
+               "target_major": None,
+               "published_range": "no published range established"},
     "tsc": {"source_tool": "tsc", "package": "typescript", "target": "typescript@7",
-            "binaries": {"tsc": ("--noEmit",)}, "targets": (), "target_major": 7,
+            "binaries": {"tsc": ("--noEmit",), "vue-tsc": ("--noEmit",)},
+            "targets": (), "target_major": 7,
             "published_range": "8-12× (vendor-stated)"},
     # Matched by `_opt84_install_kind`, not by `binaries`: an install is a
     # package-manager subcommand, and `bun` alone is not the target (`bun
@@ -23432,6 +24623,10 @@ _OPT84_TABLE: dict[str, dict[str, Any]] = {
                 "target": "bun install", "binaries": {}, "targets": (),
                 "target_major": None,
                 "published_range": "5-21× in CI (vendor-stated)"},
+    "test": {"source_tool": "Vitest / Jest", "package": "", "target": "bun test",
+             "binaries": {"vitest": ("run", "--run"), "jest": ()},
+             "targets": (), "target_major": None,
+             "published_range": "no suite-wide range established"},
 }
 # npm / pnpm / Yarn install flags that take a separate value (never a package).
 _OPT84_INSTALL_VALUE_FLAGS = frozenset({
@@ -23996,6 +25191,10 @@ def _opt84_runs_only_non_js(cmd: str) -> bool:
             toks = toks[1:]
         if not toks or "@" in toks[0]:
             return False
+        from python_tool_swap import classify as classify_python
+
+        if classify_python(toks)[0] is not None:
+            return False
         for _ in range(_OPT84_MAX_UNWRAP):
             w = _opt84_wrapped(toks)
             if w is None:
@@ -24040,10 +25239,45 @@ def _opt84_binary(tokens: list[str]) -> str:
     return tokens[0].rsplit("/", 1)[-1].split("@", 1)[0] if tokens else ""
 
 
+# Vitest / Jest invocations that run no test suite: watch mode (unless switched
+# off with `=false`, the usual CI spelling), and the commands that only print,
+# clear a cache or start a config wizard. `-w` is Vitest's watch alias; in Jest
+# it is `--maxWorkers`.
+_OPT84_TEST_WATCH_FLAGS = frozenset({"--watch", "--watchAll"})
+_OPT84_TEST_NO_RUN_FLAGS = frozenset({
+    "--listTests", "--showConfig", "--clearCache", "--init",
+    "--version", "--help", "-h", "-v"})
+_OPT84_VITEST_NO_RUN_COMMANDS = frozenset({"bench", "dev", "list", "related", "watch"})
+
+
+def _opt84_test_runs_no_suite(binary: str, args: list[str]) -> bool:
+    """True when a `vitest` / `jest` leaf runs no single pass of the suite."""
+    if binary == "vitest" and args[:1] and args[0] in _OPT84_VITEST_NO_RUN_COMMANDS:
+        return True
+    watch = _OPT84_TEST_WATCH_FLAGS | ({"-w"} if binary == "vitest" else set())
+    for a in args:
+        flag, eq, value = a.partition("=")
+        if flag in _OPT84_TEST_NO_RUN_FLAGS:
+            return True
+        if flag in watch and not (eq and value.lower() == "false"):
+            return True
+    return False
+
+
 def _opt84_classify(tokens: list[str]) -> "tuple[str | None, str | None]":
     """(row, kind) for one leaf: kind "row" (a table tool this row swaps),
     "target" (the row's target already runs), "project" (needs a tsconfig
     read), "emits" (outside the type-check-only forms), or (None, None)."""
+    from python_tool_swap import classify as classify_python
+
+    python = classify_python(tokens)
+    if python[0] is not None:
+        return python
+    if _opt84_binary(tokens) == "bun" and tokens[1:2] == ["test"]:
+        return "test", "target"
+    if _opt84_binary(tokens) == "bun" and tokens[1:2] == ["lint"]:
+        return "oxlint", "target"           # Bun's linter (the resolver keeps
+                                            # a script `bun lint` runs apart)
     k = _opt84_install_kind(tokens)
     if k is not None:
         return "install", k
@@ -24055,6 +25289,8 @@ def _opt84_classify(tokens: list[str]) -> "tuple[str | None, str | None]":
             return row, "target"
         if b not in spec["binaries"]:
             continue
+        if row == "test" and _opt84_test_runs_no_suite(b, args):
+            continue
         if row == "tsc":
             # tsc reads its options case-insensitively and with one dash or two;
             # a boolean option takes an explicit `true` / `false` after it, so
@@ -24064,7 +25300,15 @@ def _opt84_classify(tokens: list[str]) -> "tuple[str | None, str | None]":
             for i, a in enumerate(low):
                 if a in ("--noemit", "-noemit"):
                     no_emit = not (i + 1 < len(low) and low[i + 1] == "false")
-            if {"--build", "-b", "-build"}.intersection(low) or no_emit is False:
+            build_flags = {"--build", "-b", "-build"}
+            if build_flags.intersection(low):
+                if (b == "tsc" and low[0] in build_flags
+                        and all(not a.startswith("-") for a in args[1:])):
+                    return row, "build_project"
+                return row, "emits"
+            if b == "vue-tsc":
+                return (row, "row") if no_emit else (None, None)
+            if no_emit is False:
                 return row, "emits"
             if no_emit:
                 return row, "row"
@@ -24120,7 +25364,7 @@ def _opt84_declared(block: dict[str, Any], wd: str, package: str) -> bool:
 
 def _opt84_any_row(leaves: list[dict[str, Any]]) -> bool:
     """Whether any leaf runs a table tool this pattern would swap."""
-    return any(_opt84_classify(lf.get("tokens") or [])[1] in ("row", "project")
+    return any(_opt84_classify(lf.get("tokens") or [])[1] in ("row", "project", "build_project")
                for lf in leaves)
 
 
@@ -24243,11 +25487,51 @@ def _opt84_benchmark_commands(row: str, tokens: list[str], runner: str,
     elif row == "eslint":
         paths = _opt84_paths(args, _OPT84_ESLINT_VALUE_FLAGS) or ["."]
         target = "npx --yes oxlint " + shlex.join(paths)
+    elif row == "test":
+        target = "bun test"
+    elif row == "oxlint":
+        # Bun's oxlint guide: flags and arguments stay the same. `--no-script`
+        # keeps a package `lint` script from running instead of the linter.
+        target = shlex.join(["bun", "lint", "--no-script", *args])
+    elif _opt84_binary(t) == "vue-tsc":
+        # The native compiler alone does not cover Vue single-file components.
+        # Use the same Vue command in a compatible candidate checkout.
+        target = base
     else:
         target = "npx --yes -p typescript@7 tsc" + (
             " " + shlex.join(args) if args else "")
     pre = f"cd {shlex.quote(wd)} && " if wd else ""
     return [f"({pre}time {base})", f"({pre}time {target})"]
+
+
+def _opt84_oxlint_fit(group: list[dict[str, Any]],
+                      leaves: "list[dict[str, Any]] | None" = None) -> list[str]:
+    """Why an oxlint -> `bun lint` swap is always validated side by side: the
+    two problem sets are diffed (a matching count can hide a lost and a new
+    problem), with the warning gate the same on both sides. When the step runs
+    anything else (an ESLint run oxlint already silenced, a formatter), the
+    ceiling is that whole step's time, as the install row says too."""
+    reasons = [
+        "bun lint reads the existing oxlint config, JS plugins and inline "
+        "suppressions; validate it by stripping the inline suppressions, running "
+        "both linters on the same commit and diffing the two problem sets (file, "
+        "line, rule), not only their counts"]
+    gates = list(dict.fromkeys(
+        a.split("=", 1)[0] for g in group for a in _opt84_leaf_tokens(g["tokens"])[1:]
+        if a.split("=", 1)[0] in ("--deny-warnings", "--max-warnings")))
+    if gates:
+        reasons.append(f"keep `{'` and `'.join(gates)}` on the bun lint side, so "
+                       "a warning fails both runs alike")
+    rest = list(dict.fromkeys(
+        str(o.get("command") or "") for o in (leaves or [])
+        if _opt84_classify(o["tokens"])[0] != "oxlint"))
+    if rest:
+        reasons.append(
+            f"this step also runs `{'`, `'.join(rest[:3])}`"
+            + (" and more" if len(rest) > 3 else "")
+            + ": the ceiling and the share floor are the whole step's time, and "
+            "how much of it oxlint takes is unknown until measured")
+    return reasons
 
 
 # ESLint CLI flags that load or change rules from outside the config: oxlint
@@ -24586,6 +25870,7 @@ def _detect_opt84_tool_swap(
     seen: "set[tuple[str, str]] | None" = None,
     *, root: Path | None = None,
     step_verdicts: list[dict[str, Any]] | None = None,
+    monthly_volume: dict[str, int | None] | None = None,
 ) -> list[dict[str, Any]]:
     """OPT84: on a drilled long pole, a heavy `scan` / `build` step whose command
     runs Prettier (check), ESLint or `tsc --noEmit`, each of which has a native
@@ -24625,6 +25910,9 @@ def _detect_opt84_tool_swap(
                                   "gate": gate, "step": step})
         logger.debug("OPT84 %s %s %s: withheld by %s%s", wf, job, step or "", gate,
                      (" " + " ".join(f"{k}={v!r}" for k, v in ctx.items())) if ctx else "")
+
+    from python_tool_swap import (NO_PUBLISHED_RANGE, PYTHON_INSTALL_ROWS, PYTHON_ROWS,
+                                  benchmark_commands as python_benchmark_commands, fit_for)
 
     import shlex
 
@@ -24746,7 +26034,9 @@ def _detect_opt84_tool_swap(
                  if d >= _OPT84_MIN_STEP_S and d >= _OPT84_MIN_SHARE * job_p50
                  and (c in _OPT84_CATEGORIES
                       or (c == _OPT84_INSTALL_CATEGORY
-                          and d >= _OPT84_INSTALL_MIN_SHARE * job_p50))]
+                          and d >= _OPT84_INSTALL_MIN_SHARE * job_p50)
+                      or (c == _OPT84_TEST_CATEGORY
+                          and d >= _OPT84_TEST_MIN_SHARE * job_p50))]
         if not cands:
             _no("no_candidate_step", wf, job)
             continue
@@ -24820,6 +26110,9 @@ def _detect_opt84_tool_swap(
                     else "tool_not_in_table", wf, job, name)
                 continue
             run = str(st["run"])
+            if _opt82_tokens(run) == ["pre-commit", "run"]:
+                _no("tool_not_in_table", wf, job, name)
+                continue
             step_ctx["hint"] = bool(_OPT84_INSTALL_HINT_RE.search(run))
             raw_wd = st.get("working-directory",
                             _defaults_wd(spec) if _defaults_wd(spec) is not None
@@ -24842,7 +26135,7 @@ def _detect_opt84_tool_swap(
                 continue
             wd = "" if wd == "." else wd
             res = _resolve_run_leaves(run, wd, scripts_by_dir, scripts_unreadable,
-                                      walk_complete=walk_complete)
+                                      walk_complete=walk_complete, nx_project_root=root)
             if res.unresolved:
                 # A directory change anywhere in the resolved command outranks
                 # the rest: it is why what follows could not be pinned down.
@@ -24870,20 +26163,29 @@ def _detect_opt84_tool_swap(
             targets: set[str] = set()
             emits = False
             tsc_project_unreadable = False
+            tsc_task_unresolved = False
             install_blocked: list[str] = []
             for lf in leaves:
                 row, kind = _opt84_classify(lf["tokens"])
-                if kind == "project":
-                    task_runner = (lf.get("task_runner") or {}).get("tool")
-                    if category == _OPT84_INSTALL_CATEGORY or task_runner in ("turbo", "nx"):
+                if (row == "tsc" and (kind in ("project", "build_project")
+                        or _opt84_binary(_opt84_leaf_tokens(lf["tokens"])) == "vue-tsc")
+                        and (lf.get("task_runner") or {}).get("selection_unknown")):
+                    tsc_task_unresolved = True
+                    continue
+                if kind in ("project", "build_project"):
+                    if category == _OPT84_INSTALL_CATEGORY:
                         continue
                     args = _opt84_leaf_tokens(lf["tokens"])[1:]
-                    no_emit = project_no_emit(root, str(lf["wd"] or ""),
-                                              args[1] if args else None)
+                    no_emit = project_no_emit(
+                        root, str(lf["wd"] or ""),
+                        args[1] if kind == "project" and args else None,
+                        build_projects=args[1:] if kind == "build_project" else None)
                     if no_emit is None:
                         tsc_project_unreadable = True
                         continue
                     kind = "row" if no_emit else "emits"
+                if row == "oxlint" and kind == "row":
+                    targets.add("eslint")       # a native linter beside ESLint
                 if kind == "target":
                     targets.add(str(row))
                 elif kind == "emits":
@@ -24900,24 +26202,66 @@ def _detect_opt84_tool_swap(
                                  for g in grp["group"]):
                         grp["group"].append(lf)
             silenced = [r for r, _lf in found if r in targets]
+            if not found:
+                silenced.extend(sorted(targets & PYTHON_ROWS.keys()))
             if ("install" in targets and p50 >= _OPT84_INSTALL_MIN_SHARE * job_p50
                     and not any(r == "install" for r, _lf in found)):
                 silenced.append("install")      # a heavy `bun install` already
+            if category == _OPT84_TEST_CATEGORY and "test" in targets:
+                silenced.append("test")         # a heavy `bun test` already
+            if "oxlint" in targets and category in _OPT84_CATEGORIES:
+                silenced.append("oxlint")       # a heavy `bun lint` already
             found = [(r, lf) for r, lf in found if r not in targets]
             deferred = (wf, yaml_key, " ".join(name.split())) in opt82_steps
             tools: list[dict[str, Any]] = []
             held = "typescript_project_unreadable" if tsc_project_unreadable else None
+            if tsc_task_unresolved:
+                held = "delegated_script_unresolved"
             install_held = False
             for row, lf in found:
+                if row in PYTHON_ROWS:
+                    if category == _OPT84_TEST_CATEGORY or (
+                            category == _OPT84_INSTALL_CATEGORY and row not in PYTHON_INSTALL_ROWS):
+                        continue
+                    if row in PYTHON_INSTALL_ROWS and p50 < _OPT84_INSTALL_MIN_SHARE * job_p50:
+                        continue
+                    group = lf.get("group") or [lf]
+                    job_runs = [str(j.step["run"]) for j in walk.leaves
+                                if isinstance(j.step.get("run"), str)]
+                    fits = [fit_for(row, leaf["tokens"], root, str(leaf["wd"] or ""),
+                                    job_runs=job_runs)
+                            for leaf in group]
+                    if any(fit == "held" for fit, _, _ in fits):
+                        held = held or "python_config_unreadable"
+                        continue
+                    fit = ("dual-run" if any(fit == "dual-run" for fit, _, _ in fits)
+                           else fits[0][0])
+                    notes = list(dict.fromkeys(note for _, reasons, _ in fits for note in reasons))
+                    source, target, docs = PYTHON_ROWS[row]
+                    tools.append({
+                        "row": row, "leaf_command": lf["command"], "source_tool": source,
+                        "target": target, "fit": fit, "source_version": None,
+                        "fit_reasons": notes if fit == "dual-run" else [],
+                        "python_notes": notes if fit != "dual-run" else [],
+                        "python_facts": [facts for _, _, facts in fits],
+                        "benchmark_commands": python_benchmark_commands(
+                            row, lf["tokens"], str(lf["wd"] or "")),
+                        "published_range": NO_PUBLISHED_RANGE,
+                        "docs_url": docs, "migration_docs_url": None,
+                    })
+                    continue
                 spec_row = _OPT84_TABLE[row]
-                if category == _OPT84_INSTALL_CATEGORY and row != "install":
-                    continue        # an install step is a candidate for that row only
+                if category in (_OPT84_INSTALL_CATEGORY, _OPT84_TEST_CATEGORY) and row != category:
+                    continue        # an install or test step is a candidate for that row only
+                if row == "test" and category != _OPT84_TEST_CATEGORY:
+                    continue
                 if row == "install" and p50 < _OPT84_INSTALL_MIN_SHARE * job_p50:
                     continue        # an install inside a quick scan / build step
                 group = lf.get("group") or [lf]
                 lwds = list(dict.fromkeys(str(g["wd"] or "") for g in group))
                 lwd = str(lf["wd"] or "")
-                version = _opt84_version(tal, lwd, spec_row["package"])
+                package = _opt84_binary(_opt84_leaf_tokens(lf["tokens"])) if row == "test" else spec_row["package"]
+                version = _opt84_version(tal, lwd, package)
                 if version is _OPT84_VERSION_UNREADABLE:
                     version = None              # informational here; tsc reads majors
                 fit, reasons = "drop-in", []
@@ -24943,6 +26287,11 @@ def _detect_opt84_tool_swap(
                             + ": the ceiling and the share floor are the whole "
                             "step's time, and how much of it the install takes is "
                             "unknown until measured")
+                elif row == "test":
+                    fit = "dual-run"
+                    reasons = ["Bun changes the runtime under test and may run a different file set"]
+                elif row == "oxlint":
+                    fit, reasons = "dual-run", _opt84_oxlint_fit(group, leaves)
                 elif row == "tsc":
                     majors = [(g, _opt84_major(_opt84_version(
                         tal, str(g["wd"] or ""), spec_row["package"]))) for g in group]
@@ -24953,8 +26302,14 @@ def _detect_opt84_tool_swap(
                     if not below:
                         silenced.append(row)
                         continue
-                    lf = below[0]
+                    lf = next((g for g in below if _opt84_binary(
+                        _opt84_leaf_tokens(g["tokens"])) == "vue-tsc"), below[0])
                     lwd = str(lf["wd"] or "")
+                    if _opt84_binary(_opt84_leaf_tokens(lf["tokens"])) == "vue-tsc":
+                        fit = "dual-run"
+                        reasons = ["the native compiler alone does not type-check .vue files; "
+                                   "retain vue-tsc and compare the full diagnostics with "
+                                   "Vue-compatible tooling before switching"]
                     # the packages the swap applies to: those already on 7+ are
                     # not counted in `packages` or the workspace-packages note
                     lwds = list(dict.fromkeys(str(g["wd"] or "") for g in below))
@@ -25062,19 +26417,21 @@ def _detect_opt84_tool_swap(
             out.append(_opt84_finding(
                 p, wf, job, yaml_key, name, category, p50, job_p50, wd, run,
                 list(dict.fromkeys(lf["command"] for lf in leaves)), tools,
-                start_idx + len(out) + 1))
+                start_idx + len(out) + 1, (monthly_volume or {}).get(wf)))
     return out
 
 
 def _opt84_finding(p: dict[str, Any], wf: str, job: str, yaml_key: str, name: str,
                    category: str, p50: float, job_p50: float, wd: str, run: str,
                    leaves: list[str], tools: list[dict[str, Any]],
-                   idx: int) -> dict[str, Any]:
+                   idx: int, runs_30d: int | None = None) -> dict[str, Any]:
     """The OPT84 finding for one pole step. Every number in it is the pole's own
     measurement; the step's p50 is a CEILING, never a saving."""
     live = [t for t in tools if t["fit"] != "deferred_to_opt82"]
-    eslint_live = any(t["row"] == "eslint" for t in live)
-    sev = "HIGH" if eslint_live else "MEDIUM"
+    test_swap = any(t["row"] == "test" for t in live)
+    sev = "HIGH" if test_swap or any(t["row"] == "eslint" for t in live) else "MEDIUM"
+    title = ("A Slow Test Step on the Long Pole Is a Bun Benchmark Candidate"
+             if test_swap else _OPT84_TITLE)
     ceiling = round(p50, 1)
     share = round(p50 / job_p50, 4) if job_p50 > 0 else 0.0
     split_unknown = len(tools) > 1
@@ -25085,15 +26442,16 @@ def _opt84_finding(p: dict[str, Any], wf: str, job: str, yaml_key: str, name: st
     evidence = (
         f"`{job}` is a measured long pole ({job_p50:.0f}s across its steps at p50). "
         f"Its step `{name}` measures {p50:.0f}s at p50 ({share * 100:.0f}% of the pole) "
-        f"and runs `{command}`, which resolves to: {swaps}. Each has a native "
-        "replacement. "
-        f"{ceiling:.0f}s, the step's own p50, is the CEILING on what the swap can "
+        f"and runs `{command}`, which resolves to: {swaps}. "
+        + ("Bun changes the runtime under test. " if test_swap
+           else "Each has a native replacement. ")
+        + f"{ceiling:.0f}s, the step's own p50, is the CEILING on what the swap can "
         "remove, not a forecast"
         + ("; the tools share one step, so how it splits between them is unknown "
            "until measured" if split_unknown else "")
         + ". No saving is credited until a benchmark measures it.")
     me = _measured_evidence(
-        ["Tool", "Runs", "Native drop-in", "Fit"],
+        ["Tool", "Runs", "Benchmark candidate" if test_swap else "Native drop-in", "Fit"],
         [[t["source_tool"], f"`{t['leaf_command']}`", t["target"], t["fit"]]
          for t in tools],
         summary=evidence,
@@ -25101,7 +26459,7 @@ def _opt84_finding(p: dict[str, Any], wf: str, job: str, yaml_key: str, name: st
               "timestamps). What it runs is read from the workflow YAML and "
               "package.json scripts, never from the timings."))
     f = _new_finding(
-        "OPT84", sev, _OPT84_TITLE, wf, job, evidence, _OPT84_FIX_STRATEGY,
+        "OPT84", sev, title, wf, job, evidence, _OPT84_FIX_STRATEGY,
         _catalog_anchor("OPT84", _OPT84_TITLE), idx, wc_p50=None, rm=None,
         size_note=(f"uncredited. The step's measured p50 ({ceiling:.0f}s) is the "
                    "CEILING, not a forecast; the saving needs a benchmark of both "
@@ -25110,6 +26468,12 @@ def _opt84_finding(p: dict[str, Any], wf: str, job: str, yaml_key: str, name: st
         realization="none", measured_evidence=me)
     f["pattern_class"] = "structural"
     f["sizing_basis"] = "uncredited"
+    if type(runs_30d) is int and runs_30d > 0:
+        f["runner_min_saving_ceiling"] = round(ceiling * runs_30d / 60, 1)
+    else:
+        f["runner_min_unsized_reason"] = (
+            "the observed 30-day workflow run count is zero" if runs_30d == 0
+            else "the 30-day workflow run count is unavailable")
     f["risk"] = sev
     f["guardrail"] = (
         "Every rule, plugin, file set and check the repo relies on stays, and where "
@@ -25136,6 +26500,7 @@ def _opt84_finding(p: dict[str, Any], wf: str, job: str, yaml_key: str, name: st
         "tools": tools,
         "ceiling_s": ceiling,
         "ceiling_basis": _OPT84_CEILING_BASIS,
+        "workflow_runs_30d": runs_30d,
         "split_unknown": split_unknown,
         "min_share": _OPT84_MIN_SHARE,
         "min_step_s": _OPT84_MIN_STEP_S,
@@ -28297,6 +29662,9 @@ def _attach_cache_log_evidence(client: "GhClient", repo: str,
         logs get fetched."""
         sel = []
         for f in findings:
+            if f.get("bun_install_cache_missing") or f.get("opt2_setup_io_static"):
+                # These leads need a measurement of the proposed setup change.
+                continue
             pat = f.get("pattern")
             if pat not in _CACHE_FAMILY and not f.get("static_cache_lint"):
                 continue
@@ -32184,6 +33552,8 @@ def _persist_pole_logs(
         seen: set[Any] = set()
         logged_matrix: list[tuple[str, str]] = []  # one (check, wf) rep per matrix
         for p in poles:
+            if p.get("non_pr_step_drill"):
+                continue  # descriptive steps only, outside PR log detections and sizing
             wf = p.get("workflow_file")
             job = p.get("job")
             if not wf or not job:
@@ -32284,6 +33654,7 @@ def _persist_pole_logs(
     _prefetch_text(client, [_job_log_endpoint(repo, jid)
                             for *_r, repr_job, jid in drills if _job_has_log(repr_job)])
 
+    captured_stage_logs: dict[Any, str | None] = {}
     for p, wf, job, qual, repr_dur, repr_job, jid in drills:
         log = _fetch_job_log(client, repo, repr_job)
         _opt96_named = any(_opt96_pole_matches(f, p, wf_docs) for f in (opt96_findings or [])
@@ -32326,7 +33697,27 @@ def _persist_pole_logs(
         # the level-3 log drill on the SAME run.
         steps_fn: str | None = None
         timeline = _step_timeline(repr_job, job, round(repr_dur, 1))
-        if timeline["steps"]:
+        predecessors = (p.get("start_delay") or {}).get("predecessors") or []
+        if predecessors and not bp._catalog_leaf(leaf0):
+            jobs_by_id = {row.get("id"): row for run in jobs_per_run_by_wf.get(wf, [])
+                          for row in run}
+            upstream = []
+            for stage in predecessors:
+                stage_id = stage["job_id"]
+                if stage_id and stage_id not in captured_stage_logs:
+                    captured_stage_logs[stage_id] = None
+                    raw = _fetch_job_log(client, repo, jobs_by_id.get(stage_id))
+                    if raw:
+                        stage_name = f"predecessor-{stage_id}.log"
+                        try:
+                            (data_dir / stage_name).write_text(raw, encoding="utf-8")
+                            captured_stage_logs[stage_id] = stage_name
+                        except OSError as exc:
+                            logger.warning("could not save predecessor log %s: %s",
+                                           stage_name, exc)
+                upstream.append({**stage, "file": captured_stage_logs.get(stage_id)})
+            timeline["predecessors"] = upstream
+        if timeline["steps"] or timeline.get("predecessors"):
             steps_fn = f"{safe}-{jid}.steps.json"
             try:
                 (data_dir / steps_fn).write_text(
@@ -34800,13 +36191,48 @@ def _closes_runner_min_states(fn):
     return wrapper
 
 
+# The real gh client class, captured before any test can monkeypatch `GhClient`:
+# only a live, non-replaying instance of it may reach for `sling` (issue #562).
+_LIVE_GH_CLIENT_CLASS = GhClient
+
+
+def _stamp_timing_sources(findings_doc: dict[str, Any], client: Any, repo: str,
+                          wf_by_path: dict[str, Any], *,
+                          runner: Callable[[list[str]], Any] | None = None,
+                          which: Callable[[str], Any] | None = None) -> None:
+    """Stamp where each run-timing family came from (`timing_sources`) and, when
+    `sling` supplied any, its numbers (`sling_timings`). sling is used only when
+    installed, signed in and able to read `repo`; an offline replay, a recording,
+    or a test double never reaches it. Families sling cannot supply stay on gh
+    and are labelled so. See `sling_source`."""
+    live = (isinstance(client, _LIVE_GH_CLIENT_CLASS)
+            and not getattr(client, "_fixtures_dir", None)
+            and not getattr(client, "_record_dir", None))
+    run = runner or sling_source.run_sling
+    decision = sling_source.select_timing_source(
+        repo, runner=run, which=which or shutil.which, live=live)
+    # The critical path is asked for the workflows that hold the long poles.
+    pole_wfs: list[str] = []
+    cp = findings_doc.get("pr_critical_path")
+    for pole in (cp.get("poles") or []) if isinstance(cp, dict) else []:
+        wf = wf_by_path.get(str((pole or {}).get("workflow_file") or ""))
+        name = wf.get("name") if isinstance(wf, dict) else None
+        if isinstance(name, str) and name and name not in pole_wfs:
+            pole_wfs.append(name)
+    findings_doc.update(sling_source.build_timing_sources(
+        repo, decision, runner=run, workflows=pole_wfs))
+
+
 @_closes_runner_min_states
 def collect(findings_doc: dict[str, Any], repo: str | None,
             max_runs: int, with_logs: bool = False,
             created_before: str | None = None,
             data_dir: "Path | None" = None,
             shallow_runs: int = _SHALLOW_RUNS,
-            root: "Path | None" = None) -> dict[str, Any]:
+            root: "Path | None" = None, *,
+            rest_request_budget: int | None = None,
+            pr_job_list_read_cap: int = _PR_SAMPLE_JOB_LIST_READ_CAP,
+            min_sample_days: int | None = None) -> dict[str, Any]:
     # Preserve an upstream per-commit handoff before this pass rebuilds
     # `pr_critical_path`. The queue/work consumer accepts either location, and
     # must not make nested callers move the stamp to a temporary top-level key.
@@ -34843,6 +36269,18 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         }
         return findings_doc
     client = GhClient()
+    if rest_request_budget is not None:
+        client.rest_request_budget = rest_request_budget
+        shallow_runs = min(shallow_runs, max_runs)
+
+    def usage_fields() -> dict[str, Any]:
+        # A live pass always reports what it spent, budgeted or not; an offline
+        # replay spends nothing, so its recorded output stays unchanged.
+        usage = getattr(client, "api_usage", None)
+        if not callable(usage) or (
+                rest_request_budget is None and getattr(client, "_fixtures_dir", None)):
+            return {}
+        return {"api_usage": usage()}
     gh_ok = client.available()
     if not gh_ok:
         # `available()` fails for two OPPOSITE reasons that must not be conflated. If gh
@@ -34863,7 +36301,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             _probe = getattr(client, "probe_failure", None)
             findings_doc["data_sources"] = {
                 "tiers_run": [], "gh_available": True,
-                "gh_query_count": client.queries, "gh_error_count": client.errors,
+                "gh_query_count": client.queries, **usage_fields(), "gh_error_count": client.errors,
                 "partial_reason": (
                     "gh is installed and a token is configured, but the GitHub API "
                     "REFUSED the collection before any run could be sampled "
@@ -34916,7 +36354,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                        "rather than auditing the repo as though it had no workflows", repo)
         findings_doc["data_sources"] = {
             "tiers_run": [], "gh_available": True,
-            "gh_query_count": client.queries,
+            "gh_query_count": client.queries, **usage_fields(),
             "gh_error_count": client.errors,
             "partial_reason": (
                 "the workflow-list fetch failed (gh API error), so NO workflow could be "
@@ -34926,6 +36364,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             "partial_kind": _PARTIAL_COLLECTION_FAILED,
             "run_list_fetch_failures": [], "job_fetch_failures": [],
         }
+        _stamp_budget_exhaustion(findings_doc["data_sources"], client)
         return findings_doc
     wf_by_path = {w.get("path"): w for w in wfs if w.get("path")}
     workflow_paths = set(wf_by_path)
@@ -34955,6 +36394,12 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # its current side. A later candidate page can cross that boundary and must
     # stop there instead of introducing retired workflow timings.
     config_era_boundary_by_wf: dict[str, str] = {}
+    # Workflows whose kept spine runs all used the current workflow file, so the
+    # scanned `needs:` graph describes them (#542 start-delay attribution).
+    current_graph_wfs: set[str] = set()
+    # Every resolved content-era map, kept even when it proves no split (all
+    # runs current), so a detector reading today's YAML keeps that proof.
+    content_era_by_wf: dict[str, dict[str, str]] = {}
     config_era_boundary_checked: set[str] = set()
     # Per-workflow event buckets (`jobs_by_event`), retained so a cache pole's push
     # (default-branch) runs can be probed for their hit rate — `jobs_per_run_by_wf`
@@ -35041,7 +36486,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             repo, client.queries, client.errors)
         findings_doc["data_sources"] = {
             "tiers_run": [], "gh_available": True,
-            "gh_query_count": client.queries,
+            "gh_query_count": client.queries, **usage_fields(),
             "gh_error_count": client.errors,
             "run_list_fetch_failures": run_list_fetch_failures,
             "job_fetch_failures": job_fetch_failures,
@@ -35049,6 +36494,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                 client.errors, _sample_gaps(), gave_up=True),
             "partial_kind": _PARTIAL_COLLECTION_FAILED,
         }
+        _stamp_budget_exhaustion(findings_doc["data_sources"], client)
         _stamp_auth_interruption(findings_doc["data_sources"], client)
         return findings_doc
     # Fetch failures in job samples that feed `runner_minute_spine` rows. Keep this
@@ -35270,8 +36716,14 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             if _era_boundary and _timestamp_straddles(runs, _era_boundary):
                 _content_era, _era_basis = _resolve_content_eras(
                     client, repo, wf_path, runs, _era_last_sha, _era_prev_sha)
+                if isinstance(_content_era, dict):
+                    content_era_by_wf[wf_path] = dict(_content_era)
             runs_for_spine, _era_fact = _partition_config_era(
                 runs, _era_boundary, _era_prev, _content_era)
+            if not _era_boundary or all(
+                    _run_config_era(r, _era_boundary, _content_era) == "post"
+                    for r in runs_for_spine):
+                current_graph_wfs.add(wf_path)
             if _era_fact is not None:
                 _era_fact["workflow_file"] = wf_path
                 if _content_era is not None:
@@ -35866,19 +37318,39 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # the pre-#58 per-sha behaviour.
     _rep_ts, _rep_members = _group_dev_shas_by_pr(sha_meta)
 
+    def _elapsed_goal_met(first: str, last: str) -> bool:
+        if min_sample_days is None:
+            return True
+        elapsed = _duration_s(first, last)
+        return elapsed is not None and elapsed / 86400 >= min_sample_days
+
     def _spread_target(rep_ts: dict[str, str]) -> int:
-        """Keep walking past the count floor until five UTC dates are represented."""
+        """Return the smallest recent prefix meeting the count, date and elapsed goals."""
+        timestamps = sorted(rep_ts.values(), reverse=True)
         days: set[str] = set()
-        for index, sha in enumerate(
-                sorted(rep_ts, key=lambda key: rep_ts[key], reverse=True), 1):
-            days.add(str(rep_ts[sha])[:10])
-            if index >= _REPR_PR_TARGET and len(days) >= _PR_SAMPLE_MIN_DISTINCT_DAYS:
+        for index, timestamp in enumerate(timestamps, 1):
+            days.add(timestamp[:10])
+            if (index >= _REPR_PR_TARGET and len(days) >= _PR_SAMPLE_MIN_DISTINCT_DAYS
+                    and _elapsed_goal_met(timestamp, timestamps[0])):
                 return index
-        return _REPR_PR_TARGET
+        # An explicit elapsed request keeps the widest available prefix if the
+        # normal caps or the available history prevent reaching the target.
+        return _REPR_PR_TARGET if min_sample_days is None else len(timestamps)
 
     check_runs_complete_by_sha: dict[str, bool] = {}
     _member_check_runs: dict[str, list[dict[str, Any]]] = {}
     _member_check_runs_complete: dict[str, bool] = {}
+
+    def _prime_commit_checks(representatives: Iterable[str]) -> None:
+        if not getattr(client, "use_bulk_graphql", False):
+            return
+        from github_bulk_reads import check_runs as bulk_check_runs
+
+        members = [member for sha in representatives
+                   for member in _rep_members.get(sha, [sha]) if member not in _member_check_runs]
+        measured = bulk_check_runs(client, repo, members)
+        _member_check_runs.update(measured)
+        _member_check_runs_complete.update(dict.fromkeys(measured, True))
 
     def _checks_for_member(member_sha: str) -> list[dict[str, Any]] | None:
         if member_sha in _member_check_runs:
@@ -36008,7 +37480,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             if job_memo.contains(_fetch_run_jobs, repo, run_id):
                 allowed.append(run)
                 continue
-            if _candidate_job_list_reads >= _PR_SAMPLE_JOB_LIST_READ_CAP:
+            if _candidate_job_list_reads >= pr_job_list_read_cap:
                 _candidate_job_list_cap_hit = True
                 continue
             _candidate_job_list_reads += 1
@@ -36061,7 +37533,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             sha: ts for sha, ts in _rep_ts.items() if sha in eligible_reps
         }
 
-    def _candidate_sample_ready() -> bool:
+    def _candidate_sample_ready(*, final: bool = False) -> bool:
         """Whether the observed run/job population already satisfies the sample.
 
         Count only completed identities first. When a readable required suite is
@@ -36078,9 +37550,13 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         if (len(eligible_ts) < _REPR_PR_TARGET
                 or len(raw_days) < _PR_SAMPLE_MIN_DISTINCT_DAYS):
             return False
+        elapsed_goal_met = _elapsed_goal_met(
+            min(eligible_ts.values()), max(eligible_ts.values()))
+        if not elapsed_goal_met and _candidate_active and not final:
+            return False
         if not req_names:
             _candidate_scoped_ts = eligible_ts
-            return True
+            return elapsed_goal_met
 
         ordered_reps = sorted(
             eligible_ts, key=lambda sha: eligible_ts[sha], reverse=True)
@@ -36170,7 +37646,9 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             scoped_days = {str(ts or "")[:10]
                            for ts in _candidate_scoped_ts.values()}
             if (len(_candidate_scoped_ts) >= _REPR_PR_TARGET
-                    and len(scoped_days) >= _PR_SAMPLE_MIN_DISTINCT_DAYS):
+                    and len(scoped_days) >= _PR_SAMPLE_MIN_DISTINCT_DAYS
+                    and _elapsed_goal_met(min(_candidate_scoped_ts.values()),
+                                          max(_candidate_scoped_ts.values()))):
                 return True
             if _candidate_job_list_cap_hit:
                 return False
@@ -36243,7 +37721,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # identity has completed. The memo makes jobs already used by the workflow drill
     # free here; deeper candidate pages pay one jobs read per selected run.
     _candidate_rows, _rows_by_sha, _eligible_ts = _candidate_snapshot()
-    _candidate_sample_ready()
+    _candidate_sample_ready(final=True)
     _raw_eligible_days = {str(ts or "")[:10] for ts in _eligible_ts.values()}
     _job_population_read = (
         len(_eligible_ts) >= _REPR_PR_TARGET
@@ -36251,7 +37729,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         and (not req_names or _candidate_scope_evaluated))
     if _candidate_scope_evaluated and _candidate_observable_required:
         _eligible_ts = _candidate_scoped_ts
-    _selection_target = _spread_target(_eligible_ts)
+    _selection_target = (
+        _spread_target(_eligible_ts) if _job_population_read else _REPR_PR_TARGET)
     _eligible_days = {str(ts or "")[:10] for ts in _eligible_ts.values()}
     if _job_population_read:
         repr_shas = sorted(
@@ -36283,6 +37762,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         }
         _rep_ts = _eligible_ts
     else:
+        _prime_commit_checks(sorted(_eligible_ts, key=_eligible_ts.__getitem__, reverse=True))
         repr_shas, per_sha_checks, check_durs, sample_diag = _select_repr_shas(
             _eligible_ts, _checks_for, req_names, _selection_target,
             repo_published=_repo_published_required(
@@ -36377,10 +37857,12 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         "partial_count": _partial_reps,
     })
 
+    sample_diag["min_elapsed_days"] = min_sample_days
     if (_candidate_job_list_cap_hit):
         sample_diag["stop_reason"] = "job_list_cap"
     elif (len(repr_shas) >= _REPR_PR_TARGET
             and len(_sample_dates) >= _PR_SAMPLE_MIN_DISTINCT_DAYS
+            and _elapsed_goal_met(sample_diag["span_first"], sample_diag["span_last"])
             and not sample_diag.get("required_suite_unsatisfiable")):
         sample_diag["stop_reason"] = "target_met"
     elif (sample_diag.get("fetch_failures") or _candidate_page_failed
@@ -36411,7 +37893,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             _candidate_page_failures + len(all_status_failed)),
         "candidate_era_door": _candidate_era_door,
         "job_list_reads": _candidate_job_list_reads,
-        "job_list_read_cap": _PR_SAMPLE_JOB_LIST_READ_CAP,
+        "job_list_read_cap": pr_job_list_read_cap,
         "job_list_cap_hit": _candidate_job_list_cap_hit,
     })
     # Config-era thin-flip (issue #74, direction (a): the timing spine flips WITH the rule). Now that
@@ -36575,6 +38057,84 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     _wf_docs = _fetch_workflow_docs(
         client, repo, set(crit_by_wf) | set(jobs_per_run_by_wf), root=root,
         source_counts=workflow_yaml_source)
+    _graph = findings_doc.get("workflow_job_graph") or {}
+    _OUTPUT_MATRIX_CURRENT_HEADS.clear()
+    _output_matrix_blobs: dict[str, str | None] = {}
+    _output_matrix_checked: set[tuple[str, str]] = set()
+
+    def _prove_output_matrix_heads(wf: str, runs: list[list[dict[str, Any]]]) -> None:
+        """Record which sampled heads ran the very workflow file parsed here: one
+        contents read per unique head, only for a workflow with an output-named
+        matrix job. A head that cannot be compared stays unproven."""
+        wf_doc = _wf_docs.get(wf, {})
+        specs = wf_doc.get("jobs") if isinstance(wf_doc, dict) else None
+        if not isinstance(specs, dict) or not any(
+                isinstance(spec, dict) and _output_named_matrix_job(spec)
+                for spec in specs.values()):
+            return
+        if wf not in _output_matrix_blobs:
+            current = None
+            local = _read_local_workflow(root, wf)
+            try:
+                import yaml as _yaml
+                same = local is not None and _yaml.safe_load(local) == wf_doc
+            except Exception:  # noqa: BLE001 — an unreadable copy proves nothing
+                same = False
+            if same and root is not None:
+                try:
+                    current = _git_blob_sha((root.resolve() / wf).read_bytes())
+                except (OSError, ValueError):
+                    current = None
+            elif not same:
+                listing = client.json(f"repos/{repo}/contents/{wf}", allow_missing=True)
+                if isinstance(listing, dict) and listing.get("sha"):
+                    current = str(listing["sha"])
+            _output_matrix_blobs[wf] = current
+        current = _output_matrix_blobs[wf]
+        if current is None:
+            return
+        for run_jobs in runs:
+            for head in {_job_head_sha(job) for job in run_jobs} - {""}:
+                if (wf, head) in _output_matrix_checked:
+                    continue
+                _output_matrix_checked.add((wf, head))
+                if _workflow_blob_at(client, repo, wf, head) == current:
+                    _OUTPUT_MATRIX_CURRENT_HEADS.setdefault(wf, set()).add(head)
+
+    for _wf_path, _wf_runs in jobs_per_run_by_wf.items():
+        _prove_output_matrix_heads(_wf_path, _wf_runs)
+
+    def _record_output_matrix_nodes(wf: str) -> None:
+        wf_doc = _wf_docs.get(wf, {})
+        specs = wf_doc.get("jobs")
+        nodes = _graph.get(wf) or {}
+        if not isinstance(specs, dict):
+            return
+        dynamic = {key for key, spec in specs.items()
+                   if key in nodes and isinstance(spec, dict)
+                   and spec.get("name") == nodes[key].get("name")
+                   and _output_named_matrix_job(spec)}
+        if not dynamic:
+            return
+        for key in dynamic:
+            nodes[key]["output_named_matrix"] = True
+        # Population-level consumers may use a name only when every sampled
+        # occurrence of that exact name resolved to the same node.
+        observed: dict[str, set[str | None]] = defaultdict(set)
+        for run_jobs in jobs_per_run_by_wf.get(wf, []):
+            matches = _output_matrix_matches(
+                wf_doc, run_jobs, _OUTPUT_MATRIX_CURRENT_HEADS.get(wf))
+            for job in run_jobs:
+                name = str(job.get("name") or "")
+                match = matches.get(id(job))
+                observed[name].add(match[0] if match else None)
+        crit_by_wf[wf]["output_matrix_job_nodes"] = {
+            name: next(iter(keys)) for name, keys in observed.items()
+            if name and len(keys) == 1 and None not in keys
+        }
+
+    for _wf_path in crit_by_wf:
+        _record_output_matrix_nodes(_wf_path)
     logger.info("workflow YAML: %d read from the checkout, %d fetched from the gh "
                 "contents API (default-branch HEAD)",
                 workflow_yaml_source.get("checkout", 0),
@@ -36765,10 +38325,12 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     sample_diag["complete"] = (
         len(_era_repr_shas) >= _REPR_PR_TARGET
         and int(sample_diag.get("distinct_days") or 0) >= _PR_SAMPLE_MIN_DISTINCT_DAYS
+        and _elapsed_goal_met(sample_diag["span_first"], sample_diag["span_last"])
+        and not _candidate_job_list_cap_hit
         and not sample_diag.get("required_suite_unsatisfiable"))
     if (_era_dropped_pr_count and not sample_diag["complete"]
             and sample_diag.get("stop_reason") not in {
-                "fetch_failures", "required_checks_unobservable",
+                "job_list_cap", "fetch_failures", "required_checks_unobservable",
                 "required_suite_empty"}):
         sample_diag["stop_reason"] = "era_door"
         sample_diag["candidate_era_door"] = True
@@ -36859,6 +38421,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                 # Refresh landed: real job timing replaces the triaged stub, the crown's spine
                 # flips to `workflow_jobs`, and it drops out of `triaged_fast_workflows`.
                 jobs_per_run_by_wf[_crown_wf] = _cr_crit_runs
+                _prove_output_matrix_heads(_crown_wf, _cr_crit_runs)
+                _record_output_matrix_nodes(_crown_wf)
                 events_jobs_by_wf[_crown_wf] = _cr_jbe
                 # Deliberately NOT stashed into `deepen_stash`: the deepen pass already ran above,
                 # so a stash here could never deepen the crown but WOULD inflate the
@@ -37038,6 +38602,11 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             _commit_checks_by_sha[_sha] = _checks
             _commit_dropped_workflows[_sha] = _dropped_wfs
     _commit_jobs_by_run: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    _optional_pr_jobs = {
+        match for check in dropped_non_required
+        if (match := _map_check_to_job(check, crit_by_wf, require_developer_timing=True))
+        is not None
+    }
     for _wf, _job_runs in jobs_per_run_by_wf.items():
         for _job_run in _job_runs:
             if not _job_run:
@@ -37059,6 +38628,12 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             _sha = str(_run.get("head_sha") or "")
             if (not _rid or _sha not in _commit_sha_set
                     or (_wf, _rid) in _commit_jobs_by_run):
+                continue
+            # In elapsed-window mode, the sample already spent or declined
+            # these reads. The wall-clock spine may reuse them, but cannot
+            # expand the job-list budget by reading them again.
+            if min_sample_days is not None and not job_memo.contains(
+                    _fetch_run_jobs, repo, _run.get("id")):
                 continue
             _candidate_run_wf[_rid] = _wf
             _candidate_commit_runs.append(_run)
@@ -37105,6 +38680,9 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             if not _run_jobs:
                 _missing.add(_wf)
                 continue
+            _prove_output_matrix_heads(_wf, [_run_jobs])
+            _run_matrix_matches = _output_matrix_matches(
+                _wf_docs.get(_wf, {}), _run_jobs, _OUTPUT_MATRIX_CURRENT_HEADS.get(_wf))
             _completed_here = False
             for _job in _run_jobs:
                 _started_dt = _parse_dt(str(_job.get("started_at") or ""))
@@ -37143,13 +38721,21 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                         f"{_wf}/{str(_job.get('name') or '')}/{step['name']}"
                         for step in _steps],
                 })
+                _node = _commit_job_node(_wf, str(_job.get("name") or ""))
+                _dynamic_match = _run_matrix_matches.get(id(_job))
+                if (_dynamic_match is not None
+                        and (_jg.get(_wf) or {}).get(_dynamic_match[0], {}).get(
+                            "output_named_matrix")):
+                    _node = _dynamic_match[0]
+                elif (_jg.get(_wf) or {}).get(_node, {}).get("output_named_matrix"):
+                    _node = None  # a population match cannot prove this run's edge
                 _job_rows.append({
                     "name": str(_job.get("name") or ""),
                     "workflow_file": _wf,
                     "duration_s": round(_duration, 3),
                     "started_ts": _started_dt.timestamp(),
                     "completed_ts": _completed_dt.timestamp(),
-                    "node": _commit_job_node(_wf, str(_job.get("name") or "")),
+                    "node": _node,
                     "run_id": str(_job.get("_run_id") or ""),
                     "run_attempt": _job.get("_run_attempt"),
                     "runner": _job_runner_label(_job),
@@ -37157,6 +38743,21 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             if not _completed_here:
                 _missing.add(_wf)
 
+        if (_optional_pr_jobs and _event in _DEVELOPER_EVENTS
+                and len(req_names) >= 2 and _chain_spine == req_names):
+            _required_finish = max(
+                (row["completed_ts"] for row in _job_rows if row["name"] in req_names),
+                default=None)
+            _late_optional = {
+                (row["workflow_file"], row["name"]) for row in _job_rows
+                if _required_finish is not None and row["completed_ts"] > _required_finish
+                and (row["workflow_file"], row["name"]) in _optional_pr_jobs
+            }
+            _job_rows = [row for row in _job_rows
+                         if (row["workflow_file"], row["name"]) not in _late_optional]
+            _job_intervals = [
+                row for row in _job_intervals
+                if (row["workflow_file"], row["name"]) not in _late_optional]
         _job_rows.sort(key=lambda row: (-float(row["duration_s"]),
                                         str(row["workflow_file"]), str(row["name"])))
         _slowest = _job_rows[0] if _job_rows else None
@@ -37460,6 +39061,25 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             # stamped without inventing an effect adapter.
             "effects": [],
         }
+    _required_finish_rows: list[dict[str, float]] = []
+    _ladder = None
+    if spine_required_scoped and req_names <= set(pr_check_p50):
+        for row in _pole_basis_rows(
+                _era_per_sha_checks, set(req_names) | set(dropped_non_required),
+                [_era_sha_intervals.get(sha) or {} for sha in _era_repr_shas],
+                [sha_check_attempts.get(sha) or {} for sha in _era_repr_shas]):
+            starts = row["offsets_s"]
+            retried = row.get("retried", {})
+            if not req_names <= starts.keys() or req_names.intersection(retried):
+                continue
+            origin = min(starts[check] for check in req_names)
+            _required_finish_rows.append({
+                check: round(span + starts[check] - origin, 1)
+                for check, span in row["spans_s"].items()
+                if check in starts and check not in retried
+            })
+        _ladder = joint.required_finish_ladder(
+            _required_finish_rows, set(req_names), set(dropped_non_required))
     # The default-branch push lane uses the same per-commit builder. Its pushed
     # commits' job lists are the lane's only new API reads: at most the runs of
     # `_DEFAULT_BRANCH_PUSH_SAMPLE_MAX` commits, memoised with every other job read.
@@ -37746,9 +39366,18 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             _opt107_jobs_by_run[(_push_run_wf.get(_rid, ""), _rid)] = list(_jobs)
         _push_lane["opt107_job_fetch_count"] = len(_opt107_rows)
         _push_lane["opt107_job_fetch_failures"] = int(_opt107_failures)
+    _output_nodes_by_sha = {
+        fact["sha"]: {
+            (row["workflow_file"], row["name"]): row["node"]
+            for row in fact["job_projections"]
+            if (_jg.get(row["workflow_file"]) or {}).get(row["node"], {}).get(
+                "output_named_matrix")
+        }
+        for fact in _commit_facts
+    }
     _chain_facts = _stamp_chain_facts(
         _era_repr_shas, _era_per_sha_checks, _chain_spine, _span_caps, _jg,
-        crit_by_wf, _era_sha_intervals)
+        crit_by_wf, _era_sha_intervals, output_nodes_by_sha=_output_nodes_by_sha)
     _chain_summary_val = _chain_summary(_chain_facts)
     _opt21_workflows = {
         str(f.get("workflow_file") or "") for f in findings
@@ -38018,6 +39647,9 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         # True on a partial/anchorless read where the spine was left UNSCOPED and still holds
         # non-required checks, where the required framing would be wrong.
         "spine_required_scoped": spine_required_scoped,
+        **({"required_check_ladder": {
+            **_ladder, "finish_rows": _required_finish_rows,
+        }} if _ladder else {}),
         # Issue #12: fileless/managed status checks (bot gates, label gates, external app checks —
         # no sampled workflow job) EXCLUDED from the crowning basis above, kept here so the renderer
         # can DISCLOSE the slowest one instead of silently dropping it. `span_s` is the raw
@@ -38075,6 +39707,20 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                 # the anchor when the TIMING mapper resolved it (checked inside).
                 mapping_pinned=_pinned)
             if timing_source != "workflow_jobs":
+                # Keep the PR headline, population and saving basis unchanged.
+                # Non-PR steps live on a separate, descriptive drill.
+                if (timing_source == "pr_check_runs"
+                        and (crit_by_wf.get(wf_path) or {}).get("event_scope") == "all-events"
+                        and not findings_doc.get("workflows_tree_dirty")):
+                    sampled = _map_check_to_job(check_name, crit_by_wf)
+                    if sampled is not None and sampled[0] == wf_path and sampled[1] == check_name:
+                        drill = _non_pr_step_drill(
+                            _wf_docs.get(wf_path, {}), sampled[1],
+                            [job for run in jobs_per_run_by_wf.get(wf_path, [])
+                             for job in run if job.get("name") == sampled[1]])
+                        if drill is not None:
+                            entry["non_pr_step_drill"] = drill
+                            return entry
                 entry["job_timing_unavailable"] = (
                     "PR check-run timing was measured, but no sampled workflow job "
                     "for this check ran on a developer-facing event; step drill is "
@@ -38090,6 +39736,17 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             decomp = _decompose_job_steps(
                 job_inst, bimodal=job_bimodal_all.get(check_name))
             _stamp_pole_decomposition(entry, decomp)
+            graph = (findings_doc.get("workflow_job_graph") or {}).get(wf_path) or {}
+            # Runs from an older workflow file ran under a different `needs:` graph;
+            # withhold rather than explain their waits with today's edges (#542).
+            if (graph and not findings_doc.get("workflows_tree_dirty")
+                    and _start_delay_graph_current(
+                        wf_path, current_graph_wfs, config_era_facts)):
+                delay = _pole_start_delay(
+                    job_name, jobs_per_run_by_wf.get(wf_path, []), graph,
+                    _wf_docs.get(wf_path, {}), _OUTPUT_MATRIX_CURRENT_HEADS.get(wf_path))
+                if delay is not None:
+                    entry["start_delay"] = delay
             if _measured_decomposition(decomp) is not None:
                 # Record the runner label the headline was measured on, so the drill's
                 # cross-run sample can be scoped to the same population.
@@ -39080,6 +40737,48 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         next_id = max(next_id, max((int(f["id"][1:]) for f in new), default=next_id))
         findings.extend(new)
         findings_doc["findings"] = findings
+    memoized_jobs = job_memo.wrap(_fetch_run_jobs)
+
+    def _cached_run_jobs(run_id: int) -> list[dict[str, Any]] | None:
+        if job_memo.contains(_fetch_run_jobs, repo, run_id):
+            return memoized_jobs(client, repo, run_id)
+        return None
+
+    def _sample_detector_jobs(runs: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+        nonlocal jobs_fetch_failures
+        kept, failures = _gather_run_jobs(client, repo, runs, memo=job_memo)
+        jobs_fetch_failures += failures
+        return [jobs for _, jobs in kept]
+
+    def _default_branch_push_volume(wf_path: str) -> int | None:
+        wf_id = (wf_by_path.get(wf_path) or {}).get("id")
+        if wf_id is None or not default_branch:
+            return None
+        doc = client.json(_push_volume_endpoint(repo, wf_id, default_branch, created_before))
+        total = doc.get("total_count") if isinstance(doc, dict) else None
+        return total if isinstance(total, int) and not isinstance(total, bool) else None
+
+    append_collected_findings(findings, CollectedRuns(
+        root=root, workflows=_wf_docs, runs=sampled_runs_by_wf,
+        jobs=jobs_per_run_by_wf, volumes=vol_by_wf,
+        poles=tuple(drill_poles or poles), pole_logs=tuple(pole_logs), log_dir=data_dir,
+        package_state=findings_doc.get("type_aware_lint") or {},
+        graph=findings_doc.get("workflow_job_graph") or {},
+        job_log=(lambda job: _fetch_job_log(client, repo, job)) if with_logs else None,
+        withhold=_skip_detectors,
+        tree_dirty=bool(findings_doc.get("workflows_tree_dirty")),
+        config_eras={wf: (config_era_boundary_by_wf.get(wf), content_era_by_wf.get(wf))
+                     for wf in config_era_boundary_checked},
+        all_status_runs=all_status_runs_by_wf, cached_jobs=_cached_run_jobs,
+        sample_jobs=_sample_detector_jobs, default_branch=default_branch,
+        queue_bypass=lambda: _merge_queue_bypass(client, repo, default_branch),
+        push_volume=_default_branch_push_volume,
+    ))
+    # Removing the repeated runs already covers batching them: credit one, not both.
+    _queue_repeats = {f["workflow_file"] for f in findings
+                      if f.get("pattern") == "OPT125" and f.get("runner_min_saving")}
+    findings[:] = [f for f in findings if not (
+        f.get("pattern") == "OPT107" and f.get("workflow_file") in _queue_repeats)]
     _opt96_check_default_branch(findings_doc, default_branch)
     _ground_opt96(findings, drill_poles or poles, _wf_docs,
                   fetch_gaps={str(g.get("workflow_file")) for g in _sample_gaps()})
@@ -39130,16 +40829,58 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     _ground_opt12_duplicate_test_work(
         findings, findings_doc.get("default_branch_push_lane") or {})
 
+    _ladder_jobs: dict[tuple[str, str], str] = {}
+    _joint_basis = findings_doc.get(joint.JOINT_SCENARIO_INPUTS_KEY) or {}
+    if (_ladder and len(_ladder["checks"]) >= 2
+            and set(_joint_basis.get("check_names") or ()) == set(req_names)):
+        for check in sorted(req_names):
+            mapped = _map_check_to_job(check, crit_by_wf, require_developer_timing=True)
+            if mapped is None or mapped in _ladder_jobs:
+                _ladder_jobs.clear()
+                break
+            _ladder_jobs[mapped] = check
+    _solo_caps: dict[str, float] = {}
+    if _ladder_jobs:
+        # The renderer caps the headline win and each pole's ceiling with the
+        # same numbers the findings below are capped with.
+        _solo_caps = joint.required_solo_caps(_ladder, req_names)
+        findings_doc["pr_critical_path"]["required_check_ladder"]["solo_caps"] = _solo_caps
+
+    def _ladder_target(finding: dict[str, Any]) -> str | None:
+        affected = finding.get("affected_jobs") or []
+        if len(affected) != 1 or finding.get("cluster_floor_lever"):
+            return None
+        workflow = finding.get("workflow_file") or ""
+        direct = _ladder_jobs.get((workflow, affected[0]))
+        if direct is not None:
+            return direct
+        matches = [check for (wf, job), check in _ladder_jobs.items()
+                   if wf == workflow and _commit_job_node(wf, job) == affected[0]]
+        return matches[0] if len(matches) == 1 else None
+
     # Size each finding (data-driven ones already have measured values
     # inline; _size_finding's "measured" model preserves them) AND stamp
     # workflow_activity (runs_30d / last_run / dormant) from the sampling
     # above so the report can show "N runs in 30d · most recent YYYY-MM-DD"
     # per finding-group.
+    _stamp_predecessor_levers(drill_poles, findings, _wf_docs)
+    _drop_start_delay_replays(drill_poles, poles, candidates)
     for f in findings:
         wf_path = f.get("workflow_file", "")
         crit = crit_by_wf.get(wf_path, {})
         vol = vol_by_wf.get(wf_path)
-        _size_finding(f, crit, vol)
+        _target = _ladder_target(f)
+        sizing_crit = crit
+        if _target:
+            # An optional sibling cannot set the within-workflow merge floor.
+            # Keep the regular sizing fields and use only this workflow's
+            # matched required jobs for its long-pole / runner-up comparison.
+            scoped = sorted((value for job, value in (crit.get("job_p50") or {}).items()
+                             if (wf_path, job) in _ladder_jobs), reverse=True)
+            if scoped:
+                sizing_crit = {**crit, "long_pole_p50": scoped[0],
+                               "floor_p50": scoped[1] if len(scoped) > 1 else 0.0}
+        _size_finding(f, sizing_crit, vol)
         confirmation = f.get("cache_log_confirmation")
         if isinstance(confirmation, dict):
             misses = int(confirmation.get("misses") or 0)
@@ -39184,7 +40925,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             f["workflow_runs_30d"] = wf_vol
         # The measured PR critical path + this workflow's own check names, so the
         # cascade can floor wall-clock at the slowest OTHER concurrent check.
-        own_check_names = frozenset((crit.get("job_p50") or {}).keys())
+        own_check_names = (frozenset({_target}) if _target
+                           else frozenset((crit.get("job_p50") or {}).keys()))
         if pr_checks_tuple:
             f["pr_critical_path_s"] = pr_checks_tuple[0][1]
             f["pr_critical_path_check"] = pr_checks_tuple[0][0]
@@ -39343,7 +41085,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                 [_o83_pole], _wf_docs, crit_by_wf, _o83_next,
                 withheld=findings_doc.setdefault("opt83_withheld_by_gate", {}),
                 withheld_candidates=findings_doc.setdefault(_OPT83_WITHHELD_DOC_KEY, []),
-                seen=_o83_seen)
+                seen=_o83_seen, root=root)
         except Exception as e:  # noqa: BLE001 — never take the data pass down
             _o83_p = _o83_pole if isinstance(_o83_pole, dict) else {}
             _o83_wf = str(_o83_p.get("workflow_file") or "")
@@ -39387,7 +41129,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                 _o84_next,
                 withheld=findings_doc.setdefault("opt84_withheld_by_gate", {}),
                 withheld_candidates=findings_doc.setdefault(_OPT84_WITHHELD_DOC_KEY, []),
-                seen=_o84_seen, root=root, step_verdicts=step_verdicts)
+                seen=_o84_seen, root=root, step_verdicts=step_verdicts,
+                monthly_volume=vol_by_wf)
         except Exception as e:  # noqa: BLE001 — never take the data pass down
             _o84_p = _o84_pole if isinstance(_o84_pole, dict) else {}
             _o84_wf = str(_o84_p.get("workflow_file") or "")
@@ -39469,6 +41212,39 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         _saving = _finding.get("wall_clock_p50_s")
         if not isinstance(_saving, (int, float)) or _saving <= 0:
             continue
+        _target = _ladder_target(_finding)
+        if _target:
+            _first, _second = _ladder["checks"][:2]
+            _cap = _solo_caps[_target]
+            _model = _SIZING.get(_finding.get("pattern")) or {}
+            _raw = _finding.get("wall_clock_uncapped_p50_s", _saving)
+            if _model.get("model") == "direct":
+                _raw = max(_raw, float(_model.get("default_s") or 0))
+            if _cap < _saving:
+                _next = (_second["check"] if _target == _first["check"]
+                         else _first["check"])
+                _reason = (f"required-check ladder: `{_next}` finishes {_cap:.1f}s before "
+                           f"`{_target}` at the median"
+                           if _target == _first["check"] else
+                           f"required-check ladder: `{_target}` finishes before `{_next}` "
+                           "at the median, so speeding it alone saves no merge wait")
+                _finding.setdefault("wall_clock_uncapped_p50_s", round(float(_saving), 1))
+                _finding.setdefault("wall_clock_derivation", []).append({
+                    "bound": "required-check-ladder", "from_s": round(float(_saving), 1),
+                    "to_s": round(_cap, 1), "reason": _reason})
+                _finding["size_note"] = "; ".join(
+                    part for part in (str(_finding.get("size_note") or ""), _reason) if part)
+            _finding["wall_clock_p50_s"] = round(min(_saving, _cap), 1)
+            _finding["required_check_saving"] = {
+                "check": _target, "next_check": (_second["check"] if _target == _first["check"]
+                                                  else _first["check"]),
+                "cap_s": _cap, "raw_step_s": _raw,
+            }
+            if _finding["wall_clock_p50_s"] <= 0:
+                _finding.update(tier=2, realization="none")
+            _saving = _finding["wall_clock_p50_s"]
+            if _saving <= 0:
+                continue
         if any(isinstance(step, dict) and step.get("bound") == "commit-projection"
                for step in (_finding.get("wall_clock_derivation") or [])):
             continue
@@ -39645,7 +41421,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         # each affected workflow (verify_report enforces it).
         "detectors_skipped": sorted(detectors_skipped.values(),
                                     key=lambda e: str(e.get("workflow"))),
-        "gh_query_count": client.queries,
+        "gh_query_count": client.queries, **usage_fields(),
         "gh_error_count": client.errors,
         # Sampling window pin: when set, the run sample is the latest N
         # successful runs created ≤ this timestamp, so the finding set is
@@ -39904,6 +41680,16 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # agree, which is exactly why the clobber went unnoticed. Any future upgrade to
     # a `data_sources` key that a later line re-stamps has this failure mode; keep
     # the derivation in ONE helper so the two writes cannot drift.
+    findings_doc["data_sources"].update(usage_fields())
+    if rest_request_budget is not None:
+        # The disclosure facts for a budgeted sample. run.py adds its estimate.
+        findings_doc["data_sources"]["request_budget"] = {
+            "rest_request_budget": rest_request_budget,
+            "max_runs": max_runs,
+            "pr_job_list_read_cap": pr_job_list_read_cap,
+            # A fitted plan always lowers the PR read cap with the run sample.
+            "reduced": pr_job_list_read_cap < _PR_SAMPLE_JOB_LIST_READ_CAP,
+        }
     findings_doc["data_sources"]["gh_query_count"] = client.queries
     findings_doc["data_sources"]["gh_error_count"] = client.errors
     findings_doc["data_sources"]["run_list_fetch_failures"] = run_list_fetch_failures
@@ -39915,7 +41701,13 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         client.errors, _sample_gaps(), gave_up=getattr(client, "gave_up", False))
     findings_doc["data_sources"]["partial_kind"] = _partial_kind(
         client.errors, _sample_gaps(), gave_up=getattr(client, "gave_up", False))
+    _stamp_budget_exhaustion(findings_doc["data_sources"], client)
     _stamp_auth_interruption(findings_doc["data_sources"], client)
+    # The OPT84 bound uses measured workflow volume even if its workflow had
+    # no billable cost-spine row. Keep that source available to the verifier.
+    final_volume_workflows.update(
+        str(f.get("workflow_file") or "") for f in findings_doc.get("findings") or []
+        if f.get("pattern") == "OPT84")
     findings_doc["per_workflow_monthly_volume"] = {
         wf: vol_by_wf[wf] for wf in sorted(final_volume_workflows) if wf in vol_by_wf
     }
@@ -39964,6 +41756,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             sum(s["prior_attempt_job_minutes"] for s in _gate_stats), 1),
         "sampled_prs": int(findings_doc["pr_critical_path"].get("sampled_pr_count") or 0),
     }
+    _stamp_timing_sources(findings_doc, client, repo, wf_by_path)
     findings_doc["runner_minute_effect_schema"] = 1
     return findings_doc
 
@@ -39989,10 +41782,15 @@ def main(argv: list[str] | None = None) -> int:
     # too thin — it mis-identified ci.yml's dominant runner and inverted the
     # better-auth long-pole ranking.
     p.add_argument("--max-runs", type=int, default=20)
+    p.add_argument("--min-sample-days", type=int,
+                   help="Aim for at least this many elapsed days between sampled "
+                        "PR commits, within the existing sampling limits.")
     # Adaptive 2-pass: shallow-sample every workflow at --shallow-runs, then deepen
     # the top pole candidates to --max-runs. Set `--shallow-runs` >= `--max-runs` to
     # force a single full-depth pass (the pre-adaptive behavior).
     p.add_argument("--shallow-runs", type=int, default=_SHALLOW_RUNS)
+    p.add_argument("--rest-request-budget", type=int, default=None)
+    p.add_argument("--pr-job-list-read-cap", type=int, default=_PR_SAMPLE_JOB_LIST_READ_CAP)
     # Pin the run-sampling window so a regen reproduces the same finding set
     # instead of drifting as new runs land. Pass the prior audit's scan time
     # (ISO-8601, e.g. 2026-05-31T18:28:55Z) to re-sample the exact same runs.
@@ -40019,6 +41817,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--catalog", type=Path, default=None,
                    help="(orchestrator flag, ignored here; scan.py uses it).")
     args = p.parse_args(argv)
+    if args.rest_request_budget is not None and args.rest_request_budget < 1:
+        p.error("--rest-request-budget must be positive")
+    if not 1 <= args.pr_job_list_read_cap <= _PR_SAMPLE_JOB_LIST_READ_CAP:
+        p.error("--pr-job-list-read-cap must be between one and the normal sample cap")
+    if (args.pr_job_list_read_cap < _PR_SAMPLE_JOB_LIST_READ_CAP
+            and args.rest_request_budget is None):
+        p.error("--pr-job-list-read-cap below the normal cap needs --rest-request-budget")
+    if args.min_sample_days is not None and args.min_sample_days < 1:
+        p.error("--min-sample-days must be a positive integer")
 
     try:
         findings_doc = json.loads(args.input_path.read_text(encoding="utf-8"))
@@ -40032,7 +41839,9 @@ def main(argv: list[str] | None = None) -> int:
                            created_before=args.created_before,
                            data_dir=args.data_dir,
                            shallow_runs=args.shallow_runs,
-                           root=args.root)
+                           root=args.root, rest_request_budget=args.rest_request_budget,
+                           pr_job_list_read_cap=args.pr_job_list_read_cap,
+                           min_sample_days=args.min_sample_days)
     _capture_bill_gap_workflows(findings_doc)
     timings = findings_doc.setdefault("timings", {})
     timings["gh_timing_s"] = round(time.time() - t0, 2)
@@ -40049,4 +41858,6 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     from log_level import configure_logging  # STARSLING_LOG_LEVEL opt-in
     configure_logging()
+    # Registered detectors reuse the finding helpers in this running module.
+    sys.modules.setdefault("collect_runs", sys.modules[__name__])
     sys.exit(main())

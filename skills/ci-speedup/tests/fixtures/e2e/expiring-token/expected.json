@@ -40,6 +40,7 @@
       "OPT108 comment-run saving re-derives and stays within measured compute",
       "OPT43 runner-label evidence matches its structured stamp",
       "OPT64 is ranked only on enough retried runs",
+      "PR gate rows disclose their window and per-check sample coverage",
       "PR gate sample stop reason matches its bounded collection facts",
       "TOC 'Also noticed' count == appendix rows + hidden pointer",
       "TOC 'Also noticed' pointer's on/off-path label matches the appendix",
@@ -79,6 +80,7 @@
       "headline leads with the observed wall when the chain sum diverges from the makespan",
       "headline merge-wait is never above the measured makespan p50",
       "headline reconciles a non-universal slowest check with the population floor",
+      "job-split prompts preserve required checks",
       "minority slow tails on merge-blocking checks are re-derived",
       "no drilled pole measures a pre-change config era without the era disclosure",
       "no drilled pole's job is also framed as an 'Also noticed' minor-cleanup finding",
@@ -101,9 +103,11 @@
       "shallow cost-spine sample is disclosed (re-derived from the stamped workflows)",
       "stamped pole counts match the finish-time pole basis",
       "static-only banner matches CI shape",
+      "test schema-build evidence matches the captured job",
       "the fetch plan matches its call sites (no unconsumed prefetches)",
       "the per-PR chain/makespan spine is bound to the kept config era (no dropped-era PR blends in)",
       "the rendered era disclosure matches the enumerated config (no pre-only caveat over post-era checks)",
+      "timing source row matches findings.timing_sources",
       "unconfirmed checks carry no direct credit or critical-path framing",
       "wall-clock headline carries next gate and verification guidance"
     ]

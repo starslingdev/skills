@@ -28,6 +28,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 _SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 _TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(_SCRIPTS))
@@ -2140,3 +2142,17 @@ def test_spine_guard_is_registered():
     names = {c.name for c in vr.run_checks("# x\n", None, None, skill_repo=None)}
     assert ("the per-PR chain/makespan spine is bound to the kept config era "
             "(no dropped-era PR blends in)") in names
+
+
+# ── #542: start-delay attribution reads the graph that produced the FINAL kept runs ─────────────
+
+@pytest.mark.parametrize("current, rule, eligible", [
+    (set(), "post_only_thin", True),     # thin flip re-drilled the spine from post runs only
+    (set(), "disclosed_pre", False),     # the kept runs are the retired config
+    (set(), None, False),                # no straddle fact: only the partition-time set decides
+    ({_CI}, "post_only", True),
+])
+def test_start_delay_graph_current_after_the_thin_flip(current, rule, eligible):
+    facts = [] if rule is None else [{"workflow_file": _CI, "rule": rule,
+                                      "kept_era": "pre" if rule == "disclosed_pre" else "post"}]
+    assert cr._start_delay_graph_current(_CI, current, facts) is eligible

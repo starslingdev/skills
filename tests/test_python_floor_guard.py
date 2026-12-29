@@ -192,6 +192,37 @@ def test_a_module_importing_its_sibling_still_passes(tmp_path: Path) -> None:
         + proc.stdout + proc.stderr)
 
 
+def test_a_package_member_is_imported_as_one(tmp_path: Path) -> None:
+    """A module inside a package is imported the way the engine imports it.
+
+    `scripts/detectors/` is a package whose modules say `from . import
+    Pattern`. Loaded as a loose file, that relative import has no parent and
+    fails, so a healthy module reads as broken. A broken package member must
+    still be caught.
+    """
+    root = _tree(tmp_path, "packaged", "VALUE = 1\n")
+    package = root / "skills" / "packaged" / "scripts" / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("BASE = 1\n", encoding="utf-8")
+    # A bare sibling import must keep resolving too: ci-secure's `scripts/`
+    # has an `__init__.py` while its modules import each other by bare name.
+    (package / "sibling.py").write_text("EXTRA = 0\n", encoding="utf-8")
+    (package / "member.py").write_text(
+        "from . import BASE\nfrom sibling import EXTRA\nVALUE = BASE + EXTRA\n",
+        encoding="utf-8")
+    proc = _run(root)
+    assert proc.returncode == 0, (
+        "a healthy package member was reported as broken:\n"
+        + proc.stdout + proc.stderr)
+
+    (package / "member.py").write_text(
+        "from . import BASE\nraise RuntimeError('member is broken')\n",
+        encoding="utf-8")
+    proc = _run(root)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "member.py" in proc.stdout and "member is broken" in proc.stdout
+
+
 def test_one_bad_module_does_not_hide_the_others(tmp_path: Path) -> None:
     """Every broken module in one pass, not the first one alphabetically.
 

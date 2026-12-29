@@ -105,6 +105,51 @@ def _held(cands, gate):
     return [{"workflow_file": _WF, "job": "Lint", "gate": gate, "step": _STEP}] == cands
 
 
+@pytest.mark.parametrize(("command", "scripts"), [
+    ("vitest run", {}),
+    ("npx vitest --run", {}),
+    ("npx jest --ci", {}),
+    ("pnpm run test:unit", {"test:unit": "vitest run"}),
+    # Watch mode switched OFF is a single run, the usual CI spelling.
+    ("jest --ci --watchAll=false", {}),
+    ("npx vitest run --watch=false", {}),
+    # `-w` is Jest's --maxWorkers, not watch mode.
+    ("jest -w 2", {}),
+])
+def test_opt84_measured_test_step_always_runs_both(command, scripts):
+    out, _, _ = _run({"run": command}, pole=_pole(60, 200, "test"),
+                     block=_block(scripts={"": scripts}))
+    assert len(out) == 1
+    finding = out[0]
+    tool = _tool(finding, "test")
+    assert tool["fit"] == "dual-run"
+    assert tool["target"] == "bun test"
+    assert "changes the runtime under test" in " ".join(tool["fit_reasons"])
+    assert finding["risk"] == "HIGH"
+    assert finding["tool_swap"]["ceiling_s"] == 60
+    assert finding["runner_min_saving"] is None
+
+
+@pytest.mark.parametrize(("command", "seconds", "category", "gate"), [
+    ("vitest run", 19, "test", "no_candidate_step"),
+    ("vitest run", 29, "test", "no_candidate_step"),
+    ("vitest", 60, "test", "tool_not_in_table"),
+    ("jest --listTests", 60, "test", "tool_not_in_table"),
+    ("vitest run; bun test", 60, "test", "target_already_in_use"),
+    ("bun test", 60, "test", "target_already_in_use"),
+    # Commands that run no tests: a cache wipe, a config wizard, watch mode.
+    ("jest --clearCache", 60, "test", "tool_not_in_table"),
+    ("npx jest --init", 60, "test", "tool_not_in_table"),
+    ("vitest run --clearCache", 60, "test", "tool_not_in_table"),
+    ("vitest run -w", 60, "test", "tool_not_in_table"),
+    ("jest --watch=true", 60, "test", "tool_not_in_table"),
+])
+def test_opt84_measured_test_step_withholds_ineligible_swaps(command, seconds, category, gate):
+    out, verdicts, _ = _run({"run": command}, pole=_pole(seconds, 200, category))
+    assert not out
+    assert verdicts.get(gate) == 1
+
+
 # ---- OPT82 keeps its results through the shared resolver ------------------------
 
 # The byte-identity replay of every OPT82 resolver and detector call against the
@@ -285,7 +330,9 @@ def test_published_range_is_stamped_per_tool_as_the_catalog_states_it():
 
 def test_docs_table_points_at_the_target_tools_own_pages():
     d = cr._OPT84_DOCS
-    assert set(d) == {"prettier", "eslint", "tsc", "install"}
+    assert set(d) == {"prettier", "eslint", "tsc", "install", "test", "oxlint"}
+    assert d["test"]["docs_url"] == "https://bun.com/docs/test"
+    assert d["oxlint"]["docs_url"] == "https://bun.com/docs/lint"
     assert d["install"]["docs_url"].startswith("https://bun.com/docs/")
     assert d["prettier"]["docs_url"].startswith("https://oxc.rs/")
     assert d["eslint"]["docs_url"].startswith("https://oxc.rs/")
@@ -389,7 +436,61 @@ def test_opt84_lists_the_reason_for_each_dropped_step(monkeypatch, tmp_path):
     assert not any(f.get("pattern") == "OPT84" for f in doc["findings"])
     row = next((ln for ln in report.splitlines() if "| tool swap: held back |" in ln), "")
     assert "(Typecheck): tsc emits" in row
-    assert "(Lint): the step does not match a tool swap" in row
+    assert "(Lint): the replacement tool is already in use" in row
+
+
+def test_opt84_card_states_the_monthly_runner_minute_ceiling(monkeypatch, tmp_path):
+    doc, report = _collect_configured_typecheck(
+        monkeypatch, tmp_path, "tsc --noEmit", {})
+    finding = next(f for f in doc["findings"] if f.get("pattern") == "OPT84")
+    assert finding["runner_min_saving"] is None
+    assert "runner-minute saving: at most 1.7 min/mo" in report
+
+
+@pytest.mark.parametrize("run", ["tsc -b", "tsc --build ."])
+def test_opt84_build_mode_requires_no_emit_in_every_project(monkeypatch, tmp_path, run):
+    doc, _report = _collect_configured_typecheck(monkeypatch, tmp_path, run, {
+        "tsconfig.json": '{"compilerOptions":{"noEmit":true},"references":[{"path":"./work"}]}',
+        "work/tsconfig.json": '{"extends":"../base.json"}',
+        "base.json": '{"compilerOptions":{"noEmit":true}}',
+    })
+    assert any(f.get("pattern") == "OPT84" for f in doc["findings"]), doc["opt84_withheld_by_gate"]
+
+
+@pytest.mark.parametrize(("contents", "gate"), [
+    ('{"compilerOptions":{"noEmit":false}}', "tsc_emits_not_in_v1"),
+    ('{"extends":"./unknown"}', "typescript_project_unreadable"),
+    ('{"compilerOptions":{"noEmit":true},"references":[{"path":".."}]}',
+     "typescript_project_unreadable"),
+])
+def test_opt84_build_mode_withholds_unproven_references(monkeypatch, tmp_path, contents, gate):
+    doc, _report = _collect_configured_typecheck(monkeypatch, tmp_path, "tsc -b", {
+        "tsconfig.json": '{"compilerOptions":{"noEmit":true},"references":[{"path":"./work"}]}',
+        "work/tsconfig.json": contents,
+    })
+    assert not any(f.get("pattern") == "OPT84" for f in doc["findings"])
+    assert doc["opt84_withheld_by_gate"][gate] == 1
+
+
+def test_opt84_vue_typecheck_preserves_vue_coverage(monkeypatch, tmp_path):
+    doc, report = _collect_configured_typecheck(monkeypatch, tmp_path, "vue-tsc --noEmit", {})
+    swaps = [f for f in doc["findings"] if f.get("pattern") == "OPT84"]
+    assert len(swaps) == 1, doc["opt84_withheld_by_gate"]
+    assert _tool(swaps[0], "tsc")["fit"] == "dual-run"
+    assert ".vue" in report and "Vue-compatible" in report
+
+
+@pytest.mark.parametrize("run", ["pnpm turbo run typecheck", "npx nx run-many -t typecheck",
+                                 "npx nx run work:typecheck"])
+def test_opt84_resolves_typecheck_projects_behind_task_runners(monkeypatch, tmp_path, run):
+    doc, _ = _collect_configured_typecheck(monkeypatch, tmp_path, run, {
+        "tsconfig.json": '{"compilerOptions":{"noEmit":true}}',
+        "work/package.json": '{"name":"work","scripts":{"typecheck":"tsc"}}',
+        "work/project.json": '{"name":"work","targets":{"typecheck":'
+                             '{"executor":"nx:run-script","options":{"script":"typecheck"}}}}',
+        "work/tsconfig.json": '{"compilerOptions":{"noEmit":true}}',
+    })
+    assert any(f.get("pattern") == "OPT84" for f in doc["findings"]), doc["opt84_withheld_by_gate"]
 
 
 @pytest.mark.parametrize(("run", "configs"), [
@@ -407,7 +508,7 @@ def test_opt84_withholds_when_a_project_cannot_be_resolved(monkeypatch, tmp_path
     assert "(Typecheck): the TypeScript project configuration or one of its bases" in report
 
 
-@pytest.mark.parametrize("run", ["tsc -b", "tsc --noEmit false", "tsc src/index.ts", "vue-tsc"])
+@pytest.mark.parametrize("run", ["tsc --noEmit false", "tsc src/index.ts", "vue-tsc"])
 def test_opt84_does_not_extend_to_other_tsc_modes(monkeypatch, tmp_path, run):
     doc, _report = _collect_configured_typecheck(monkeypatch, tmp_path, run, {
         "tsconfig.json": '{"compilerOptions": {"noEmit": true}}',
@@ -416,12 +517,64 @@ def test_opt84_does_not_extend_to_other_tsc_modes(monkeypatch, tmp_path, run):
 
 
 @pytest.mark.parametrize("run", ["pnpm turbo run typecheck", "npx nx run-many -t typecheck"])
-def test_opt84_does_not_add_tsc_project_support_to_task_runners(monkeypatch, tmp_path, run):
+def test_opt84_withholds_when_any_task_runner_project_is_unreadable(monkeypatch, tmp_path, run):
     doc, _report = _collect_configured_typecheck(monkeypatch, tmp_path, run, {
         "work/package.json": '{"scripts": {"typecheck": "tsc"}}',
         "work/tsconfig.json": '{"compilerOptions": {"noEmit": true}}',
     })
     assert not any(f.get("pattern") == "OPT84" for f in doc["findings"])
+    assert doc["opt84_withheld_by_gate"]["typescript_project_unreadable"] == 1
+
+
+def test_opt84_withholds_a_computed_turbo_package_selection(monkeypatch, tmp_path):
+    doc, _ = _collect_configured_typecheck(
+        monkeypatch, tmp_path, 'pnpm turbo run typecheck --filter "$PACKAGE"', {
+            "tsconfig.json": '{"compilerOptions":{"noEmit":true}}',
+            "work/package.json": '{"scripts":{"typecheck":"tsc"}}',
+            "work/tsconfig.json": '{"compilerOptions":{"noEmit":true}}',
+        })
+    assert not any(f.get("pattern") == "OPT84" for f in doc["findings"])
+    assert doc["opt84_withheld_by_gate"]["delegated_script_unresolved"] == 1
+
+
+@pytest.mark.parametrize("configs", [
+    # Nx runs the project.json target, not the package.json script of that name.
+    {"work/project.json": '{"name":"work","targets":{"typecheck":{"executor":'
+                          '"nx:run-commands","options":{"command":"tsc -p tsconfig.lib.json"}}}}'},
+    {"work/project.json": '{"name":"work","targets":{"typecheck":{"command":"tsc -b"}}}'},
+    {"work/project.json": "{ not json"},
+    # A package.json "nx" block can redefine the target too.
+    {"work/package.json": '{"name":"work","scripts":{"typecheck":"tsc"},'
+                          '"nx":{"targets":{"typecheck":{"command":"tsc -p tsconfig.lib.json"}}}}'},
+    # Plugins infer targets (a TypeScript plugin infers `typecheck`) this read cannot see.
+    {"nx.json": '{"plugins":["@nx/js/typescript"]}'},
+    {"nx.json": '{"targetDefaults":{"typecheck":{"command":"tsc -p tsconfig.lib.json"}}}'},
+    {"nx.json": "{ not json"},
+])
+def test_opt84_withholds_an_nx_task_whose_target_is_not_the_script(monkeypatch, tmp_path,
+                                                                   configs):
+    doc, _ = _collect_configured_typecheck(
+        monkeypatch, tmp_path, "npx nx run-many -t typecheck", {
+            "tsconfig.json": '{"compilerOptions":{"noEmit":true}}',
+            "work/package.json": '{"name":"work","scripts":{"typecheck":"tsc"}}',
+            "work/tsconfig.json": '{"compilerOptions":{"noEmit":true}}',
+            "work/tsconfig.lib.json": '{"compilerOptions":{"noEmit":false}}',
+            **configs,
+        })
+    assert not any(f.get("pattern") == "OPT84" for f in doc["findings"])
+    assert doc["opt84_withheld_by_gate"]["delegated_script_unresolved"] == 1
+
+
+def test_opt84_reads_an_nx_script_target_with_plain_nx_config(monkeypatch, tmp_path):
+    doc, _ = _collect_configured_typecheck(
+        monkeypatch, tmp_path, "npx nx run-many -t typecheck", {
+            "nx.json": '{"targetDefaults":{"build":{"dependsOn":["^build"]}}}',
+            "tsconfig.json": '{"compilerOptions":{"noEmit":true}}',
+            "work/package.json": '{"name":"work","scripts":{"typecheck":"tsc"}}',
+            "work/project.json": '{"name":"work","targets":{"build":{"command":"vite build"}}}',
+            "work/tsconfig.json": '{"compilerOptions":{"noEmit":true}}',
+        })
+    assert any(f.get("pattern") == "OPT84" for f in doc["findings"]), doc["opt84_withheld_by_gate"]
 
 
 def test_opt84_respects_an_override_to_emit(monkeypatch, tmp_path):
@@ -541,11 +694,16 @@ def test_tsc_already_on_typescript_7_is_silent():
     assert out == [] and withheld == {"target_already_in_use": 1} and cands == []
 
 
-@pytest.mark.parametrize("run", ["npx tsc src/index.ts",
-                                 "tsc --build --noEmit", "tsc -b"])
+@pytest.mark.parametrize("run", ["npx tsc src/index.ts", "tsc --build --noEmit"])
 def test_emitting_tsc_is_a_v1_verdict(run):
     out, withheld, cands = _run({"run": run})
     assert out == [] and withheld == {"tsc_emits_not_in_v1": 1} and cands == []
+
+
+def test_tsc_build_is_held_when_its_config_cannot_be_read():
+    out, withheld, cands = _run({"run": "tsc -b"})
+    assert out == [] and withheld == {"typescript_project_unreadable": 1}
+    assert _held(cands, "typescript_project_unreadable")
 
 
 @pytest.mark.parametrize("tv", [{"": {"eslint": "^9"}}, {"": {"typescript": "workspace:*"}},
@@ -572,8 +730,11 @@ def test_mastodon_oxfmt_already_in_use_leaves_only_the_eslint_row_as_dual_run():
 
 
 def test_eslint_beside_oxlint_is_already_swapped():
+    # The ESLint row stays silenced; the oxlint row (oxlint -> bun lint, #574)
+    # is what the step reports now.
     out, withheld, _c = _run({"run": "npx oxlint . && npx eslint ."})
-    assert out == [] and withheld == {"target_already_in_use": 1}
+    assert len(out) == 1 and withheld == {}, withheld
+    assert _rows(out[0]) == ["oxlint"]
 
 
 @pytest.mark.parametrize("facts,config_kw,reason", [
@@ -803,9 +964,10 @@ def test_the_floors_are_inclusive(p50, job, fires):
 
 
 @pytest.mark.parametrize("cat", ["test", "package", "other"])
-def test_only_scan_and_build_steps_are_candidates(cat):
+def test_other_step_categories_do_not_report_lint(cat):
     out, withheld, _c = _run({"run": "npx eslint ."}, pole=_pole(category=cat))
-    assert out == [] and withheld == {"no_candidate_step": 1}
+    assert out == [] and withheld == {
+        "tool_not_in_table" if cat == "test" else "no_candidate_step": 1}
 
 
 def test_an_install_step_is_read_for_the_install_row_only():
@@ -873,7 +1035,7 @@ def test_gate_sets_are_pinned():
         "typescript_version_unreadable", "typescript_project_unreadable",
         "working_directory_unknown",
         "type_aware_lint_scan_missing", "type_aware_config_reader_failed",
-        "install_layout_unreadable"})
+        "install_layout_unreadable", "python_config_unreadable"})
     assert not cr._OPT84_VERDICT_GATES & cr._OPT84_HELD_BACK_GATES
 
 
@@ -968,8 +1130,13 @@ _MASTRA_REAL = {
 
 
 def test_mastra_turbo_lint_resolves_and_both_rows_are_already_swapped():
+    # ESLint and Prettier stay silenced by oxlint and oxfmt; the oxlint runs
+    # themselves are the oxlint -> bun lint row (#574), one row for 3 packages.
     out, withheld, cands = _run({"run": "pnpm lint"}, block=_block(scripts=_MASTRA_REAL))
-    assert out == [] and withheld == {"target_already_in_use": 1}, withheld
+    assert len(out) == 1 and withheld == {}, withheld
+    assert _rows(out[0]) == ["oxlint"] and _tool(out[0], "oxlint")["packages"] == 3
+    # The step's ESLint, Prettier and oxfmt runs share its p50 with oxlint.
+    assert "`eslint .` and more: the ceiling" in " ".join(_tool(out[0], "oxlint")["fit_reasons"])
     assert cands == []
 
 
@@ -1346,8 +1513,8 @@ def _gate_only(pole):
 
 def test_an_ambiguous_pole_with_no_candidate_step_is_the_verdict():
     w, c = _gate_only(_ambiguous([
-        {"step": "test tauri", "category": "test", "p50_s": 199.0},
-        {"step": "test tauri-utils", "category": "test", "p50_s": 185.0},
+        {"step": "Checkout", "category": "setup", "p50_s": 199.0},
+        {"step": "Upload artifacts", "category": "other", "p50_s": 185.0},
         {"step": "install Rust", "category": "install", "p50_s": 12.0}]))
     assert w == {"no_candidate_step": 1} and c == [], (w, c)
 
@@ -1374,7 +1541,7 @@ def test_an_ambiguous_pole_whose_steps_cannot_be_read_stays_held_back(steps):
 
 
 def test_a_file_backed_pole_with_no_candidate_never_reaches_the_yaml_gates():
-    w, c = _gate_only(_pole(category="test"))          # no workflow YAML at all
+    w, c = _gate_only(_pole(category="other"))         # no workflow YAML at all
     assert w == {"no_candidate_step": 1} and c == []
 
 
@@ -1422,3 +1589,207 @@ def test_a_package_manager_pointed_at_another_directory_is_not_a_binary():
     res = cr._resolve_run_leaves("pnpm -C apps/web prettier --check .", "",
                                  {"": {}, "apps/web": {}})
     assert res.leaves == [] and [u["kind"] for u in res.unresolved] == ["script"]
+
+
+@pytest.mark.parametrize(("command", "files", "row", "fit", "phrase"), [
+    ("python -m pip install -r requirements.txt", {"requirements.txt": "requests==2.32.4\n"},
+     "pip", "drop-in", "pip freeze"),
+    ("pip install -r requirements.txt", {"requirements.txt": "requests>=2\n"},
+     "pip", "dual-run", "pip freeze"),
+    ("poetry install", {}, "uv-sync", "recipe-only", "lockfile migration"),
+    ("pipenv install", {}, "uv-sync", "recipe-only", "lockfile migration"),
+    ("pdm install", {}, "uv-sync", "recipe-only", "lockfile migration"),
+    ("python -m flake8", {"requirements.txt": "flake8==7.3.0\nflake8-bugbear==24.12.12\n"},
+     "ruff-lint", "drop-in", "ruff check"),
+    ("flake8", {"requirements.txt": "flake8==7.3.0\nflake8-local-extension==1.0.0\n"},
+     "ruff-lint", "dual-run", "flake8-local-extension"),
+    ("poetry run isort --check-only .", {}, "ruff-lint", "drop-in", "ruff check"),
+    ("black --check .", {}, "ruff-format", "drop-in", "Black compatibility"),
+    ("black --check .", {"pyproject.toml": "[tool.black]\npreview = true\n"},
+     "ruff-format", "dual-run", "preview"),
+    ("pylint .", {"pyproject.toml": '[tool.pylint.messages_control]\nenable = ["E1101"]\n'},
+     "pylint", "dual-run", "Ruff lacks these enabled pylint checks: E1101"),
+    ("uv run mypy .", {}, "python-typecheck", "dual-run", "preview"),
+    ("python3 -m basedpyright", {}, "python-typecheck", "dual-run", "preview"),
+])
+def test_opt84_python_rows_through_collect_and_full_verifier(
+        monkeypatch, tmp_path, command, files, row, fit, phrase):
+    doc, report = _collect_configured_typecheck(monkeypatch, tmp_path, command, files)
+    findings = [f for f in doc["findings"] if f.get("pattern") == "OPT84"
+                and row in _rows(f)]
+    assert findings, f"expected Python tool row {row}"
+    assert _tool(findings[0], row)["fit"] == fit
+    assert findings[0]["runner_min_saving"] is None
+    assert phrase in report
+
+
+@pytest.mark.parametrize(("command", "files", "reason"), [
+    ("pre-commit run", {}, "tool_not_in_table"),
+    ("tox -e lint", {}, "tool_not_in_table"),
+    ("ruff check .", {}, "target_already_in_use"),
+    ("uv sync --frozen", {}, "target_already_in_use"),
+    ("python -m flake8", {".flake8": "[flake8\n"}, "python_config_unreadable"),
+])
+def test_opt84_python_opaque_or_existing_targets_stay_quiet(
+        monkeypatch, tmp_path, command, files, reason):
+    doc, _report = _collect_configured_typecheck(monkeypatch, tmp_path, command, files)
+    assert not any(f.get("pattern") == "OPT84" for f in doc["findings"])
+    assert doc["opt84_withheld_by_gate"].get(reason)
+
+
+@pytest.mark.parametrize(("command", "files", "row", "fit", "after"), [
+    ("python -m pip install -r requirements.txt", {"requirements.txt": "requests==2.32.4\n"},
+     "pip", "drop-in", "uv pip install --python \"$(python -c 'import sys; print(sys.executable)')\" "
+                       "-r requirements.txt"),
+    ("poetry install", {}, "uv-sync", "recipe-only", "uv sync"),
+    ("python -m flake8 src", {"requirements.txt": "flake8==7.3.0\n"},
+     "ruff-lint", "drop-in", "uvx ruff check src"),
+    ("black --check .", {}, "ruff-format", "drop-in", "uvx ruff format --check ."),
+    ("pylint pkg", {}, "pylint", "dual-run", "uvx ruff check pkg"),
+    ("uv run mypy --strict .", {}, "python-typecheck", "dual-run",
+     "uvx ty check --python \"$(uv run python -c 'import sys; print(sys.executable)')\" ."),
+])
+def test_opt84_python_rows_stamp_and_render_a_benchmark_pair(
+        monkeypatch, tmp_path, command, files, row, fit, after):
+    doc, report = _collect_configured_typecheck(monkeypatch, tmp_path, command, files)
+    finding = next(f for f in doc["findings"] if f.get("pattern") == "OPT84"
+                   and row in _rows(f))
+    tool = _tool(finding, row)
+    assert tool["fit"] == fit
+    assert tool["benchmark_commands"] == [f"(time {command})", f"(time {after})"]
+    assert f"`(time {command})` vs `(time {after})`" in report
+
+
+@pytest.mark.parametrize("command", ["black --check -S .", "black --check -l 100 .",
+                                     "black --check -C src"])
+def test_opt84_short_black_options_run_both(monkeypatch, tmp_path, command):
+    doc, report = _collect_configured_typecheck(monkeypatch, tmp_path, command, {})
+    finding = next(f for f in doc["findings"] if f.get("pattern") == "OPT84"
+                   and "ruff-format" in _rows(f))
+    assert _tool(finding, "ruff-format")["fit"] == "dual-run"
+    assert "review unsupported or unmapped options: " + command.split()[2] in report
+
+
+def test_opt84_flake8_plugin_declared_in_setup_cfg_runs_both(monkeypatch, tmp_path):
+    doc, report = _collect_configured_typecheck(monkeypatch, tmp_path, "flake8", {
+        "pyproject.toml": '[project]\nname = "x"\nversion = "0"\n'
+                          'optional-dependencies = {lint = ["flake8==7.3.0"]}\n',
+        "setup.cfg": "[options.extras_require]\nlint =\n    flake8-local-extension==1.0.0\n",
+    })
+    finding = next(f for f in doc["findings"] if f.get("pattern") == "OPT84"
+                   and "ruff-lint" in _rows(f))
+    assert _tool(finding, "ruff-lint")["fit"] == "dual-run"
+    assert "flake8-local-extension" in report
+
+
+@pytest.mark.parametrize(("files", "job_runs", "gap"), [
+    ({"requirements.txt": "flake8==7.3.0\n"},
+     ["pip install flake8-local-extension==1.0.0"], "flake8-local-extension"),
+    ({"requirements.txt": "flake8==7.3.0\n"},
+     ["python -m pip install darglint"], "darglint"),
+    ({"setup.cfg": "[options]\ninstall_requires =\n    flake8==7.3.0\n"
+                   "    flake8-local-extension\n"}, [], "flake8-local-extension"),
+    ({"tox.ini": "[testenv:lint]\ndeps =\n    flake8==7.3.0\n    flake8-local-extension\n"},
+     [], "flake8-local-extension"),
+    ({"requirements.txt": "flake8==7.3.0\n"}, ['pip install "$PLUGINS"'],
+     "could not be established"),
+    ({"tox.ini": "[testenv:lint]\ndeps =\n    flake8==7.3.0\n    -r{toxinidir}/lint.txt\n"},
+     [], "could not be established"),
+])
+def test_opt84_flake8_inventory_reads_every_declared_install(tmp_path, files, job_runs, gap):
+    from python_tool_swap import fit_for
+
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    fit, reasons, _facts = fit_for("ruff-lint", ["flake8"], tmp_path, "", job_runs=job_runs)
+    assert fit == "dual-run" and gap in " ".join(reasons), reasons
+
+
+def test_opt84_flake8_with_only_supported_plugins_stays_drop_in(tmp_path):
+    from python_tool_swap import fit_for
+
+    (tmp_path / "requirements.txt").write_text("flake8==7.3.0\n", encoding="utf-8")
+    fit, _reasons, _facts = fit_for("ruff-lint", ["flake8"], tmp_path, "",
+                                    job_runs=["pip install -r requirements.txt pep8-naming",
+                                              "pip install flake8-bugbear"])
+    assert fit == "drop-in"
+
+
+@pytest.mark.parametrize(("files", "job_runs", "gap"), [
+    ({}, ["pip install flake8",
+          "PIP_INDEX_URL=https://example.invalid/simple pip install flake8-local-extension"],
+     "flake8-local-extension"),
+    ({}, ["pip install flake8", "sudo -H python3 -m pip install flake8-local-extension"],
+     "flake8-local-extension"),
+    ({}, ["pip install flake8", "poetry run pip install flake8-local-extension"],
+     "flake8-local-extension"),
+    ({}, ["pip install flake8", "env PIP_NO_CACHE_DIR=1 uv pip install flake8-local-extension"],
+     "flake8-local-extension"),
+    ({}, ["pip install flake8", "pipx inject flake8 flake8-local-extension"],
+     "could not be established"),
+    ({}, ["pip install flake8", "poetry add --group lint flake8-local-extension"],
+     "could not be established"),
+    ({}, ["pip install flake8", "xargs pip install < plugins.txt"], "could not be established"),
+    ({"pyproject.toml": '[project]\nname = "x"\nversion = "0"\n'
+                        '[tool.hatch.envs.lint]\ndependencies = ["flake8", "flake8-local-extension"]\n'},
+     [], "flake8-local-extension"),
+    ({"pyproject.toml": '[tool.pdm.dev-dependencies]\nlint = ["flake8", "flake8-local-extension"]\n'},
+     [], "flake8-local-extension"),
+    ({"pyproject.toml": '[tool.uv]\ndev-dependencies = ["flake8", "flake8-local-extension"]\n'},
+     [], "flake8-local-extension"),
+    ({"requirements-dev.txt": "flake8\n", "requirements/lint.txt": "flake8-local-extension\n"},
+     [], "flake8-local-extension"),
+    ({"requirements.txt": "flake8\n",
+      ".pre-commit-config.yaml": "repos:\n- repo: https://example.invalid/flake8\n  rev: '7'\n"
+                                 "  hooks:\n  - id: flake8\n"
+                                 "    additional_dependencies: [flake8-local-extension]\n"},
+     [], "flake8-local-extension"),
+])
+def test_opt84_flake8_inventory_follows_prefixed_and_declared_installs(tmp_path, files, job_runs, gap):
+    from python_tool_swap import fit_for
+
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    fit, reasons, _facts = fit_for("ruff-lint", ["flake8"], tmp_path, "", job_runs=job_runs)
+    assert fit == "dual-run" and gap in " ".join(reasons), (fit, reasons)
+
+
+def test_opt84_flake8_unparseable_pre_commit_config_is_held(tmp_path):
+    from python_tool_swap import fit_for
+
+    (tmp_path / "requirements.txt").write_text("flake8\n", encoding="utf-8")
+    (tmp_path / ".pre-commit-config.yaml").write_text("repos: [\n", encoding="utf-8")
+    assert fit_for("ruff-lint", ["flake8"], tmp_path, "", job_runs=[])[0] == "held"
+
+
+@pytest.mark.parametrize(("tokens", "row", "after"), [
+    ("poetry run python -m pip install -r requirements.txt", "pip",
+     "uv pip install --python \"$(poetry run python -c 'import sys; print(sys.executable)')\" "
+     "-r requirements.txt"),
+    ("pip install -r requirements.txt", "pip",
+     "uv pip install --python \"$(python -c 'import sys; print(sys.executable)')\" "
+     "-r requirements.txt"),
+    ("python3.12 -m pip install requests==2.32.4", "pip",
+     "uv pip install --python \"$(python3.12 -c 'import sys; print(sys.executable)')\" "
+     "requests==2.32.4"),
+    ("uv run mypy .", "python-typecheck",
+     "uvx ty check --python \"$(uv run python -c 'import sys; print(sys.executable)')\" ."),
+])
+def test_opt84_python_benchmark_keeps_the_measured_environment(tokens, row, after):
+    import shlex
+    from python_tool_swap import benchmark_commands
+
+    assert benchmark_commands(row, shlex.split(tokens), "") == [
+        f"(time {tokens})", f"(time {after})"]
+
+
+@pytest.mark.parametrize("install", ["poetry install --with lint", "uv sync --frozen",
+                                     "PIP_NO_CACHE_DIR=1 python -m pip install flake8-bugbear",
+                                     "sudo -u ci pip install pep8-naming"])
+def test_opt84_flake8_declared_or_supported_installs_keep_the_drop_in(tmp_path, install):
+    from python_tool_swap import fit_for
+
+    (tmp_path / "requirements.txt").write_text("flake8==7.3.0\n", encoding="utf-8")
+    fit, reasons, _facts = fit_for("ruff-lint", ["flake8"], tmp_path, "", job_runs=[install])
+    assert fit == "drop-in", reasons

@@ -11,6 +11,8 @@ One file per ci-speedup catalog pattern. Agents: find the pattern in
   `class` (static / data-driven / structural), `detector`, then the optional
   `risk`, `match`, `wf_name_filter`, `wf_name_exclude`, then `affected_files`,
   `fix_strategy`, `title_template`, then `category: <1-14>`. Optional:
+  `detector_module: opt<N>_<name>` (the one `scripts/detectors/` module the
+  loader may import for this pattern);
   `status: cut | removed` (the id stays retired, never reused); `aliases:` (old
   heading anchors that published links still use, kept when a pattern is
   retitled) with an `alias_note:` saying why. Quote values with `'...'`.

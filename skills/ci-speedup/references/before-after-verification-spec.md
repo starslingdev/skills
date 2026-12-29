@@ -1,5 +1,22 @@
 # Before/After speedup verification — methodology (v1)
 
+## Contents
+
+- [Problem](#problem)
+- [Goal](#goal)
+- [Where it fits — a new phase 7 (post-fix verification)](#where-it-fits--a-new-phase-7-post-fix-verification)
+- [Measurement design](#measurement-design)
+- [Comparability and disclosure contract](#comparability-and-disclosure-contract)
+- [Disclaimers — mandatory, auto-included](#disclaimers--mandatory-auto-included)
+- [Triggering the runs (Decision 3)](#triggering-the-runs-decision-3)
+- [Trigger and resume contract (2026-09-08 amendment)](#trigger-and-resume-contract-2026-09-08-amendment)
+- [Fetching + computing "after"](#fetching--computing-after)
+- [Output (rendered in the close, plain-English)](#output-rendered-in-the-close-plain-english)
+- [Cost, automation, and configuration (Decisions 4 & 5)](#cost-automation-and-configuration-decisions-4--5)
+- [Edge cases](#edge-cases)
+- [Decisions (locked)](#decisions-locked)
+- [Implementation map](#implementation-map)
+
 **Status:** implemented. The six design decisions are **locked** (see
 "Decisions" below); this is the methodology contract for ci-speedup's built-in
 post-fix verification phase.
@@ -361,6 +378,26 @@ Phase 7 becomes eligible when all of the following hold:
 During an ongoing authorized fix session, continue automatically when those facts
 become available — that is Decision 4's automatic behavior, with the cost line.
 
+### Caches that can only be seeded on the default branch
+
+When the change introduces or relies on a cache whose key or save runs only
+on the default branch, use `--verify-default-branch-cache` in phase 7. Use the
+cache-seeding analysis (OPT96) to locate the related save and restore paths,
+and confirm the land-only condition in the changed workflow before setting
+the flag. A proposed save path or an unreadable condition is insufficient
+proof that the change uses such a cache.
+
+The verifier binds the branch head and, until it can see that exact head merged
+into the default branch, reports that the cache cannot be verified. It prints
+the command to resume with the same baseline, context, and
+`CI_SPEEDUP_VERIFY_RUNS` / `CI_SPEEDUP_VERIFY_VARIANCE_PCT` values the session is
+bound to. If the audit has no push-lane
+baseline, it reports `baseline-unavailable` at once instead of deferring, because
+no post-merge window could be compared against it. The deferred path submits no reruns or dispatches and adds no runner minutes. The context retains the head if the topic branch is deleted after
+merge. After merge the existing three-distinct-default-push path supplies
+the observations. Until then, any estimate remains projected; #611 will give
+such rows a distinct presentation in its PR waterfall.
+
 ### Resume after the session ends
 
 If the session ends before verification completes, a **later invocation can
@@ -459,6 +496,44 @@ another check, or variance stays high, or CI failed on the branch, the block say
 so plainly instead of quoting a clean number — e.g. *"the branch also added a job,
 so this timing change and that extra work can't be separated"* rather than any
 claim that the fix is worth at least the measured delta.
+
+### Optional waterfall for a PR description
+
+Use `python3 scripts/pr_waterfall.py windows.json` on recorded cohorts, or add
+`--verify-waterfall windows.json` to the existing `run.py --verify-branch` command.
+The renderer makes no GitHub calls and edits no PR. Phase 7 emits the block from
+the completed verification samples, including on resume.
+
+The JSON names `required_checks`, `default_branch`, and the timezone-aware
+`change_at` cutoff. Set `touched_checks` to the required checks the fix touches.
+Use the same cutoff and baseline for PRs in a stack when the comparison calls
+for a common base. `before_limit` defaults to five. Supply the baseline cohorts
+as `before` using the verification context's cohort shape, with `pr_number`,
+`base_branch`, and `merged_at` from the recording. Supply one final cohort for each
+PR in the recorded window. Phase 7 can also reuse `verification_baseline`
+cohorts carrying this metadata. A regular audit without merge metadata cannot
+establish this baseline. Older complete PRs do not replace incomplete PRs in
+the selected window.
+
+For a standalone run, supply the measured `after` array in the same cohort
+shape and set `post_merge` to true for a default-branch window. Phase 7 uses its
+own samples in place of that array. Matches use recorded check names exactly
+or a recorded workflow name plus job name. Missing or ambiguous check names
+exclude that cohort, with the remaining sample count shown. Ties all count
+toward each tied check's observed after-window last share. The chart shows one
+row per required check, with the longest baseline median finish first. Each
+row shows the earlier and later median finish when they differ. The Markdown
+diff block marks touched rows in green. Bars use a common time scale since the
+cohort's earliest job creation. Shading marks a shorter median finish. That
+difference is descriptive and makes no claim of attribution.
+
+Optional `projected_after` values map check names to an estimated pair
+`[start_seconds, end_seconds]`. A projection appears only where a measured
+after row is unavailable, uses a distinct glyph and has no observed last
+share. Keep projections labelled; claim refresh is tracked in #612.
+`width` sets the timeline columns (8–80, default 24). Optional `glyphs` supplies
+distinct single-column ASCII or supported block characters for `measured`,
+`projected`, and `cut` (defaults `█`, `▒`, and `░`).
 
 ## Cost, automation, and configuration (Decisions 4 & 5)
 

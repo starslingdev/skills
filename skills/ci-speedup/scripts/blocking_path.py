@@ -42,7 +42,11 @@ if str(_DIR) not in sys.path:
     sys.path.insert(0, str(_DIR))
 
 import pr_lifecycle
+from detectors import PATTERNS as _REGISTERED_PATTERNS, registered_mapping
 from installed_skill import release_suffix
+from pattern_companies import add_team_lines as _add_team_lines  # same-skill module; teams behind each pattern
+from secret_redaction import redact_secrets as _redact_secrets
+from sling_source import timing_source_cell as _timing_source_cell
 
 import claims  # same-skill module; typed claims layer (increment 1: headline family)
 from gate_frequency_contract import (
@@ -120,6 +124,8 @@ _TOP_WORKFLOWS = 5  # render the long pole of this many distinct workflows (matc
 _ALSO_NOTICED_CAP = 12  # max residual hygiene patterns shown in the "Also noticed" appendix
 _TIER2_CAP = 12  # max promoted runner-minute findings shown before the residual appendix
 _RUNNER_MINUTE_SPINE_CAP = 12  # max cost-spine rows rendered before a hidden-row disclosure
+_GATE_COVERAGE_ROWS_CAP = 12  # max per-check gate coverage rows before a hidden-row disclosure
+_UNEXPLAINED_SPEND_TOP_N = 5
 # One-line workflow/job/step hierarchy glossary, rendered ONCE under the Long pole
 # map heading (issue #96). Presentation-only; ASCII punctuation (no typographic dashes).
 _HIERARCHY_GLOSSARY = (
@@ -396,71 +402,6 @@ def _defuse_backtick_runs(s: str) -> str:
     return _FENCE_RUN_RE.sub(lambda m: "'" * len(m.group(0)), s)
 
 
-# Credential masking (#12, skills.sh Snyk W007). The quoted evidence is verbatim
-# third-party job-log / workflow-YAML text, and the report is the artifact users commit
-# and share. GitHub masks the secrets it KNOWS about (registered ones) in its own log
-# output — that stays the first layer — but an accidentally-echoed unregistered token
-# reaches the captured log in the clear. So mask credential-SHAPED strings here too,
-# deterministically, at the same sink that defuses backtick runs.
-#
-# SHAPED patterns only, deliberately: no entropy heuristic. A report whose step names,
-# durations, run URLs or 40-hex provenance shas came back `[REDACTED:...]` would be
-# useless, and a bare sha is not a credential. Each entry masks its WHOLE match.
-_SECRET_PATTERNS: tuple[tuple[str, "re.Pattern[str]"], ...] = (
-    ("github-token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"
-                                r"|\bgithub_pat_[A-Za-z0-9_]{20,}")),
-    ("aws-access-key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
-    ("slack-token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}")),
-    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")),
-    ("google-api-key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}")),
-    ("private-key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
-    ("npm-token", re.compile(r"\bnpm_[A-Za-z0-9]{30,}")),
-    ("docker-token", re.compile(r"\bdckr_pat_[A-Za-z0-9_-]{20,}")),
-    # OpenAI / Anthropic style. Anchored on the `sk-` prefix AND a >=20-char alphanumeric
-    # tail, so a hyphenated step name can't reach it.
-    ("llm-api-key", re.compile(r"\bsk-(?:proj-|ant-[a-z0-9]+-|live-|test-)?[A-Za-z0-9]{20,}")),
-)
-# The un-shaped catch-all: `<key> = <value>` / `<key>: <value>`. Only the VALUE is masked
-# (the key name is half the diagnostic value of the line). The key may carry the usual
-# env-var prefix (`NPM_TOKEN=`, `GH_API_KEY:`) — the plain `\btoken\b` form would miss
-# every real-world log line, since `_` is a word char. An HTTP auth SCHEME word may sit
-# between the separator and the value (`Authorization: Bearer <opaque>` is the single most
-# common real form, and the value — not the scheme — is the credential). The value must be
-# >=8 chars AND (a digit anywhere OR >=16 chars), so ordinary prose (`token: yes`,
-# `authorization: required`) and timing lines are left alone. The lookahead makes the mask
-# idempotent.
-_ASSIGN_SECRET_RE = re.compile(
-    r"(?i)\b(?:[A-Za-z0-9]+[._-])*"
-    r"(?:token|secret|password|passwd|api[_-]?key|authorization|bearer)\b\s*[=:]\s*"
-    r"(?:(?:bearer|basic|token)\s+)?"
-    r"(?!\[REDACTED:)(\S{8,})")
-# A value that is a variable REFERENCE, not a value: `${{ secrets.X }}` (the actions
-# expression, with or without inner spaces), `${VAR}`, `$VAR`, `%VAR%`. These are exactly
-# what a correctly-written workflow YAML line looks like, and they are the lines the
-# catalog detectors quote as evidence — masking them would destroy the diagnostic and
-# falsely suggest the repo hardcodes a token.
-_ASSIGN_VAR_REF_RE = re.compile(r"^(?:\$\{\{?[^}]*\}?\}|\$[A-Za-z_][A-Za-z0-9_]*|%[^%]+%)")
-
-
-def _redact_secrets(s: str) -> str:
-    """Mask credential-shaped substrings in one line of untrusted third-party text,
-    replacing each with `[REDACTED:<kind>]` and KEEPING the surrounding words so the
-    evidence stays interpretable. Idempotent, and a no-op on text with no credential
-    shape in it (the overwhelmingly common case)."""
-    for kind, pat in _SECRET_PATTERNS:
-        s = pat.sub(f"[REDACTED:{kind}]", s)
-
-    def _assign(m: "re.Match[str]") -> str:
-        val = m.group(1)
-        if not (len(val) >= 16 or any(c.isdigit() for c in val)):
-            return m.group(0)          # `password: changeme` — prose, not a credential
-        if _ASSIGN_VAR_REF_RE.match(val):
-            return m.group(0)          # `TOKEN: ${{secrets.X}}` — a reference, not a value
-        return m.group(0)[: m.start(1) - m.start(0)] + "[REDACTED:credential]"
-
-    return _ASSIGN_SECRET_RE.sub(_assign, s)
-
-
 def _fence_safe(s: object) -> str:
     """Make one line of repo-controlled free text safe to drop into a ```text fence (a
     waterfall label, a verbatim log/YAML evidence line): defuse >=3-backtick runs, collapse
@@ -476,6 +417,26 @@ def _fence_safe(s: object) -> str:
     s = _FENCE_CTRL_RE.sub("", str(s))
     s = re.sub(r"[\r\n]+", " ", s)
     return _redact_secrets(_defuse_backtick_runs(s))
+
+
+def _also_card_holds(also_lines: list[str], pattern: str, where: str) -> bool:
+    """True when the Also-noticed appendix renders a `pattern` card listing `where`, so
+    a drill line may point to that card's agent prompt (#542)."""
+    text = "\n".join(also_lines)
+    return any(f"<strong>{pattern} - " in block and where in block
+               for block in text.split("<details>"))
+
+
+def _predecessor_lever_name(lever: dict[str, Any], stage: dict[str, Any],
+                            finding: dict[str, Any]) -> str:
+    """Plain-English name of an upstream lever (#542): the pattern's title, then where
+    it sits. An OPT21 lever is the `needs:` edge out of the stage, not the stage."""
+    title = _clean_label(_flatten_cell(str(finding.get("title") or lever["pattern"])))
+    where = f"on `{_clean_label(str(stage['job']))}`"
+    if lever.get("edge_to"):
+        where = (f"on the `{_clean_label(str(stage['job']))}` → "
+                 f"`{_clean_label(str(lever['edge_to']))}` edge")
+    return f"{title} {where}"
 
 
 def _evidence_fence(ev: list[str]) -> list[str]:
@@ -1011,9 +972,15 @@ def _floor_note(pole: dict[str, Any],
     # `pole − the file-backed name` (else a universal managed check between them inflates it).
     # floor_next is None when there's no FILE-BACKED floor to NAME → no coherent note.
     exact_floor = pole.get("_per_pr_floor")
+    # A modal-chain member is excluded: its per-PR rows floor it against the
+    # longest OTHER check on each PR, which counts its serial `needs:` partner
+    # as a concurrent sibling. It renders the chain-stage branch below, or no
+    # note when the guards suppress it (cell 7), like `_pole_addressable`.
     if (isinstance(exact_floor, dict) and pole_p > 0
+            and not isinstance(pole.get("_chain_member"), dict)
             and exact_floor.get("completion_known") is True):
-        exact_max = max(_num(exact_floor.get("max_saving_s")) or 0.0, 0.0)
+        exact_max = _required_ladder_capped(
+            pole, max(_num(exact_floor.get("max_saving_s")) or 0.0, 0.0))
         has_unknown = int(exact_floor.get("unknown_n") or 0) > 0
         # An aggregate sibling can be slower while this pole still gates a
         # subset of sampled PRs. Preserve that measured split instead of
@@ -1086,7 +1053,9 @@ def _floor_note(pole: dict[str, Any],
             f"chain wait; {cap_via} caps it there, below which further savings are "
             "runner-minutes, not wall-clock."
             + _recoverable_reconciliation(win, _tw) + floor_line, ""]
-    addr_leg = max(pole_p - binding_s, 0.0)
+    addr_leg = _required_ladder_capped(pole, max(pole_p - binding_s, 0.0))
+    if addr_leg <= 0:
+        return []
     split_note = _per_pr_split_note(addr_leg)
     # If the BINDING floor is a check with no workflow file (managed/external) sitting ABOVE the
     # highest file-backed floor we could name, the gate does NOT drop to that file check — it
@@ -1520,8 +1489,21 @@ def _check_step_collision(pole: dict[str, Any],
     return "", ""
 
 
+def _required_ladder_capped(pole: dict[str, Any], saving_s: float) -> float:
+    """`saving_s` capped by the required-check ladder's single-check limit, which
+    render() stashes on the pole when the required checks are independent."""
+    cap = _num(pole.get("_required_ladder_cap"))
+    return saving_s if cap is None else max(min(saving_s, cap), 0.0)
+
+
 def _pole_addressable(pole: dict[str, Any],
                       candidates: list[dict[str, Any]]) -> float:
+    """The required-check ladder caps `_pole_addressable_uncapped`, like `_floor_note`."""
+    return _required_ladder_capped(pole, _pole_addressable_uncapped(pole, candidates))
+
+
+def _pole_addressable_uncapped(pole: dict[str, Any],
+                               candidates: list[dict[str, Any]]) -> float:
     """The biggest WALL-CLOCK win the executive-summary headline credits to fixing this
     pole, in seconds. The headline names ONE check ("the slowest fixable check"), so the
     figure is the CONSERVATIVE single-check floor — the headroom down to the actual
@@ -1771,6 +1753,15 @@ def _turbo_time_secs(s: str) -> float | None:
 # PRs touch few packages, so rebuilding ~half+ of them repeatedly points at an
 # unstable cache key. Hedged in the finding's framing - some misses are legitimate.
 _PARTIAL_MISS_FLOOR_PCT = 40.0
+
+# A tests-dominated vitest run whose own log block carries at least this many
+# full-line jsdom `Could not parse CSS stylesheet` errors, and whose wall is at least
+# this long, is reported as `vitest-jsdom-css-parse`. The error floor keeps a handful
+# of stray stylesheet warnings from becoming a finding; the wall floor keeps a fast
+# suite that parses many small fragments quickly out of it.
+_CSS_PARSE_MIN_ERRORS = 100
+_CSS_PARSE_MIN_WALL_S = 15.0
+_JSDOM_CSS_PARSE_ERROR = re.compile(r"^\s*(?:Error:\s*)?Could not parse CSS stylesheet\s*$")
 
 # A `docker buildx build` with NO persistent BuildKit cache (`--cache-from`/`--cache-to`)
 # only counts as a finding when the build is heavy enough that a warm cache would have
@@ -3128,6 +3119,78 @@ def _runtime_ts_loader_leaf(
     }
 
 
+_VITEST_PHASE_TIME = r"([0-9]+(?:\.[0-9]+)?)(ms|s|m)"
+
+
+def _vitest_duration(line: str) -> dict[str, float | None] | None:
+    """Vitest's native per-phase summary. Environment is optional for OPT78; a version
+    that prints further phases after it (`, prepare 81ms`) still yields its time, and
+    the `collect` phase older versions print is read as `import`."""
+    phase = _VITEST_PHASE_TIME
+    pattern = (
+        rf"\bDuration +{phase} \(transform {phase}, setup {phase}, (?:import|collect) {phase}, "
+        rf"tests {phase}"
+        rf"(?:, environment {phase}(?:, [a-z]+ {phase})*\))?"
+    )
+    match = re.search(pattern, line)
+    if not match:
+        return None
+    names = ("duration", "transform", "setup", "import", "tests", "environment")
+    parts = iter(match.groups())
+    scale = {"ms": 0.001, "s": 1.0, "m": 60.0}
+    return {name: float(value) * scale[unit] if value is not None else None
+            for name, (value, unit) in zip(names, zip(parts, parts))}
+
+
+def _pytest_startup_split(text: str,
+                          lines: list[str]) -> tuple[dict[str, Any] | None, bool]:
+    from pytest_startup import split
+
+    return split(text, lines, _cache_path_stamp)
+
+
+def _pytest_withheld_leaf(
+        pytest_split: tuple[dict[str, Any] | None, bool]) -> dict[str, Any] | None:
+    """The guarded OPT78 card for a pytest step whose split cannot be read. It ranks
+    below every measured leaf, so it never hides an established cause, and above the
+    observation-only cache leaf, so the pole is never sent to gap-fill."""
+    measured, recognized = pytest_split
+    if measured is not None or not recognized:
+        return None
+    return {
+        "fix_key": "pytest-startup-bound",
+        "unit_label": "OPT78 withheld: the pytest session or collection boundary "
+                      "could not be read with timestamps from the measured test step",
+        "deeper": [],
+    }
+
+
+def _pytest_startup_leaf(pytest_split: tuple[dict[str, Any] | None, bool],
+                         iso: dict[str, Any] | None) -> dict[str, Any] | None:
+    from pytest_startup import OPT78_STARTUP_FLOOR_S
+
+    measured = pytest_split[0]
+    if measured is None:
+        return None
+    startup, tests = measured["startup"], measured["tests"]
+    if startup <= OPT78_STARTUP_FLOOR_S or startup <= tests:
+        return None
+    notes = _as_dict((iso or {}).get("pytest")).get("notes") or []
+    return {
+        "fix_key": "pytest-startup-collection",
+        "unit_label": f"pytest startup and collection observed at {startup:.1f}s, "
+                      f"followed by {tests:.1f}s of tests",
+        "evidence": measured["evidence"],
+        "config_fact": "Pytest config clues: " + " · ".join(notes) if notes else "",
+        "magnitude": {"label": "pytest startup and collection", "value": round(startup, 1),
+                      "unit": "s"},
+        "deeper": [{"rows": [("startup and collection", startup, None),
+                              ("run the tests", tests, None)],
+                     "blocker_note": "Observed startup is an uncredited ceiling on any saving.",
+                     "pct_of": "sum"}],
+    }
+
+
 def _parse_log(text: str,
                iso: dict[str, Any] | None = None,
                cache_path_sample: dict[str, Any] | None = None,
@@ -3233,10 +3296,9 @@ def _parse_log(text: str,
     for l in lines:
         if (mr := re.search(r"RUN  v\S+ .*/packages/([\w.-]+)", l)):
             cur = mr.group(1)
-        if (md := re.search(r"Duration +([\d.]+)s \(transform ([\d.]+)s, setup "
-                            r"[\d.]+m?s, import ([\d.]+)s, tests ([\d.]+)s", l)):
-            tr += float(md.group(2)); im += float(md.group(3)); te += float(md.group(4))
-            pkgs.append((cur or "?", float(md.group(1))))
+        if (md := _vitest_duration(l)):
+            tr += md["transform"]; im += md["import"]; te += md["tests"]
+            pkgs.append((cur or "?", md["duration"]))
             cur = None
     istanbul = "coverage.provider=istanbul" in joined or "coverage-istanbul" in joined
     compile_load = tr + im
@@ -3293,14 +3355,14 @@ def _parse_log(text: str,
     # of the transform wait inside `import`, so the gate is looser than it reads.
     # It only decides whether to name the split, never a credited saving.
     vd = sorted(
-        ((float(m.group(1)), float(m.group(2)), float(m.group(3)), float(m.group(4)), i)
-         for i, l in enumerate(lines)
-         if (m := re.search(r"Duration +([\d.]+)s \(transform ([\d.]+)s, setup "
-                            r"[\d.]+m?s, import ([\d.]+)s, tests ([\d.]+)s", l))),
+        ((m["duration"], m["transform"], m["import"], m["tests"], i)
+         for i, line in enumerate(lines) if (m := _vitest_duration(line))),
         key=lambda x: -x[0])
+    from pytest_startup import OPT78_STARTUP_FLOOR_S
+
     if vd and not istanbul:
         wall, tr, im, te, d_idx = vd[0]
-        if (im + tr) > te and im > 30 and te > 0:
+        if (im + tr) > te and im > OPT78_STARTUP_FLOOR_S and te > 0:
             total = tr + im + te
             _iso_ok, _iso_line = _isolation_lever_available(iso, joined)
             # Only MEASURED log lines go in `evidence` - it renders inside the
@@ -3359,6 +3421,71 @@ def _parse_log(text: str,
                      "pct_of": "sum", "scale_to_secs": wall},
                 ],
             }
+
+    # --- B3: a tests-dominated vitest run flooded with jsdom CSSOM parse errors ---
+    # jsdom parses every `<style>`/stylesheet in each HTML document a test builds;
+    # a stylesheet its CSSOM cannot read prints a full-line `Could not parse CSS
+    # stylesheet` error. Counted strictly within each run's own block (after the
+    # previous run's Duration line and after this run's own ` RUN ` banner, so a run
+    # that died before printing its Duration lends its errors to nobody), on full
+    # lines only, so a test name or an assertion string quoting the phrase never
+    # counts. jsdom does not time CSS parsing apart from the tests, so the magnitude
+    # is the run's wall, an upper bound.
+    if vd and not istanbul:
+        d_order = sorted(j for *_x, j in vd)
+        css_idx = [i for i, l in enumerate(lines) if _JSDOM_CSS_PARSE_ERROR.match(l)]
+        banners = [i for i, l in enumerate(lines) if re.search(r"(?:^|\s)RUN\s+v?\d", l)]
+        best = None
+        for pos, d_idx in enumerate(d_order):
+            floor = max([d_order[pos - 1] if pos else -1,
+                         *(b for b in banners if b < d_idx)])
+            run_css = [i for i in css_idx if floor < i < d_idx]
+            m = _vitest_duration(lines[d_idx])
+            env = m["environment"] or 0.0
+            if (len(run_css) >= _CSS_PARSE_MIN_ERRORS
+                    and m["duration"] >= _CSS_PARSE_MIN_WALL_S
+                    and m["tests"] > 0
+                    and m["tests"] >= max(m["transform"], m["setup"], m["import"], env)
+                    and (best is None or m["duration"] > best[0]["duration"])):
+                best = (m, d_idx, run_css, floor)
+        if best is not None:
+            m, d_idx, run_css, floor = best
+            wall = m["duration"]
+            env = m["environment"] or 0.0
+            ev = [lines[d_idx].strip(), lines[run_css[0]].strip()]
+            tf = next((lines[j].strip() for j in range(d_idx - 1, floor, -1)
+                       if re.search(r"Test Files +\d+ (?:passed|failed|skipped)\b",
+                                    lines[j])), None)
+            if tf:
+                ev.append(tf)
+            rows = [("tests (jsdom parses HTML and CSS here)", m["tests"], None)]
+            if env:
+                rows.append(("environment (DOM setup)", env, None))
+            rows += [("import (load module graph per file)", m["import"], None),
+                     ("transform (compile)", m["transform"], None)]
+            return {
+                "fix_key": "vitest-jsdom-css-parse",
+                "unit_label": f"the slowest CSS-parse-flooded vitest run "
+                              f"({_clock(wall)} wall, {len(run_css)} "
+                              "`Could not parse CSS stylesheet` errors)",
+                "evidence": ev,
+                "search": ["Could not parse CSS stylesheet", "(transform "],
+                "magnitude": {"label": "wall of the CSS-parse-flooded vitest run "
+                                       "(upper bound)",
+                              "value": round(wall, 2), "unit": "s"},
+                "deeper": [
+                    {"rows": rows,
+                     "blocker_note": (f"{len(run_css)} jsdom `Could not parse CSS "
+                                      "stylesheet` errors in this run; jsdom does "
+                                      "not time CSS parsing apart from the tests"),
+                     "pct_of": "sum", "scale_to_secs": wall},
+                ],
+            }
+
+    pytest_split = _pytest_startup_split(text, lines)
+    pytest_leaf = _pytest_startup_leaf(pytest_split, iso)
+    if pytest_leaf is not None:
+        return pytest_leaf
 
     # --- C: e2e specs run as >=2 SEPARATE `playwright test <spec>` invocations instead ---
     # of one run that could parallelize across every spec. This matches invocation lines
@@ -4839,7 +4966,28 @@ def _parse_log(text: str,
         }
     if vendored_build_leaf is not None:
         return vendored_build_leaf
+    # The withheld OPT78 card waits until every measured leaf above had its turn, and
+    # outranks only the observation-only cache-restore leaf, which never closes a gap.
+    pytest_withheld_leaf = _pytest_withheld_leaf(pytest_split)
+    if pytest_withheld_leaf is not None:
+        return pytest_withheld_leaf
+    # A registered detector's withheld leaf ranks just below the dependency-hit leaf.
+    if dependency_hit_leaf is None and (guard := _registered_log_guard(lines, text)):
+        return guard
     return dependency_hit_leaf
+
+
+def _registered_log_guard(lines: list[str], text: str | None = None) -> dict[str, Any] | None:
+    """The first withheld leaf a registered detector's log guard reports, if any.
+
+    `raw_log_guard` reads the uncleaned log, which keeps per-line timestamps."""
+    for pattern in _REGISTERED_PATTERNS.values():
+        if pattern.log_guard is not None and (guard := pattern.log_guard(lines)):
+            return guard
+        if (text is not None and pattern.raw_log_guard is not None
+                and (guard := pattern.raw_log_guard(text))):
+            return guard
+    return None
 
 
 # --------------------------------------------------------------------------- #
@@ -4947,14 +5095,15 @@ def _finding_runner_minute_effect_line(finding: dict[str, Any]) -> str:
 
 
 def _group_runner_minute_effect_line(findings: list[dict[str, Any]]) -> str:
-    # A static positional-splitter OPT25 changes only how tests are assigned to
-    # the shard jobs that already run; it adds no job, and its unsized saving is
-    # stated by its own `runner_min_unsized_reason`.
-    splitters = [f for f in findings if f.get("positional_splitter_static")]
+    # A static positional-splitter or timing-pin OPT25 changes only how tests
+    # are assigned to the shard jobs that already run; it adds no shard job, and
+    # its unsized saving is stated by its own `runner_min_unsized_reason`.
+    splitters = [f for f in findings if f.get("positional_splitter_static")
+                 or f.get("mutable_shard_timings_static")]
     shard_findings = [
         finding for finding in findings
         if finding.get("pattern") in {"OPT24", "OPT25"}
-        and not finding.get("positional_splitter_static")
+        and finding not in splitters
     ]
     if not shard_findings and splitters:
         reason = _flatten_cell(str(splitters[0].get("runner_min_unsized_reason")
@@ -5044,6 +5193,32 @@ _JOB_EXPANDING_LEAVES = frozenset({
     "test-loop-serial", "cargo-test-shard", "benchmark-serial-reruns",
     "android-emulator-shard", "gradle-test-parallelism",
 })
+# Job-split checklist for every prompt that adds a job or shard. Hook: the
+# dedicated setup-floor reporting (#600) and split pricing (#604) extend the
+# last item once they land; the shipped text names no issue numbers, which
+# would read as issues in the audited repository.
+_SPLIT_JOB_CHECKLIST = (
+    "REQUIRED-CHECK CHECKLIST FOR A JOB SPLIT",
+    "- Add the new checks to the required set in the branch's ruleset or branch "
+    "protection when moving work that gates merges. A repository admin must make "
+    "that change. Keep the original check protecting merges during the transition.",
+    "- If the workflow uses an aggregator, update its `needs:` to include every "
+    "new job. Keep its required name and propagate each job's failure, skip or cancellation.",
+    "- Size each new job for its own workload. Measure CPU and memory on a suitable "
+    "runner before carrying over the original job's runner size.",
+    "- Measure each new setup floor as added runner-minute cost, including checkout, "
+    "install and repeated setup. Include that cost in the before-and-after comparison.",
+)
+# Prompt text that offers a new job or shard; a report holding any of it is
+# stamped for verify_report's job-split checklist check.
+_SPLIT_PROMPT_SIGNALS = (
+    _SPLIT_JOB_CHECKLIST[0],
+    "into its own sibling job",
+    "only then add shards or jobs",
+    "Go list-then-run recipe:",
+    "Optional --bmf wall-clock recipe: shard the test run",
+    "moving the step to its own job",
+)  # report-defaults: internal
 _VERIFICATION_BAR_LINES = [
     "VERIFICATION BAR",
     "- A scoped local run is pre-flight only. Call the change verified only after "
@@ -5054,7 +5229,7 @@ _VERIFICATION_BAR_LINES = [
 ]
 
 
-_FIX_META: dict[str, dict[str, Any]] = {
+_LEGACY_FIX_META: dict[str, dict[str, Any]] = {
     "xcode-ci-build-shape": {
         "cause": "The CI Xcode build writes an index store no later step reads, or a generic simulator destination leaves more than one architecture in the build.",
         "look": "Inspect the exact xcodebuild action, destination, runner architecture and whether any later step consumes the index store. Separate simulator test builds from archive/release builds.",
@@ -5235,6 +5410,37 @@ _FIX_META: dict[str, dict[str, Any]] = {
     # isolation, or found it already opts out). The measurement is still real;
     # the lever is not offered. The withheld reason reaches the agent as the
     # second evidence line.
+    "pytest-startup-collection": {
+        "cause": "OPT78: the timestamped pytest session spends more time reaching "
+                 "the end of collection than running its tests. The measured startup "
+                 "segment is an uncredited ceiling on any saving.",
+        "look": "Profile cumulative import time first, then defer initialization to actual "
+                "use and disable unneeded plugins and exporters. Consider a warm parent "
+                "and gc.freeze() only with the fork safety checks below. Narrow collection "
+                "through testpaths, norecursedirs or importlib mode without reducing "
+                "exercised coverage.",
+        "constraints": "Keep the same collected and executed test counts and preserve "
+                       "setup each test needs. xdist workers collect independently. "
+                       "Fork-after-init is high risk: open connections, threads, handles "
+                       "and random state may be unsafe. Recreate DB and HTTP clients "
+                       "in each worker, avoid forking after threads start, and compare "
+                       "random-order runs over representative PR traffic.",
+        "docs": ["pytest-xdist collection: https://pytest-xdist.readthedocs.io/en/latest/how-it-works.html",
+                 "Import profiling: https://docs.python.org/3/using/cmdline.html#cmdoption-X",
+                 "Plugin opt-outs: https://docs.pytest.org/en/stable/how-to/plugins.html#deactivating-unregistering-a-plugin-by-name"],
+        "deliver": "Record the profile, compare startup on the same runner before and after, "
+                   "and confirm the collected and executed test counts are unchanged.",
+    },
+    "pytest-startup-bound": {
+        "cause": "OPT78 withheld: the measured pytest step lacks a readable session "
+                 "start, collection boundary or timestamped finish.",
+        "look": "Run the same tests with pytest's ordinary session, collection and end "
+                "summaries visible before deciding where startup spends time.",
+        "constraints": "Keep all setup and tests. The captured step alone does not establish "
+                       "the startup and test split.",
+        "docs": ["pytest-xdist collection: https://pytest-xdist.readthedocs.io/en/latest/how-it-works.html"],
+        "deliver": "Record the three boundaries and the elapsed phases using the same test selection.",
+    },
     "vitest-import-bound": {
         "cause": "The gating vitest run spends more time in `import` (loading the "
                  "module graph) than in the tests themselves. The per-file-isolation "
@@ -5265,6 +5471,30 @@ _FIX_META: dict[str, dict[str, Any]] = {
         "deliver": "Name the heaviest imports with their measured cost, cut them, and "
                    "re-measure the suite's import and total wall time against the "
                    "drilled run.",
+    },
+    "vitest-jsdom-css-parse": {
+        "cause": "The gating vitest run is dominated by `tests`, and its own log "
+                 "block carries 100 or more jsdom `Could not parse CSS stylesheet` "
+                 "errors: the DOM environment is parsing stylesheets its CSSOM "
+                 "cannot read, in the documents the tests build. jsdom does not time "
+                 "CSS parsing apart from the tests, so the run's wall is an upper "
+                 "bound on what this work could touch, not a saving.",
+        "look": "which test files print the errors and which stylesheets they load "
+                "- the HTML fixtures, rendered components or injected `<style>` "
+                "blocks behind them, and the vitest `environment` / "
+                "`environmentOptions` config that decides what jsdom loads.",
+        "constraints": "Silencing the errors (a `virtualConsole` that drops them, "
+                       "filtered stderr) only hides the log noise: jsdom still "
+                       "parses every stylesheet. Tests that assert on computed "
+                       "styles or the CSSOM must keep real CSS parsing. Measure "
+                       "the tests phase before and after; the wall is an upper "
+                       "bound, not a predicted saving.",
+        "docs": ["Vitest test environment: https://vitest.dev/guide/environment",
+                 "jsdom: https://www.npmjs.com/package/jsdom"],
+        "deliver": "Name the stylesheets behind the errors and the test files that "
+                   "load them, cut the CSS parsing those tests do not need, and "
+                   "re-measure the run's tests phase and wall against the drilled "
+                   "run.",
     },
     "turbo-remote-cache": {
         "cause": "`turbo build` rebuilds every package from scratch each run - the "
@@ -5884,11 +6114,21 @@ _FIX_META: dict[str, dict[str, Any]] = {
 # Test and build duplicates share the investigation recipe but retain distinct
 # leaf identities so category reconciliation and report verification cannot let
 # one kind crown the other's measured pole.
-_FIX_META["within-job-duplicate-test"] = _FIX_META["within-job-duplicate-work"]
-_FIX_META["within-job-duplicate-build"] = _FIX_META["within-job-duplicate-work"]
-_FIX_META["per-item-build-startup"] = _FIX_META["per-invocation-startup"]
-_FIX_META["per-item-scan-startup"] = _FIX_META["per-invocation-startup"]
-_FIX_META["per-case-worker-pool-startup"] = _FIX_META["per-invocation-startup"]
+_LEGACY_FIX_META["within-job-duplicate-test"] = _LEGACY_FIX_META["within-job-duplicate-work"]
+_LEGACY_FIX_META["within-job-duplicate-build"] = _LEGACY_FIX_META["within-job-duplicate-work"]
+_LEGACY_FIX_META["per-item-build-startup"] = _LEGACY_FIX_META["per-invocation-startup"]
+_LEGACY_FIX_META["per-item-scan-startup"] = _LEGACY_FIX_META["per-invocation-startup"]
+_LEGACY_FIX_META["per-case-worker-pool-startup"] = _LEGACY_FIX_META["per-invocation-startup"]
+
+
+def _with_registered_fixes(legacy: dict[str, dict[str, Any]],
+                           registered: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return registered_mapping((*legacy.items(), *registered.items()))
+
+
+_FIX_META = _with_registered_fixes(_LEGACY_FIX_META, registered_mapping(
+    item for pattern in _REGISTERED_PATTERNS.values() for item in pattern.fix_meta.items()
+))
 
 
 def _fix_meta_for_leaf(leaf: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -6249,7 +6489,8 @@ def _build_agent_prompt(leaf: dict[str, Any] | None, pole: dict[str, Any],
                         *, cs: "claims.ClaimSet | None" = None,
                         cross_run_rendered: bool = False,
                         opt79: list[dict[str, Any]] | None = None,
-                        opt82: list[dict[str, Any]] | None = None) -> str:
+                        opt82: list[dict[str, Any]] | None = None,
+                        opt123: bool = False) -> str:
     """Assemble the per-pole agent prompt from the MEASURED context + the per-cause
     static block. Self-contained: pasted alone it gives the agent the gate, the
     drill, the cause + verbatim evidence, the addressable wall-clock ceiling, where
@@ -6266,7 +6507,7 @@ def _build_agent_prompt(leaf: dict[str, Any] | None, pole: dict[str, Any],
         return _build_generic_agent_prompt(
             pole, candidates, run_url, repo, sha, gate_count, npop, timeline,
             structural, data_driven, cs=cs, cross_run_rendered=cross_run_rendered,
-            opt79=opt79, opt82=opt82)
+            opt79=opt79, opt82=opt82, opt123=opt123)
     if (str((leaf or {}).get("fix_key") or "") == "buildx-no-cache"
             and (leaf or {}).get("whole_context_before_slowest") is True):
         meta.update({
@@ -6320,6 +6561,8 @@ def _build_agent_prompt(leaf: dict[str, Any] | None, pole: dict[str, Any],
     fix_key = str((leaf or {}).get("fix_key", ""))
     if fix_key in _JOB_EXPANDING_LEAVES:
         out += [*_bmf_concurrency_lines(), ""]
+        if _BMF_ENABLED:
+            out += [*_SPLIT_JOB_CHECKLIST, ""]
     elif structural and not leaf.get("runner_minute_effect_line"):
         out += ["Structural cost context: This pole also matched a structural catalog "
                 "pattern; account for its job or machine movement separately.",
@@ -6445,7 +6688,8 @@ def _build_generic_agent_prompt(pole: dict[str, Any],
                                 *, cs: "claims.ClaimSet | None" = None,
                                 cross_run_rendered: bool = False,
                                 opt79: list[dict[str, Any]] | None = None,
-                                opt82: list[dict[str, Any]] | None = None) -> str:
+                                opt82: list[dict[str, Any]] | None = None,
+                                opt123: bool = False) -> str:
     """The hand-off for a pole with no log-level catalog detector match: ci-speedup
     measured WHERE the time goes (the gate, the dominant step + its share) but no log
     detector named the sub-cause, so it points the agent at that step to investigate -
@@ -6481,6 +6725,28 @@ def _build_generic_agent_prompt(pole: dict[str, Any],
     # pole's prompt matches its "Rarely the merge gate" header instead of re-asserting the typical-
     # gate framing. Same helper as `_build_agent_prompt`, so the two prompt paths can't diverge.
     gate = _pole_gate_prompt_claim(check, wf, dur, gate_count, npop, pole, cs)
+    non_pr = _as_dict(pole.get("non_pr_step_drill"))
+    if non_pr:
+        events = ", ".join(_fence_safe(event) for event in non_pr["events"])
+        out = [
+            "ci-speedup measured this gate from sampled PR check-runs "
+            "and does NOT prescribe the fix.",
+            "",
+            "THE GATE",
+            f"- Workflow `{wf}`, check `{check}`.",
+            f"- {gate}",
+            "",
+            "STEP TIMING SOURCE",
+            f"- The step breakdown comes from non-PR runs ({events}).",
+            "- Treat it as context. Collect PR-event job timing before attributing "
+            "the same step duration or a saving to the PR gate.",
+            "",
+            *_NO_WEAKENING_LINES,
+            "",
+            *_VERIFICATION_BAR_LINES,
+        ]
+        return ("#### 🤖 Prompt for your coding agent\n\n```text\n"
+                + _fence_body(out) + "\n```\n")
     if pole.get("job_timing_unavailable"):
         reason = str(pole.get("job_timing_unavailable") or "").strip()
         out = [
@@ -6541,6 +6807,11 @@ def _build_generic_agent_prompt(pole: dict[str, Any],
                 "prescribe the fix - a catalog pattern (OPT82, lint builds the "
                 "whole type graph; uncredited) matched this pole's lint step (see its card in the **Also "
                 "noticed** section below for the rules, the benchmark and the ledger).")
+    elif opt123:
+        lead = ("ci-speedup measured where the time goes below but does NOT "
+                "prescribe the fix - a catalog observation (OPT123, one lint rule "
+                "dominates the captured step; uncredited) matched this pole's lint step "
+                "(see its **Catalog observation - OPT123** block above).")
     else:
         lead = ("starslingdev/ci-speedup measured where the time goes below but does NOT "
                 "prescribe the fix - and for this job its detectors found no known "
@@ -6559,6 +6830,8 @@ def _build_generic_agent_prompt(pole: dict[str, Any],
     if "OPT24" in dd_pats or "OPT25" in dd_pats:
         out += [_bmf_concurrency_lines()[0],
                 _group_runner_minute_effect_line(list(data_driven or [])), ""]
+        if _BMF_ENABLED:
+            out += [*_SPLIT_JOB_CHECKLIST, ""]
     elif struct_pats:
         out += [_RELOCATION_RUNNER_MINUTE_LINE, ""]
     wtg = ["WHERE THE TIME GOES" + (f" (representative run {rid})" if rid else "")]
@@ -6639,7 +6912,14 @@ def _build_generic_agent_prompt(pole: dict[str, Any],
                 "rules, the benchmark to run first and the rule ledger to keep. It is "
                 "uncredited, so no saving is stated for it; benchmark before changing "
                 "anything.", ""]
-    if not struct_pats and not dd_pats and not opt79 and not opt82:
+    if opt123:
+        out += ["CATALOG OBSERVATION MATCHED (UNCREDITED)",
+                "- OPT123 (one lint rule dominates the captured step) matched this "
+                "pole's lint step - see its **Catalog observation - OPT123** block above "
+                "for the rule and its measured share of the step. It is uncredited, so no "
+                "saving is stated for it; profile the rule and remeasure the step before "
+                "changing anything.", ""]
+    if not struct_pats and not dd_pats and not opt79 and not opt82 and not opt123:
         out += ["NO CATALOG PATTERN MATCHED",
                 "- ci-speedup's detector set didn't recognize this job's stack, so there "
                 f"is no named sub-cause. The step above is the load-bearing one; {log_ref} "
@@ -6969,6 +7249,16 @@ def _emit_gantt(out: list[str], steps: list[dict[str, Any]], total: float,
 _OPT82_POLE_POINTER = ("(no log-level detector fired, but a **catalog pattern** (OPT82, "
                        "lint builds the whole type graph; uncredited) matched this pole's "
                        "lint step - see its card in the **Also noticed** section below.)")
+_OPT123_POLE_POINTER = ("(no log-level detector fired, but a **catalog observation** (OPT123, "
+                        "one lint rule dominates the captured step; uncredited) matched this "
+                        "pole's lint step - see its **Catalog observation - OPT123** block "
+                        "above.)")
+# A log detector matched, but off the pole's dominant work (ARCHITECTURE §12.4b):
+# not a coverage gap, and render declines a gap-fill for it, so the waterfall must
+# not print the open-gap note that verify_report reads as a gap-fill demand.
+_OFFCATEGORY_POLE_POINTER = ("(a log detector matched this job's log, but not its dominant "
+                             "step - see the **Secondary observation** below; the dominant "
+                             "step is the one to investigate.)")
 
 
 def _stamp_job_matches(row: dict[str, Any], targets: list[str]) -> bool:
@@ -7108,6 +7398,17 @@ def _pole_waterfall(pole: dict[str, Any], leaf: dict[str, Any] | None,
     rows (an empty "every step" list would read as a job with no steps); the body's
     pointer lines (coverage gap, LLM analysis, catalog matches, the `--log` hint) and a
     Level-3 log drill still follow it."""
+    non_pr = _as_dict(pole.get("non_pr_step_drill"))
+    if non_pr:
+        events = ", ".join(_fence_safe(event) for event in non_pr["events"])
+        lines = [f"Level 2 - Step breakdown from non-PR runs ({events}).",
+                 "The gate's headline still uses sampled PR check-runs.", ""]
+        lines += [
+            f"- {_fence_safe(step['step'])}: {_clock(_num(step['p50_s']))} median"
+            for step in non_pr["steps"]
+        ]
+        note = _omitted_steps_note(non_pr)
+        return lines + (["", note] if note else [])
     note = _omitted_steps_note(pole)
     if (pole.get("step_decomposition_reason") == _NO_STEP_MEASURED_REASON
             and not pole.get("steps") and not pole.get("job_timing_unavailable")
@@ -7130,6 +7431,8 @@ def _pole_waterfall_body(pole: dict[str, Any], leaf: dict[str, Any] | None,
                      data_driven_patterns: "tuple[str, ...] | list[str]" = (),
                      opt79_present: bool = False,
                      opt82_present: bool = False,
+                     opt123_present: bool = False,
+                     offcategory_present: bool = False,
                      steps_overlap: "str | None" = None,
                      steps_dropped: bool = False,
                      generic_structural: "tuple[str, ...]" = ()) -> list[str]:
@@ -7158,7 +7461,11 @@ def _pole_waterfall_body(pole: dict[str, Any], leaf: dict[str, Any] | None,
 
     `generic_structural`: the pole's only catalog matches are these generic structural
     patterns (`_GENERIC_STRUCTURAL_PATTERNS`) and a log was captured, so it reads as the
-    coverage gap it is (the phase-4a trigger), naming the pattern that did match."""
+    coverage gap it is (the phase-4a trigger), naming the pattern that did match.
+
+    `offcategory_present`: a log detector matched but was demoted off-category
+    (ARCHITECTURE §12.4b), so the pole is not a coverage gap and render declines a
+    gap-fill for it; the body points at the secondary observation instead."""
     # The coverage-gap notes, shared by both render paths. A generic structural match is named
     # so the note does not contradict its card below, but it never suppresses the trigger.
     _gen = ", ".join(generic_structural)
@@ -7316,6 +7623,10 @@ def _pole_waterfall_body(pole: dict[str, Any], leaf: dict[str, Any] | None,
             # OPT82 on this pole's lint job (`_opt82_pole_for`) - a catalog match at
             # any size; its card renders in Also noticed.
             lines += ["", "   " + _OPT82_POLE_POINTER]
+        elif log_present and leaf is None and opt123_present:
+            lines += ["", "   " + _OPT123_POLE_POINTER]
+        elif log_present and leaf is None and offcategory_present:
+            lines += ["", "   " + _OFFCATEGORY_POLE_POINTER]
         elif log_present and leaf is None:
             # A log WAS captured but no detector recognized it - surface that loudly
             # rather than silently showing the timeline with no drill (a missed root
@@ -7384,6 +7695,10 @@ def _pole_waterfall_body(pole: dict[str, Any], leaf: dict[str, Any] | None,
                       "pole - see its **Measured cache cost** block below.)"]
         elif opt82_present and leaf is None:
             lines += ["", _OPT82_POLE_POINTER]
+        elif opt123_present and leaf is None:
+            lines += ["", _OPT123_POLE_POINTER]
+        elif offcategory_present and leaf is None and log_present:
+            lines += ["", _OFFCATEGORY_POLE_POINTER]
         elif not log_present:
             _target = "this job" if steps_dropped else f"`{dom}`"
             lines += ["", f"(no captured log for this job — run with `--log "
@@ -7625,6 +7940,69 @@ def _configured_empty_protection_line(doc: dict[str, Any]) -> str:
         "(observed), not a merge requirement.")
 
 
+def _gate_window_span(elapsed_s: float) -> str:
+    days = elapsed_s / (24 * 60 * 60)
+    return (f"{days * 24:.1f} hours" if days < 1
+            else f"{math.floor(days * 10) / 10:.1f} days")
+
+
+def _gate_sample_window_note(cp: dict[str, Any]) -> str:
+    """Warn on the data-basis row when the retained PR gate sample is short.
+
+    The window is the time between the earliest and latest trigger times of the
+    sampled PR commits' newest completed PR runs (`sample_span_first` to
+    `sample_span_last`), so the sentence names exactly those runs."""
+    coverage = _as_dict(cp.get("gate_sample_coverage"))
+    elapsed = _num(coverage.get("elapsed_s"))
+    short_days = _num(coverage.get("short_window_days"))
+    if elapsed is None or elapsed < 0 or not short_days:
+        return ""
+    if elapsed / (24 * 60 * 60) >= short_days:
+        return ""
+    return (" — ⚠️ **Short sample window:** the newest PR runs on the sampled commits "
+            f"were triggered within {_gate_window_span(elapsed)} of one another, under "
+            f"{_count_noun(int(short_days), 'day')}. The gate frequencies describe "
+            "that window only.")
+
+
+def _gate_check_sample_table(cp: dict[str, Any]) -> list[str]:
+    """Per-check coverage: how often each gating check finished last, and on how
+    many sampled PR commits it ran at all. Most-often-last first, capped at
+    `_GATE_COVERAGE_ROWS_CAP` rows with the hidden count disclosed."""
+    if not cp.get("gate_sample_coverage"):
+        return []
+    total = cp.get("check_present_n_pr")
+    minimum = cp.get("gate_min_count_for_ranking")
+    if type(total) is not int or total <= 0 or type(minimum) is not int or minimum <= 0:
+        return []
+    eligible = []
+    for check in cp.get("checks") or []:
+        if check.get("required_reachable") is False:
+            continue
+        present = check.get("present_on")
+        last = check.get("pole_n")
+        if (type(present) is not int or type(last) is not int
+                or not 0 <= last <= present <= total):
+            continue
+        eligible.append((check, present, last))
+    if not eligible:
+        return []
+    eligible.sort(key=lambda row: -row[2])
+    rows = []
+    for check, present, last in eligible[:_GATE_COVERAGE_ROWS_CAP]:
+        label = _flatten_cell(_clean_label(str(check.get("name") or "")))
+        confidence = (f"low confidence: ran on fewer than {minimum} commits"
+                      if present < minimum else "")
+        rows.append(f"> | `{label}` | {last / total:.0%} ({last}/{total}) "
+                    f"| {present}/{total} | {confidence} |")
+    hidden = len(eligible) - len(rows)
+    tail = ([f"> _+{_count_noun(hidden, 'more check')} not shown; "
+             "each finished last no more often than the rows above._"]
+            if hidden else [])
+    return [">", "> | Check | Finishes last | Sampled PR commits that ran it | Coverage |",
+            "> | --- | ---: | ---: | --- |", *rows, *([">"] + tail if tail else []), ">"]
+
+
 def _provenance_block(doc: dict[str, Any], repo: str, captured_at: str) -> list[str]:
     """Spell out WHERE the numbers come from: levels 1–2 are P50 from the committed
     ci-speedup audit (its own sample size + window + gate-sample completeness);
@@ -7809,6 +8187,7 @@ def _provenance_block(doc: dict[str, Any], repo: str, captured_at: str) -> list[
                  "full required suite, so it spans more PRs than the kept count alone "
                  "suggests")
     out.append(gate + ".")
+    out.extend(_gate_check_sample_table(cp))
     if len(_pv_modal) >= 2:
         _pv_label = " → ".join(f"`{m}`" for m in _pv_modal)
         out.append(f"> - **Gate chain:** the headline gate is the {_pv_label} "
@@ -7826,6 +8205,12 @@ def _provenance_block(doc: dict[str, Any], repo: str, captured_at: str) -> list[
                    "(coverage gap — a gh error/timeout, more likely under the "
                    "concurrent per-run jobs sampling); those runs are excluded from "
                    "the level-1–2 P50 sample, not laundered into 'ran no jobs / clean'.")
+    budget = _as_dict(ds.get("request_budget"))
+    if budget.get("reduced"):
+        out.append(f"> - **REST quota reduced the sample:** at most "
+                   f"{budget.get('max_runs')} runs per workflow and "
+                   f"{budget.get('pr_job_list_read_cap')} PR job-list reads "
+                   f"within {budget.get('rest_request_budget')} reserved core requests.")
     out += _detectors_skipped_lines(doc)
     out += _yaml_skew_lines(doc)
     # `required_suite_scoped is False` has TWO causes, and they need different prose:
@@ -7883,6 +8268,9 @@ def _provenance_block(doc: dict[str, Any], repo: str, captured_at: str) -> list[
     # above: when the spine was scoped to the merge-blocking (required-reachable) checks,
     # name what was set aside so a slow-but-non-gating check isn't silently absent.
     dropped_nr = cp.get("dropped_non_required_checks") or []
+    if ladder := cp.get("required_check_ladder"):
+        named_late = {row["check"] for row in ladder.get("late_optional") or []}
+        dropped_nr = [name for name in dropped_nr if name not in named_late]
     if dropped_nr:
         shown = ", ".join(f"`{_clean_label(n)}`" for n in dropped_nr[:4])
         more = f" +{len(dropped_nr) - 4} more" if len(dropped_nr) > 4 else ""
@@ -8216,6 +8604,9 @@ _LEAF_STEP_CATEGORY: dict[str, str | frozenset[str]] = {
     "vitest-v8-coverage": "test",
     "vitest-isolate-pool": "test",
     "vitest-import-bound": "test",
+    "vitest-jsdom-css-parse": "test",
+    "pytest-startup-collection": "test",
+    "pytest-startup-bound": "test",
     "playwright-parallel": "test",
     "pytest-no-xdist": "test",
     "per-invocation-startup": "test",
@@ -8251,6 +8642,7 @@ _LEAF_STEP_CATEGORY: dict[str, str | frozenset[str]] = {
 # than framing them as a small cleanup.
 _HIGH_RISK_LEAVES: dict[str, str] = {
     "vitest-isolate-pool": "a HIGH-risk change (OPT78, per-file test isolation)",
+    "pytest-startup-collection": "an uncredited OPT78 startup observation",
 }
 _LEAF_DOMINANT_STEP_TOKEN: dict[str, "re.Pattern[str]"] = {
     "eslint-no-cache": re.compile(r"lint", re.IGNORECASE),
@@ -8319,6 +8711,8 @@ def _derive_pole_leaf(
     could disagree. Mirrors the loop verbatim: bind by the pole's OWN owner key (an undrilled
     pole owns none → no log), parse, reconcile the cache-hit distribution, then split off an
     off-category leaf. Pure over its inputs, so calling it twice on the same pole is exact."""
+    if pole.get("non_pr_step_drill"):
+        return None, None, None
     log_text = logs.get(owner_key) if owner_key is not None else None
     leaf = (_parse_log(log_text, iso, job_duration_s=job_duration_s,
                        dominant_category=str(pole.get("dominant_category") or ""))
@@ -8366,6 +8760,8 @@ def _offcategory_note_block(leaf: dict[str, Any], pole: dict[str, Any]) -> list[
             "then treat this as a smaller, separate cleanup.",
             f"and do not treat this as a quick cleanup: it is {_HIGH_RISK_LEAVES[fk]}, "
             "and applying it needs that pattern's guardrail and rollout (see the catalog).")
+    if fk in {"pytest-startup-collection", "pytest-startup-bound"}:
+        out += ["", _fence_safe(leaf["unit_label"]) + "."]
     ev = leaf.get("evidence") or []
     if ev:
         out += ["", *_evidence_fence(ev)]
@@ -9409,6 +9805,7 @@ _OPT83_WITHHOLD_PHRASES: dict[str, str] = {
 # tool it runs, or whose fit could not be decided. Every gate in
 # `collect_runs._OPT84_HELD_BACK_GATES`, and only those; a test pins them.
 _OPT84_WITHHOLD_PHRASES: dict[str, str] = {
+    "python_config_unreadable": "a Python config or requirements input could not be fully read",
     "pole_workflow_ambiguous":
         "the long pole's check is produced by more than one workflow file, so "
         "which file's step ran is unknown",
@@ -9656,7 +10053,11 @@ def _withheld_candidates_line(doc: dict[str, Any] | None, key: str,
                 where += f" ({step})"
             reason = reasons.get(str(r.get("gate")), _WITHHELD_UNMAPPED_PHRASE)
             entries.add(f"{where}: {reason}")
-        return f"{len(entries)} {noun} held back: " + "; ".join(sorted(entries)) + "."
+        ordered = sorted(entries)
+        shown = "; ".join(ordered[:_WITHHELD_JOBS_SHOWN])
+        if len(ordered) > _WITHHELD_JOBS_SHOWN:
+            shown += f", and {len(ordered) - _WITHHELD_JOBS_SHOWN} more"
+        return f"{len(ordered)} {noun} held back: {shown}."
     if not rows:
         return None
     counts: dict[str, int] = {}
@@ -9757,6 +10158,18 @@ def _opt97_capacity_cells(doc: dict[str, Any]) -> tuple[str, str, str]:
     return (capped(check) if check else "", capped(held) if held else "", fetch)
 
 
+def _timing_source_row(doc: dict[str, Any]) -> "tuple[str, str, str] | None":
+    """The Data sources row naming where each run-timing family came from: sling
+    (when installed, signed in and able to read the repository) or gh. Rendered
+    from fixed family labels only, never from sling or gh text. None for a
+    findings file written before the `timing_sources` stamp existed."""
+    sources = doc.get("timing_sources")
+    if not isinstance(sources, dict):
+        return None
+    return ("Timing source", _timing_source_cell(sources),
+            "Where each run-timing family came from")
+
+
 def _data_sources_footer(doc: dict[str, Any], repo: str,
                          lead: "list[str] | None" = None) -> list[str]:
     """A structured Data Sources table at the foot of the report - which tiers ran,
@@ -9822,6 +10235,9 @@ def _data_sources_footer(doc: dict[str, Any], repo: str,
     else:
         rows.append(("job logs", "not run",
                      "Sampled only for a slow pole worth log-level inspection"))
+    _timing_row = _timing_source_row(doc)
+    if _timing_row is not None:
+        rows.append(_timing_row)
     # The cache-cost comparison (OPT79) reads job logs during COLLECTION, not in
     # the pole drill and not behind `--with-logs`, so the row above can honestly
     # say "not run" while that comparison quotes real log lines. A separate row,
@@ -9996,6 +10412,36 @@ def _run_window(end_iso: str) -> str:
         return "rolling 30-day window at scan time"
 
 
+def _checkout_freshness_cell(doc: dict[str, Any]) -> str:
+    """Which tree the static scan read, when it was not simply the user's checkout
+    (issue #561). run.py fetches the default branch and scans a clean copy of its tip
+    when the checkout is behind, ahead or dirty; when the fetch fails it scans the
+    checkout as it stands, which must not read as current. Counts and the branch name
+    only: no local file names reach the report."""
+    fresh = doc.get("checkout_freshness")
+    if not isinstance(fresh, dict):
+        return ""
+    branch = str(fresh.get("default_branch") or "")
+    remote_name = str(fresh.get("remote") or "origin")
+    remote = f"`{remote_name}/{branch}`" if branch else "the remote default branch"
+    if fresh.get("status") == "tip":
+        parts = []
+        if isinstance(fresh.get("behind"), int) and fresh["behind"]:
+            parts.append(f"{fresh['behind']} commit(s) behind")
+        if isinstance(fresh.get("ahead"), int) and fresh["ahead"]:
+            parts.append(f"{fresh['ahead']} local commit(s) ahead")
+        dirty = fresh.get("dirty_count")
+        if isinstance(dirty, int) and dirty:
+            parts.append(f"{dirty} uncommitted change(s)")
+        why = (", ".join(parts)) if parts else "on a different commit"
+        return (f"the fetched tip of {remote}, which is what CI runs; the local checkout "
+                f"({why}) was not modified")
+    if fresh.get("status") == "unverified":
+        return (f"⚠️ {remote} could not be fetched or compared, so the local checkout "
+                "was audited as it stands and may be behind what CI runs")
+    return ""
+
+
 def _metadata_table(doc: dict[str, Any], repo: str) -> list[str]:
     """A compact, scannable header table of what the audit is anchored on: the
     audited commit (so file/line refs have a home), the runs analyzed + their
@@ -10025,6 +10471,9 @@ def _metadata_table(doc: dict[str, Any], repo: str) -> list[str]:
                    "the working tree, not this commit, while the timings are this "
                    "branch's runs")
     rows = [("Audited commit", commit)]
+    checkout = _checkout_freshness_cell(doc)
+    if checkout:
+        rows.append(("Checkout", checkout))
     if isinstance(runs, int) and isinstance(jobs, int):
         wf_part = f" across {_count_noun(wfs, 'workflow')}" if isinstance(wfs, int) else ""
         rows.append(("Runs analyzed",
@@ -10045,7 +10494,11 @@ def _metadata_table(doc: dict[str, Any], repo: str) -> list[str]:
         cap = cp.get("sample_job_list_read_cap")
         if isinstance(reads, int) and isinstance(cap, int):
             budget = f"; {reads}/{cap} job-list reads"
-        rows.append(("PR gate sample", f"{sample_size}: {reason}{span}{budget}"))
+        goal = ""
+        if cp.get("sample_min_elapsed_days") is not None:
+            goal = f"; minimum elapsed window: {cp['sample_min_elapsed_days']} days"
+        warning = _gate_sample_window_note(cp)
+        rows.append(("PR gate sample", f"{sample_size}: {reason}{span}{goal}{budget}{warning}"))
     if skill.startswith("installed:"):
         # Content-hash provenance for an installed skill copy (issue #2): not a
         # commit, so a plain identity string with NO commit permalink to fabricate.
@@ -11442,6 +11895,80 @@ def _runner_minute_spine_block(doc: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _graph_keys_for_job(graph: dict[str, Any], job_name: str) -> set[str]:
+    """YAML job keys whose display name (`name:` or key) produces the measured job
+    name: exact, a matrix leg `<name> (...)`, or a `${{ }}`-templated name."""
+    keys: set[str] = set()
+    for key, spec in graph.items():
+        display = str((spec.get("name") if isinstance(spec, dict) else None) or key).strip()
+        if "${{" in display:
+            rx = "^" + ".+".join(re.escape(part) for part in
+                                 re.split(r"\$\{\{.*?\}\}", display)) + "$"
+            hit = re.match(rx, job_name) is not None
+        else:
+            hit = job_name == display or job_name.startswith(display + " (")
+        if hit:
+            keys.add(str(key))
+    return keys
+
+
+def _unexplained_spend_lines(doc: dict[str, Any],
+                             findings: list[dict[str, Any]],
+                             pole_jobs: set[tuple[str, str]] | None = None) -> list[str]:
+    """Top cost rows with no finding of any kind attached, plus none drilled as a
+    long pole. Static findings name YAML job keys while cost rows carry measured
+    display names, so a row resolves to its keys through `workflow_job_graph`. A
+    finding naming a job that is neither a graph key nor a measured job name could
+    be any unresolved row, so it covers every row that resolved to no key (fail closed: never call a row
+    unexplained when a finding may sit on it)."""
+    spine = _renderable_runner_minute_spine(doc)
+    if spine is None:
+        return []
+    by_workflow: dict[str, list[dict[str, Any]]] = {}
+    for finding in findings:
+        if isinstance(finding, dict):
+            by_workflow.setdefault(_wf_base(str(finding.get("workflow_file") or "")),
+                                   []).append(finding)
+    graphs = _as_dict(doc.get("workflow_job_graph"))
+    measured: dict[str, set[str]] = {}
+    for row in spine["rows"]:
+        name = str(_as_dict(row).get("job_name") or "")
+        if name:
+            measured.setdefault(_wf_base(str(_as_dict(row).get("workflow_file") or "")),
+                                set()).update({name, _matrix_base_raw(name) or name})
+    top = sorted((_as_dict(row) for row in spine["rows"]),
+                 key=_runner_minute_spine_sort_key)[:_UNEXPLAINED_SPEND_TOP_N]
+    lines = []
+    for row in top:
+        workflow, job = (str(row.get(field) or "") for field in ("workflow_file", "job_name"))
+        minutes = _num(row.get("billable_equiv_min_per_month"))
+        if not workflow or not job or minutes is None or minutes <= 0:
+            continue
+        if (_wf_base(workflow), _job_base(job)) in (pole_jobs or set()):
+            continue
+        graph = _as_dict(graphs.get(workflow))
+        keys = _graph_keys_for_job(graph, job)
+        names = {job, _matrix_base_raw(job) or job, *keys}
+        for finding in by_workflow.get(_wf_base(workflow), []):
+            jobs = {str(j) for j in _as_list(finding.get("affected_jobs")) if str(j)}
+            if finding.get("job"):
+                jobs.add(str(finding["job"]))
+            unresolved = jobs - set(graph) - measured.get(_wf_base(workflow), set())
+            if not jobs or jobs & names or (not keys and unresolved):
+                break
+        else:
+            runner = _flatten_cell(str(row.get("runner_label") or ""))
+            event = _flatten_cell(str(row.get("event_scope") or ""))
+            lines.append(f"- `{_flatten_cell(workflow)}` ▸ `{_flatten_cell(job)}` "
+                         f"({runner}, {event}): **large and unexplained** at "
+                         f"{minutes:.3f} rounded-up runner min/mo.")
+    if not lines:
+        return []
+    return ["### Unexplained spend", "",
+            "These top cost rows have no attached finding. Their minutes come from "
+            "the cost table and carry no saving estimate.", "", *lines, ""]
+
+
 def _measured_compute_footnote(spine: dict[str, Any]) -> str:
     """The basis line under the cost-spine table: measured compute counts completed
     job runs, names the timed-out, cancelled and killed runs it leaves out (count,
@@ -12062,8 +12589,12 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
     if pat == "OPT105":
         return _opt105_prompt(title, members, url, locs)
     opt9_measure = [m for m in members if m.get("opt9_measure_before_after") is True]
+    workflow_builds = [m for m in members if m.get("opt13_workflow_build")]
     prefer: dict[str, Any] | None = None
-    if pat == "OPT9" and len(opt9_measure) == len(members):
+    if workflow_builds:
+        saving = ("Saving: benchmark the replacement before crediting wall-clock or "
+                  "runner-minute savings. The measured intervals are ceilings.")
+    elif pat == "OPT9" and len(opt9_measure) == len(members):
         saving = ("Saving: uncredited - compiler build-state and generated-output "
                   "cache overhead can cancel the avoided work. Measure before and "
                   "after on the same workload before crediting seconds.")
@@ -12110,6 +12641,8 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
                       f"(~{_clock(wc)}) is below the long-pole threshold, so it is NOT "
                       "credited as a merge-gating long pole - treat it as a minor cleanup, "
                       "not a merge-wait win.")
+        elif unsized := members[0].get("wall_clock_unsized_reason"):
+            saving = f"Saving: {bill}; merge-wait effect unsized ({unsized})."
         elif pat in {"OPT24", "OPT25"} and not rmin:
             # Sharding never cuts the bill: extra legs add runner minutes (the
             # runner-minute effect line above), so do not call this a bill cut.
@@ -12133,6 +12666,13 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             f"Where: {locs}."]
     if ev:
         body.append(f"What ci-speedup saw: {ev}")
+    if pat == "OPT122":
+        from detectors.opt122_overlap_setup_io import SETUP_IO_RAILS
+
+        body.extend(SETUP_IO_RAILS)
+    if workflow_builds:
+        for recipe in dict.fromkeys(str(m["fix_strategy"]) for m in workflow_builds):
+            body.append(recipe)
     if wait and pat == "OPT43":
         comparisons = [
             member.get("queue_label_comparison")
@@ -12210,6 +12750,9 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             body.append(_group_runner_minute_effect_line(members))
         else:
             body.append(_bmf_concurrency_lines()[1])
+        if (pat == "OPT24" and (_BMF_ENABLED or budget_admitted or go_member is not None)
+                or pat == "OPT25" and (_BMF_ENABLED or budget_admitted)):
+            body += ["", *_SPLIT_JOB_CHECKLIST, ""]
     if pat == "OPT25":
         # The diagnosis/next step must travel with the agent hand-off, including
         # planner knobs. Use the same member as the credited magnitude.
@@ -12223,6 +12766,11 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
         # A static positional-splitter member (scan.py) proves an unstable
         # assignment rule, not a measured duration: carry its recipe and its
         # literal cost note, never the generic off-path bill-cut framing.
+        timing_pins = [m for m in members if m.get("mutable_shard_timings_static")]
+        if timing_pins:
+            body.append(f"Fix recipe (safest first): {timing_pins[0]['fix_strategy']}")
+            if len(timing_pins) == len(members):
+                saving = f"Saving: {timing_pins[0]['size_note']}."
         positional = [m for m in members if m.get("positional_splitter_static")]
         if positional:
             recipe = str(positional[0].get("fix_strategy") or "").strip()
@@ -12241,11 +12789,22 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             _bmf_added_cost_line(
                 "the sharding option",
                 "the repeated checkout/setup floor and chosen shard count were not measured"),
+            *_SPLIT_JOB_CHECKLIST,
         ]
     if pat == "OPT97" and _BMF_ENABLED:
         body.append(_bmf_added_cost_line(
             "moving the step to its own job",
             "the new job's checkout and setup duration were not measured"))
+        body += ["", *_SPLIT_JOB_CHECKLIST, ""]
+    if pat == "OPT125":
+        body += [
+            "Before removing anything, confirm that the merge queue is required and",
+            "cannot be bypassed, and that nothing reads the default-branch run: a",
+            "deployment, a release, a status badge, a commit status or a cache that",
+            "pull requests restore. Keep the jobs listed above as staying.",
+            "Leave the merge-queue run complete. If the queue is ever turned off, the",
+            "default-branch run must come back in the same change.",
+        ]
     body += [saving, "",
              "Read the catalog entry (background, fix recipe, and guardrail):",
              f"  {url}", ""]
@@ -13138,6 +13697,7 @@ def _opt83_prompt(f: dict[str, Any], url: str) -> list[str]:
                 "Add one final aggregator job with `if: always()` and `needs:` on every "
                 "sibling. It must fail unless every upstream `result` is `success`, and "
                 "it must keep the required check name that branch protection expects.",
+                "", *_SPLIT_JOB_CHECKLIST, "",
                 f"Merge-wait reduction (re-derived from measured p50s): up to "
                 f"{ceiling:.0f}s; the aggregator job's own pickup comes off it. "
                 f"Runner-minute effect: added cost, at least +{added:.2f} runner-min "
@@ -13202,6 +13762,43 @@ def _opt83_card(f: dict[str, Any], catalog_url: str) -> list[str]:
     listing = " · ".join(f"`{_flatten_cell(str(s.get('step')))}` "
                          f"{_num(s.get('p50_s')) or 0:.0f}s" for s in steps)
     ceiling = _num(st.get("ceiling_s")) or 0.0
+    if st.get("kind") == "opt83_database_overlap":
+        recipe = {
+            "compose": ("Start the service before install with `docker compose up -d <db>`. "
+                        "Run `docker compose up --wait <db>` after install and before tests. "
+                        "`--wait` waits for health only when the service has a health check: "
+                        "if it has none, add a `healthcheck` that probes the database "
+                        "(for example `pg_isready`), or keep a bounded readiness probe "
+                        "after the wait. Moving it to job-level `services:` with equivalent "
+                        "settings and a health check is the alternative."),
+            "docker": ("Move the detached database start before install. "
+                       "Keep a bounded health check immediately before tests. "
+                       "Moving it to job-level `services:` with equivalent settings and a "
+                       "health check is the alternative."),
+            "action": ("Check whether the database can use job-level `services:` with "
+                       "equivalent settings, or start it detached before install and "
+                       "wait for health immediately before tests."),
+        }.get(st.get("source"), "")
+        prompt = [
+            "Re-check that dependency installation and database startup are independent.",
+            "Read the workflow and install lifecycle hooks for outputs, files or mounts "
+            "used by the database, and for install hooks that use the database.",
+            recipe, "Keep the same tests and fail the job if the database is unhealthy.",
+            "Compare the wait step and total job time over the same commits.",
+            f"Read the pattern and its guardrails at {url}.",
+            "", *_NO_WEAKENING_LINES, "", *_VERIFICATION_BAR_LINES,
+        ]
+        return [
+            f'<a id="opt83-{fid}"></a>', "",
+            f"**🔀 OPT83 · {title}** - risk **MEDIUM** · {_OPT83_SUMMARY}", "",
+            f"- **Where:** `{wf}` ▸ `{job}`",
+            f"- **Steps that run one after another** (workflow order, p50): {listing}",
+            f"- **Overlap ceiling:** up to {ceiling:g}s (the lesser of measured install and database time).",
+            "- **Runner-minute effect:** unsized (same-runner overlap has not been benchmarked).",
+            f"- **Catalog (background + fix recipe):** {url}", "",
+            "#### 🤖 Prompt for your coding agent (OPT83)", "", "```text",
+            *[_fence_safe(line) for line in prompt], "```", "",
+        ]
     if st.get("kind") == "opt83_separate_jobs":
         setup = _num(st.get("setup_s")) or 0.0
         moved = _flatten_cell(str(st.get("moved_step") or ""))
@@ -13328,6 +13925,47 @@ _OPT84_INSTALL_RECIPE = (
     "the dependency-update bot) and move each one; then commit `bun.lock` with the "
     "`package.json` changes the migration made, switch CI to `bun ci`, and delete "
     "the old lockfile in its own commit")
+_OPT84_TEST_RECIPE = (
+    "Test runner swap, side by side: Bun changes the runtime under test. Keep the "
+    "existing Vitest or Jest imports where Bun supports them. Run both runners on "
+    "the same commits and compare file counts, test counts, skips and failures "
+    "before removing the old runner. Check mocking and hoisting, fake timers, "
+    "snapshots, DOM environments, setupFiles, workspace projects and coverage "
+    "output. Keep incompatible files on the old runner in their own step until "
+    "they match. If files share module state, reset state after every file and "
+    "randomize file order to surface leaks (OPT78)")
+_OPT84_TEST_REPLACEMENT = "changes both the runner and the runtime under test"
+# The test-runner swap's side-by-side failure classes: rendered on the card
+# exactly when a test row is (the verifier holds the card to it).
+_OPT84_TEST_FAILURE_CLASSES = (
+    "Side-by-side failures: classify each failure that differs between the two "
+    "runners as (a) a runner incompatibility (an API, mock, environment or setup "
+    "the new runner handles differently), kept on the old runner in its own step "
+    "until it matches, or (b) a real leak or an order dependency that the faster "
+    "runner or the random order exposes (a test that asserts state before an "
+    "earlier test's request has arrived, or module state shared between files). "
+    "Fix (b) in the test, never by retries, longer timeouts or skips")
+# The oxlint row's side-by-side lint recipe: rendered exactly when an oxlint
+# row is. Bun's docs back each clause: `bun lint` reads `.oxlintrc.json`, its
+# `jsPlugins` and `oxlint-disable` / `eslint-disable` comments, accepts
+# oxlint's flags, and `--doctor` lists the rules it does not run.
+_OPT84_OXLINT_RECIPE = (
+    "Lint swap, side by side: `bun lint` reads the existing `.oxlintrc.json`, its "
+    "`jsPlugins` and the inline suppressions. In a scratch copy of the tree, strip "
+    "every inline suppression, run oxlint and `bun lint --no-script` there with the "
+    "same flags, and diff the two problem sets by file, line and rule, not only "
+    "their counts; settle every problem only one linter reports before oxlint "
+    "goes. Keep `--deny-warnings` or `--max-warnings` the same on both sides, and "
+    "run `bun lint --no-script --doctor` to list the configured rules Bun does not run")
+# The rows whose target is a Bun builtin that may exist only in a pre-release
+# build: their cards carry the pre-release pin rail.
+_OPT84_BUN_ROWS = frozenset({"oxlint", "test"})
+_OPT84_PRERELEASE_RAIL = (
+    "Pre-release Bun: if the Bun feature this swap needs exists only in a "
+    "pre-release build, pin that exact version (never a moving canary tag) for "
+    "the steps that use it, keep installs and builds on the stable release, and "
+    "record the files to delete (the pin and the setup it added) when a stable "
+    "release catches up")
 # What each tool row says the target is. Never "a drop-in": that is a fit, and
 # the row's own `fit:` says whether this repo's use of the tool is one (a
 # dual-run or an OPT82-first row is not).
@@ -13344,6 +13982,8 @@ _OPT84_DOCS_URLS: dict[str, str] = {
     "eslint": "https://oxc.rs/docs/guide/usage/linter.html",
     "tsc": "https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/",
     "install": "https://bun.com/docs/pm/cli/install",
+    "test": "https://bun.com/docs/test",
+    "oxlint": "https://bun.com/docs/lint",
 }
 # The target's migration guide, per row (None: the row has none). The engine
 # stamps `migration_docs_url` from the same `_OPT84_DOCS` table; when the stamp
@@ -13353,12 +13993,19 @@ _OPT84_MIGRATION_DOCS_URLS: dict[str, "str | None"] = {
     "eslint": "https://oxc.rs/docs/guide/usage/linter/migrate-from-eslint.html",
     "tsc": None,
     "install": "https://bun.com/docs/pm/lockfile",
+    "test": "https://bun.com/docs/guides/test/migrate-from-jest",
+    "oxlint": "https://bun.com/guides/lint/migrate-from-oxlint",
 }
 _OPT84_SOURCE_NAME = {"prettier": "Prettier", "eslint": "ESLint", "tsc": "tsc",
-                      "install": "npm / pnpm / Yarn install"}
+                      "install": "npm / pnpm / Yarn install", "test": "Vitest / Jest",
+                      "oxlint": "oxlint"}
 _OPT84_TARGET_NAME = {"prettier": "oxfmt", "eslint": "oxlint",
                       "tsc": "TypeScript 7 (`typescript@^7`)",
-                      "install": "`bun install`"}
+                      "install": "`bun install`", "test": "`bun test`",
+                      "oxlint": "`bun lint`"}
+# Rows whose published range is a plain statement ("no ... established"),
+# rendered as is rather than as "published range ...".
+_OPT84_UNRANGED_ROWS = frozenset({"test", "oxlint"})
 
 
 def _opt84_findings(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -13461,18 +14108,38 @@ def _opt84_card(f: dict[str, Any], catalog_url: str) -> list[str]:
            f" · {_OPT84_SUMMARY}", "",
            f"- **Where:** `{wf}` ▸ `{job}` ▸ step `{step}`: {p50:.0f}s at the median, "
            f"{share * 100:.0f}% of this {job_p50:.0f}s job. {runs}"]
+    from python_tool_swap import PYTHON_ROWS
+
     for t in tools:
         row = str(t.get("row") or "")
+        if row in PYTHON_ROWS:
+            source, target, docs = PYTHON_ROWS[row]
+            fit = str(t.get("fit") or "")
+            wording = ("is lockfile migration guidance" if fit == "recipe-only"
+                       else "is a benchmark candidate")
+            fit_text = "" if fit == "recipe-only" else f" fit: {_opt84_fit_words(t)}."
+            out.append(f"- **{source} → {target}:** runs `{_flatten_cell(str(t['leaf_command']))}`. "
+                       f"{target} {wording}.{fit_text} docs: {docs}")
+            for note in t.get("python_notes") or []:
+                out.append(f"  - {_flatten_cell(note)}.")
+            continue
         src = _OPT84_SOURCE_NAME.get(row) or _flatten_cell(str(t.get("source_tool") or row))
         tgt = _OPT84_TARGET_NAME.get(row) or _flatten_cell(str(t.get("target") or ""))
         rng = t.get("published_range")
         rng = (_flatten_cell(rng) if isinstance(rng, str) and rng.strip()
                else "not stamped")
         mig = t.get("migration_docs_url")
+        vue = row == "tsc" and any(".vue files" in reason
+                                  for reason in t.get("fit_reasons") or [])
+        replacement = ("is a benchmark candidate with Vue-compatible tooling"
+                       if vue else _OPT84_REPLACEMENT)
+        if row == "test":
+            replacement = _OPT84_TEST_REPLACEMENT
+        publication = (rng if row in _OPT84_UNRANGED_ROWS else
+                       f"published range {rng}, the catalog's number, not this repo's")
         line = (f"- **{src} → {tgt}:** runs "
                 f"`{_flatten_cell(str(t.get('leaf_command') or ''))}`; {tgt} "
-                f"{_OPT84_REPLACEMENT} (published range {rng}, "
-                f"the catalog's number, not this repo's); fit: {_opt84_fit_words(t)}; "
+                f"{replacement} ({publication}); fit: {_opt84_fit_words(t)}; "
                 f"docs: {_flatten_cell(str(t.get('docs_url') or ''))}"
                 + (f"; migration guide: {_flatten_cell(mig)}"
                    if isinstance(mig, str) and mig.strip() else ""))
@@ -13486,7 +14153,24 @@ def _opt84_card(f: dict[str, Any], catalog_url: str) -> list[str]:
     bench = _opt84_bench_pairs(tools)
     if any(str(t.get("row") or "") == "install" for t in tools):
         out.append(f"- **{_OPT84_INSTALL_RECIPE}.**")
+    if any(t.get("row") == "test" for t in tools):
+        out.append(f"- **{_OPT84_TEST_RECIPE}.**")
+        out.append(f"- **{_OPT84_TEST_FAILURE_CLASSES}.**")
+    if any(t.get("row") == "oxlint" for t in tools):
+        out.append(f"- **{_OPT84_OXLINT_RECIPE}.**")
+    if any(t.get("row") in _OPT84_BUN_ROWS for t in tools):
+        out.append(f"- **{_OPT84_PRERELEASE_RAIL}.**")
+    monthly_ceiling = _num(f.get("runner_min_saving_ceiling"))
+    if monthly_ceiling is not None and monthly_ceiling > 0:
+        minute_effect = (f"runner-minute saving: at most {monthly_ceiling:.1f} min/mo "
+                         f"(step median × {ts['workflow_runs_30d']} workflow runs in 30 days; "
+                         "assuming one step per run; uncredited ceiling)")
+    else:
+        reason = f.get("runner_min_unsized_reason") or (
+            "the 30-day workflow run count is unavailable")
+        minute_effect = f"runner-minute saving: unsized ({_flatten_cell(str(reason))})"
     out += [ceil_line,
+            f"- **Runner minutes:** {minute_effect}.",
             f"- **Rail:** {_OPT84_RAIL}.",
             f"- **{_OPT84_BENCHMARK}.**" + (f" {'; '.join(bench)}." if bench else ""),
             f"- **Catalog:** {url}", ""]
@@ -13539,6 +14223,7 @@ def _also_noticed_block(findings: list[dict[str, Any]],
     pole_jobs = pole_jobs or set()
     tier2_doc = doc
     doc = doc or {}
+    unexplained = _unexplained_spend_lines(doc, findings, pole_jobs)
     rare_names = spine_rare_names or set()
 
     # A dropped check gets exactly one framing: the spine's exclusion note wins over an
@@ -13652,6 +14337,10 @@ def _also_noticed_block(findings: list[dict[str, Any]],
         # redundant with the PR pole.
         if f.get("non_pr_lane") is True:
             return False
+        # Unsized by design, not valueless: legs that read different timing
+        # records can drop or repeat tests, and its card carries the pin.
+        if f.get("mutable_shard_timings_static"):
+            return False
         if str(f.get("pattern") or "") == "OPT32":
             measurement = f.get("path_filter_measurement")
             if isinstance(measurement, dict):
@@ -13685,6 +14374,8 @@ def _also_noticed_block(findings: list[dict[str, Any]],
         # requirement reach the reader, so a lint job that is also a drilled
         # pole keeps it. OPT106's unprofiled form is the same: unsized until
         # the loader's share is measured, and its card says how to measure it.
+        if (_num(f.get("modeled_step_saving_ceiling_s")) or 0.0) > 0:
+            return False
         if str(f.get("pattern", "")) in {"OPT13", "OPT82", "OPT106"}:
             return False
         jobs = f.get("affected_jobs") or ([f.get("job")] if f.get("job") else [])
@@ -13706,7 +14397,12 @@ def _also_noticed_block(findings: list[dict[str, Any]],
             and not _on_pole_job(f)                               # valueless + all-pole-job → already AS a pole (#5)
             and not _is_opt79_pole_finding(f)]                    # OPT79 pole cache → its own block (at its pole, or `_opt79_off_pole_block`)
     if not elig:
-        return [], 0, False
+        if not unexplained:
+            return [], 0, False
+        lines = ['<a id="also-noticed"></a>', "", "## 🧹 Also noticed - residual hygiene", ""]
+        if shallow_note:
+            lines += [f"> ⚠️ _{shallow_note}_", ""]
+        return lines + unexplained, 0, False
     ranked = _group_by_pattern_ranked(elig)
     # Hard cut at the cap. Wall-clock levers are sorted to the front by
     # `_group_by_pattern_ranked`, so they survive this slice (they'd only be cut if there
@@ -13720,7 +14416,9 @@ def _also_noticed_block(findings: list[dict[str, Any]],
     # the card carries substance that a numeric ranking cannot represent.
     def _uncapped_group(group: tuple[str, list[dict[str, Any]]]) -> bool:
         pat, members = group
-        return any(m.get("non_pr_lane") is True for m in members) or pat == "OPT82" or (
+        return any(m.get("non_pr_lane") is True
+                   or (_num(m.get("modeled_step_saving_ceiling_s")) or 0.0) > 0
+                   for m in members) or pat == "OPT82" or (
             pat == "OPT32" and any(
                 isinstance(m.get("path_filter_measurement"), dict)
                 and m["path_filter_measurement"].get("status") == "unmeasured"
@@ -13830,6 +14528,16 @@ def _also_noticed_block(findings: list[dict[str, Any]],
         lane_line = _workflow_lane_line(ms)
         if lane_line:
             lines.append(lane_line)
+        # Every member, not the eight `Where` lists: the verifier binds each
+        # measured step's note and quoted boundaries to its own finding.
+        for member in ms:
+            if (_num(member.get("modeled_step_saving_ceiling_s")) or 0.0) > 0:
+                lines.append("**Modeled step:** " + _flatten_cell(member["size_note"]))
+            schema = _as_dict(member.get("test_schema_build"))
+            if schema.get("start_line") and schema.get("end_line"):
+                lines += ["", "**Schema-build boundaries (captured log):**", "",
+                          *_evidence_fence([schema["start_line"], schema["end_line"]]), ""]
+                lines.append("**Review options:** " + _flatten_cell(member["fix_strategy"]))
         has_source_unbacked_tier2 = any(_source_unbacked_tier2_here(m) for m in ms)
         # PR-P1 (D3-rev1's accounting condition): a demoted MEASURED finding names its
         # reason class here, and certificate-carrying ones render their proof class —
@@ -13919,7 +14627,7 @@ def _also_noticed_block(findings: list[dict[str, Any]],
                   f"> **+{len(rest)} more hygiene pattern(s) ({n_rest} occurrence(s)) "
                   "not shown** - lower bill saving, kept in the findings JSON so nothing "
                   "is dropped.", ""]
-    return lines, len(ranked), any_wc_lever
+    return lines + unexplained, len(ranked), any_wc_lever
 
 
 # A credited wall-clock saving below this many seconds is NOT a "long pole". This floor
@@ -14283,7 +14991,8 @@ def _is_real_workflow_path(wf: str) -> bool:
 
 
 def _data_driven_for_pole(pole: dict[str, Any],
-                          findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                          findings: list[dict[str, Any]], *,
+                          include_modeled_step: bool = False) -> list[dict[str, Any]]:
     """The DATA-DRIVEN catalog finding(s) (e.g. OPT24 'Long Test Job Without Sharding')
     routed to THIS pole that carry a CREDITED wall-clock saving — i.e. the cross-workflow
     cascade kept `wall_clock_p50_s > 0`, which only happens when the named job is the
@@ -14341,6 +15050,8 @@ def _data_driven_for_pole(pole: dict[str, Any],
         if _is_opt79_pole_finding(f):
             continue  # rendered AT the pole (`_opt79_pole_for`), never in the appendix
         if (not _saves_wall_clock(f)
+                and not (include_modeled_step and
+                         (_num(f.get("modeled_step_saving_ceiling_s")) or 0.0) > 0)
                 and _as_dict(f.get("runner_minute_effect")).get("direction")
                 != "added_cost"):
             continue  # credited wall-clock or sized added runner minutes claim the pole
@@ -14954,6 +15665,54 @@ def _headline_followup_lines(
     ]
 
 
+def _required_ladder_lines(cp: dict[str, Any], findings: list[dict[str, Any]]) -> list[str]:
+    ladder = cp.get("required_check_ladder") or {}
+    checks = ladder.get("checks") or []
+    count = ladder.get("sample_n") or 0
+    if not checks or not count:
+        return []
+    lines = ["", "**Required checks by median finish time**",
+             "",
+             f"Measured from the first required check's start on {count} PR(s) "
+             "that ran every required check.", "",
+             "| Required check | Median finish | Gap to the check above | Last on |",
+             "|---|---:|---:|---:|"]
+    for row in checks:
+        name = _safe_span(_clean_label(row["check"])).replace("|", "&#124;")
+        gap = f'{row["gap_s"]:.1f}s' if row["gap_s"] is not None else "—"
+        lines.append(f'| {name} | {row["median_finish_s"]:.1f}s | {gap} | '
+                     f'{row["last_n"] / count:.0%} |')
+    if ladder.get("tied"):
+        next_check = _safe_span(_clean_label(checks[1]["check"]))
+        lines += ["", f'**Near-tied poles.** {next_check} finishes just '
+                  f'{checks[1]["gap_s"]:.1f}s before the first check at the median.']
+    if late := ladder.get("late_optional"):
+        shown = ", ".join(
+            f'{_safe_span(_clean_label(row["check"]))} '
+            f'(+{row["median_after_required_s"]:.1f}s, {row["observed_n"]} PRs)'
+            for row in late[:4])
+        more = f" and {len(late) - 4} more" if len(late) > 4 else ""
+        lines += ["", f"**Non-required checks that end after the required set:** {shown}{more}."]
+    sized = [finding for finding in findings if finding.get("required_check_saving")
+             and not finding.get("_bmf_held_back") and not finding.get("advisory")]
+    if sized:
+        lines += ["", "**Saving when changing one required check**", ""]
+    for finding in sized:
+        stamp = finding["required_check_saving"]
+        target = _safe_span(_clean_label(stamp["check"]))
+        sibling = _safe_span(_clean_label(stamp["next_check"]))
+        gain = _num(finding.get("wall_clock_p50_s")) or 0.0
+        fid = finding.get("id", "")
+        if not re.fullmatch(r"f[0-9]+", fid):
+            continue
+        title = _safe_span(_clean_label(str(finding.get("title") or finding["pattern"])))
+        lines.append(
+            f"- {title} on {target}. Raw step saving estimate: {stamp['raw_step_s']:.1f}s. "
+            f"Realizable merge-wait saving: {gain:.1f}s. {sibling} sets the "
+            f"{stamp['cap_s']:.1f}s limit. <!-- ci-speedup:required-check-saving {fid} -->")
+    return lines + [""]
+
+
 def _recoverable_reconciliation(ceiling_s: Any, typical_wait_s: Any) -> str:
     """Issue #66 fix 2: a recoverable 'up to ~X' ceiling that EXCEEDS the headline typical
     merge wait is incoherent read alone — a fix cannot give back more than the whole wait a
@@ -15353,7 +16112,7 @@ def _render_static_only(doc: dict[str, Any], captured_at: str = "",
     _budget_line = _pr_sample_job_list_budget_line(doc)
     out += _data_sources_footer(doc, repo, lead=[_budget_line] if _budget_line else None)
     out += _starsling_footer()
-    return _strip_emdashes("\n".join(out))
+    return _strip_emdashes(_add_team_lines("\n".join(out)))
 
 
 # The `ClaimSet` built by the MOST RECENT `render()` call. `render()`'s signature
@@ -15774,6 +16533,29 @@ def _budget_machine_number(value: float) -> str:
     return f"{value:.3f}".rstrip("0").rstrip(".")
 
 
+def _agent_local_vitest_block(doc: dict[str, Any]) -> list[str]:
+    scopes = [scope for scope in _as_list(doc.get("agent_local_vitest_loop"))
+              if isinstance(scope, dict) and all(isinstance(scope.get(key), str)
+                  for key in ("directory", "version", "instructions"))]
+    if not scopes:
+        return []
+    return [
+        "## Local test loop for coding agents", "",
+        "Suggested addition to your agent instructions for these Vitest packages:", "",
+        *(f"- `{_flatten_cell(scope['directory'])}` declares Vitest `{_flatten_cell(scope['version'])}` "
+          f"and uses `{_flatten_cell(scope['instructions'])}`." for scope in scopes),
+        "",
+        "1. After each change, run `vitest run --since-last-run` locally to test files affected by the change.",
+        "2. Run the full `vitest run` suite before finishing. A test can miss an input it has never loaded.",
+        "",
+        "Keep CI selection diff-based against the merge base and run the full suite in the "
+        "merge queue or on pushes to the default branch. Fresh runners have no last-run state.",
+        "",
+        "*Unsized suggestion. It is outside the CI findings and savings totals.*",
+        "",
+    ]
+
+
 def render(doc: dict[str, Any], *args, bmf: bool = False,
            minute_budget: float = _DEFAULT_MINUTE_BUDGET_PERCENT, **kwargs) -> str:
     """Include lifecycle context and apply the runner-minute recommendation policy."""
@@ -15817,6 +16599,11 @@ def render(doc: dict[str, Any], *args, bmf: bool = False,
         held += sum(1 for key in _LEAF_CROWN_RE.findall(report)
                     if key in _BMF_LEAF_DEFAULTS)
     marker = f"<!-- ci-speedup:bmf enabled={'true' if bmf else 'false'} held={held} -->"
+    # Keyed on the split recipes, never on the checklist itself: verify_report
+    # skips only reports without the stamp, so a split prompt that lost its
+    # checklist must still be stamped and fail verification.
+    if any(signal in report for signal in _SPLIT_PROMPT_SIGNALS):
+        marker += "\n<!-- ci-speedup:split-job-checklist=v1 -->"
     disclosure = []
     if held:
         disclosure = [
@@ -15859,11 +16646,11 @@ def render(doc: dict[str, Any], *args, bmf: bool = False,
     first, separator, rest = report.partition("\n\n")
     report = (first + "\n\n" + block + "\n" + rest
               if separator else report + "\n\n" + block)
-    weekly = _account_weekly_block(doc.get("account_weekly"))
-    if weekly:
+    appendix = _account_weekly_block(doc.get("account_weekly")) + _agent_local_vitest_block(doc)
+    if appendix:
         footer = "\n\n---\n\nGenerated by"
         head, marker, tail = report.rpartition(footer)
-        addition = "\n\n---\n\n" + "\n".join(weekly).rstrip()
+        addition = "\n\n---\n\n" + "\n".join(appendix).rstrip()
         report = (head + addition + marker + tail
                   if marker else report + addition)
     return report
@@ -16421,6 +17208,8 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         cooccur, gating_n = _pole_cooccurrence(cp, str(p.get("check", "")))
         p["_cooccur"], p["_gating_n"] = cooccur, gating_n
         p["_per_pr_floor"] = _pole_per_pr_floor(cp, str(p.get("check", "")))
+        p["_required_ladder_cap"] = ((cp.get("required_check_ladder") or {}).get(
+            "solo_caps") or {}).get(str(p.get("check", "")))
         _pn = str(p.get("check", ""))
         _pwf = str(p.get("workflow_file") or "")
         _matrix_names = {
@@ -16446,6 +17235,17 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
     pole_jobs = {(_wf_base(str(p.get("workflow_file") or "")),
                   _job_base(str(p.get("job") or p.get("check") or "")))
                  for p in pole_wfs}
+    admitted_by_id = {f.get("id"): f for f in all_findings
+                      if not f.get("_bmf_held_back") and not f.get("advisory")}
+    predecessor_levers = {}
+    for pole in pole_wfs:
+        stages = (pole.get("start_delay") or {}).get("predecessors") or []
+        levers = [(lever, stage, admitted_by_id[lever["finding_id"]])
+                  for stage in stages for lever in stage.get("levers") or []
+                  if lever["finding_id"] in admitted_by_id]
+        predecessor_levers[id(pole)] = sorted(levers, key=lambda item: -item[0]["ceiling_s"])
+    # Upstream levers keep their Also-noticed cards: the card carries the finding's
+    # agent prompt and safety lines, which the drill's lever line points to.
     also_lines, also_count, also_on_path = _also_noticed_block(
         all_findings, catalog_url, shallow_note, pole_jobs, doc=doc,
         spine_rare_names=_spine_rare_names)
@@ -17193,9 +17993,22 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
             f"{len(_commit_facts)} sampled commits were complete. Because the "
             "complete subset is a minority, it is not representative enough to "
             "publish a typical per-commit wait.")
+    _upstream_block = []
+    upstream = predecessor_levers.get(id(pole_wfs[0]), []) if pole_wfs else []
+    if upstream:
+        lever, stage, _ = upstream[0]
+        seconds = lever["ceiling_s"]
+        label = ("Largest opportunity to benchmark"
+                 if seconds > max(win, _cluster_s) else "Largest upstream opportunity")
+        _upstream_block = [
+            f"> **{label}:** {_predecessor_lever_name(lever, stage, _)} "
+            f"has {_clock(seconds)} of measured "
+            "headroom on the pole's dependency path. This is a ceiling before "
+            "competing checks and the replacement work are benchmarked."]
     _fold_bottom_line(
         out,
         _lead_block,
+        _upstream_block,
         _model_check,
         _commit_wall_block,
         # The headline median is success-only; qualify it when the same workflow's
@@ -17274,6 +18087,7 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                             top_is_gate=(gate_is_slowest and not chain_active))
     _toc_at = len(out)
     out += _toc_lines
+    out += _required_ladder_lines(cp, all_findings)
     out += _minority_gate_tail_block(cp)
     # The prose provenance ("Where this data comes from") is consolidated into the
     # 🗄️ Data sources section at the foot (owner UX edit 2026-07-19) — no longer emitted
@@ -17291,9 +18105,18 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
     # gates share-based leaves; a hand-supplied log has no trustworthy wall
     # denominator and therefore cannot crown one.
     pole_log_durations: dict[int, float] = {}
+    detector_step_notes: dict[int, dict[str, Any]] = {}
+    lint_rule_notes: dict[int, dict[str, Any]] = {}
     for entry in (doc.get("data_bundle") or {}).get("logs") or []:
         _p = _pole_for_entry(poles, entry)
         _d = _num(entry.get("duration_s"))
+        if _p is not None and (entry.get("detector_withheld_leaf")
+                               or entry.get("detector_step_observation")
+                               or entry.get("detector_setup_io_observation")):
+            detector_step_notes[id(_p)] = entry
+        if _p is not None and (entry.get("detector_lint_rule_observation")
+                               or entry.get("detector_lint_rule_profile_missing")):
+            lint_rule_notes[id(_p)] = entry
         if _p is not None and _d is not None and _d > 0:
             pole_log_durations[id(_p)] = _d
     # (log_text, leaf, offcat_leaf) for every rendered pole, derived ONCE. The map reads the
@@ -17909,6 +18732,8 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         sample = _match(samples)
         run_url = _match(log_runs)
         timeline = _match(steps)
+        if p.get("non_pr_step_drill"):
+            sample = run_url = timeline = None
         # The timeline carries its own run URL; prefer the explicit --log-run, fall
         # back to the timeline's so the rendered run link always matches the run the
         # timeline + drill came from.
@@ -17928,7 +18753,7 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                 _dom_disp = (_coll_dom[:40].rsplit(" ", 1)[0] or _coll_dom[:39]) + "…"
             role += (f" (the check named `{check}`; its small `{_coll_step}` step below is "
                      f"not the bottleneck — the dominant step is `{_dom_disp}`)")
-        mag = _match(mags)
+        mag = None if p.get("non_pr_step_drill") else _match(mags)
         # Structural-track findings (OPT70–75) routed to THIS pole. The structural track
         # is rendered AS the pole, so join it back here — without this the finding (its
         # risk/guardrail/rollout) renders nowhere and the pole falsely reads as a
@@ -17960,14 +18785,51 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         # A pole whose leaf was DEMOTED off-category (`offcat_leaf`) is NOT a coverage gap —
         # a detector DID match its log, it just isn't the pole's dominant work — so it must
         # not pull an LLM gap-fill analysis (that path is for poles no detector recognized).
-        _catalog_covered = bool(structural_specific or data_driven
+        catalog_finding = _data_driven_for_pole(p, all_findings, include_modeled_step=True)
+        _catalog_covered = bool(structural_specific or catalog_finding
                                 or _opt79_pole_covers(opt79_pole) or opt82_pole)
+        detector_note = detector_step_notes.get(id(p), {})
+        # Rendered under this pole's own heading (below), never here: anything appended
+        # before the `## Long pole` line lands in the PREVIOUS section.
+        detector_note_lines: list[str] = []
+        if withheld := detector_note.get("detector_withheld_leaf"):
+            detector_note_lines += [
+                f"**Catalog detector:** {_flatten_cell(withheld.get('unit_label', ''))}", ""]
+        if observation := detector_note.get("detector_step_observation"):
+            for finding in all_findings:
+                if (finding.get("pattern") == observation
+                        and finding.get("workflow_file") == detector_note.get("workflow_file")
+                        and detector_note.get("job") in (finding.get("affected_jobs") or [])):
+                    detector_note_lines += [
+                        f"**Catalog observation — {observation}: {_flatten_cell(finding['title'])}**",
+                        "", _flatten_cell(finding["evidence"]),
+                        f"**Catalog fix recipe:** {_catalog_anchor(catalog_url, [finding])}", ""]
+                    break
+        if detector_note.get("detector_setup_io_observation"):
+            for finding in all_findings:
+                if (finding.get("pattern") == "OPT122"
+                        and finding.get("workflow_file") == detector_note.get("workflow_file")
+                        and detector_note.get("job") in (finding.get("affected_jobs") or [])):
+                    detector_note_lines += [
+                        "**Setup overlap observation — OPT122**", "",
+                        _flatten_cell(finding["evidence"]), "",
+                        *_hygiene_prompt("OPT122", finding["title"], [finding],
+                                         _catalog_anchor(catalog_url, [finding])),
+                    ]
+                    break
+        _lint_rule_observed = bool(
+            lint_rule_notes.get(id(p), {}).get("detector_lint_rule_observation"))
+        _catalog_covered = (_catalog_covered or bool(detector_note.get("detector_withheld_leaf"))
+                            or bool(detector_note.get("detector_step_observation"))
+                            or _lint_rule_observed)
         analysis_was_supplied = owner_key is not None and owner_key in analyses
         offered_analysis = analyses.get(owner_key) if analysis_was_supplied else None
         analysis = None
         decline_reason = ""
         if analysis_was_supplied:
-            if _agg:
+            if p.get("non_pr_step_drill"):
+                decline_reason = "non-PR step timings are descriptive only"
+            elif _agg:
                 decline_reason = "the pole is an aggregation gate with no analysis block"
             elif leaf is not None:
                 decline_reason = "a log detector already names the root cause"
@@ -17977,7 +18839,8 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
             elif not generic_structural and _catalog_leaf(offcat_leaf) is not None:
                 decline_reason = "a log detector matched a secondary off-category cause"
             elif not generic_structural and (
-                    _opt79_pole_covers(opt79_pole) or opt82_pole or data_driven):
+                    _opt79_pole_covers(opt79_pole) or opt82_pole or catalog_finding
+                    or _lint_rule_observed):
                 decline_reason = "a specific catalog finding already names the root cause"
             elif not isinstance(offered_analysis, dict):
                 decline_reason = "the analysis JSON is not an object"
@@ -18060,6 +18923,9 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         # crowned leaf's category and asserts it agrees with the pole's dominant_category.
         if leaf is not None:
             out += [_LEAF_CROWN_MARKER.format(fk=str(leaf.get("fix_key", ""))), ""]
+            if leaf.get("guarded_step") and leaf.get("guarded_reason"):
+                out += [f"**Guarded check:** {_safe_span(leaf['guarded_step'])}. "
+                        f"{_flatten_cell(leaf['guarded_reason'])}", ""]
         _bimodal_story = _bimodal_slow_mode_story(p) if i == 1 else ""
         if _bimodal_story:
             out += [f"_{_bimodal_story}_", ""]
@@ -18072,7 +18938,76 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         # advisory line it is plain prose rather than a `Claim` - and it feeds nothing
         # downstream (never the Bottom line, never a saving).
         out += _timing_spread_report_lines(p)
+        delay = p.get("start_delay")
+        if delay:
+            stages = delay["predecessors"]
+            offset = _clock(delay["median_start_offset_s"])
+            release = _clean_label(stages[-1]["job"])
+            out += [f"Started **{offset}** after the first job began (median). "
+                    f"This pole starts after `{release}` on the measured dependency path "
+                    f"({delay['sample_count']} of {delay['candidate_count']} sampled runs).", ""]
+            path = []
+            for stage in stages:
+                path.append(f"`{_clean_label(stage['job'])}` "
+                            f"({_clock(stage['median_duration_s'])})")
+                if stage["median_wait_after_s"]:
+                    path.append(f"queue/dispatch ({_clock(stage['median_wait_after_s'])})")
+            path.append(f"`{_clean_label(str(p.get('job') or ''))}`")
+            out += ["→ " + " → ".join(path), ""]
+            for stage in stages:
+                stage_steps = stage["timeline"].get("steps") or []
+                if stage_steps:
+                    # Step NAMES, like the pole's own waterfall: `_clean_label` is the
+                    # chokepoint for repo-controlled names. The nonce-bearing log wrapper
+                    # is for verbatim log lines and would make the render nondeterministic.
+                    out += [f"- `{_clean_label(stage['job'])}` steps:", "```text",
+                            " → ".join(f"{_clean_label(str(step['name']))} "
+                                       f"({_clock(step['dur_s'])})"
+                                       for step in stage_steps), "```", ""]
+            out.append("")
+            for lever, stage, finding in predecessor_levers.get(id(p), []):
+                pattern = lever["pattern"]
+                label = f"[{pattern}]({_catalog_anchor(catalog_url, [finding])})"
+                out += [f"- {label} {_predecessor_lever_name(lever, stage, finding)}: "
+                        f"up to **{_clock(lever['ceiling_s'])}** on the sampled dependency "
+                        "path. Benchmark against competing checks and replacement work "
+                        "before crediting a saving."]
+                saving = _num(finding.get("runner_min_saving")) or 0
+                extra = _num(_as_dict(finding.get("opt21_edge_sizing")).get(
+                    "extra_runner_min_per_run")) or 0
+                ceiling = _num(finding.get("opt13_runner_min_ceiling")) or 0
+                if saving > 0:
+                    runner_effect = f"runner-minute saving: {_fmt_runner_min(saving)}"
+                elif extra > 0:
+                    runner_effect = f"up to +{extra:g} runner-minutes per run (added cost)"
+                elif ceiling > 0:
+                    runner_effect = ("runner-minute saving: at most "
+                                     f"{_fmt_runner_min(ceiling)} (uncredited ceiling)")
+                elif finding.get("runner_min_no_effect_reason"):
+                    reason = _flatten_cell(finding["runner_min_no_effect_reason"])
+                    runner_effect = f"no runner-minute change ({reason})"
+                else:
+                    reason = _flatten_cell(finding.get("runner_min_unsized_reason")
+                                           or "replacement work was not benchmarked")
+                    runner_effect = f"runner-minute saving: unsized ({reason})"
+                out += [f"  **Runner minutes:** {runner_effect}.",
+                        f"  **Where:** {_occ_loc(finding)}"]
+                if _also_card_holds(also_lines, pattern, _occ_loc(finding)):
+                    out.append(f"  Agent prompt: see the {pattern} card in Also noticed.")
+            if predecessor_levers.get(id(p)):
+                out.append("")
         out += _shard_floor_report_lines(p)
+        out += detector_note_lines
+        _lint_rule = lint_rule_notes.get(id(p), {})
+        if _lint_rule.get("detector_lint_rule_observation"):
+            for finding in all_findings:
+                if (finding.get("pattern") == "OPT123"
+                        and finding.get("workflow_file") == _lint_rule.get("workflow_file")
+                        and _lint_rule.get("job") in (finding.get("affected_jobs") or [])):
+                    out += ["**Catalog observation - OPT123**", "",
+                            _flatten_cell(finding["evidence"]),
+                            f"**Catalog fix recipe:** {_catalog_anchor(catalog_url, [finding])}", ""]
+                    break
         if _agg:
             # AGGREGATION GATE (issue #1): the section ENDS at the honest pointer. No
             # per-step drill and no "capture timing, then optimize this step" agent prompt
@@ -18148,6 +19083,11 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                                                  for f in data_driven})),
                                             opt79_present=bool(_opt79_pole_covers(opt79_pole)),
                                             opt82_present=bool(opt82_pole),
+                                            opt123_present=_lint_rule_observed,
+                                            # The same predicate that declines --analysis.
+                                            offcategory_present=(
+                                                not generic_structural
+                                                and _catalog_leaf(offcat_leaf) is not None),
                                             steps_overlap=_pole_steps_overlap(
                                                 p, doc)),
                 "```", ""]
@@ -18280,19 +19220,34 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         # Prompt: an LLM-authored, log-tailored one when the gap was filled; otherwise
         # the matched-cause prompt, or the generic dominant-step prompt.
         if analysis and str(analysis.get("prompt", "")).strip():
-            out += [_llm_agent_prompt(analysis["prompt"], p), ""]
+            prompt = _llm_agent_prompt(analysis["prompt"], p)
         else:
             _prompt_pole = dict(p)
             _volume = _as_dict(doc.get("per_workflow_monthly_volume")).get(
                 str(p.get("workflow_file") or ""))
             if isinstance(_volume, int) and not isinstance(_volume, bool):
                 _prompt_pole["workflow_runs_30d"] = _volume
-            out += [_build_agent_prompt(
+            prompt = _build_agent_prompt(
                 leaf, _prompt_pole, floor_pool, run_url, repo, doc.get("commit_sha"),
                 wf_gate.get(str(p.get("workflow_file", "")), 0), npop, timeline,
                 structural=structural, data_driven=data_driven, cs=cs,
                 cross_run_rendered=cross_run_rendered, opt79=opt79_pole,
-                opt82=opt82_pole), ""]
+                opt82=opt82_pole,
+                opt123=_lint_rule_observed)
+        if (_lint_rule.get("detector_lint_rule_profile_missing")
+                and not _lint_rule.get("detector_lint_rule_observation")):
+            before_end, fence, after_end = prompt.rpartition("\n```")
+            if fence:
+                hint = ("Use Oxlint --debug timings --format default on the existing "
+                        "invocation to collect rule work. On GitHub Actions Oxlint otherwise "
+                        "picks its github formatter, which prints no timing table. Use a "
+                        "one-thread diagnostic run for a step-time comparison."
+                        if _lint_rule["detector_lint_rule_profile_missing"] == "oxlint" else
+                        "Set TIMING=1 on the existing ESLint invocation to collect rule timings.")
+                prompt = (before_end + "\n- " + hint
+                          + " Keep the file set and enabled rules. Remeasure the step before "
+                          "claiming a saving." + fence + after_end)
+        out += [prompt, ""]
         # A leaf demoted off-category (issue #16) is kept as a labelled secondary
         # observation below the prompt — never a silent drop of a real (if minority) finding.
         if offcat_leaf is not None:
@@ -18458,7 +19413,7 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                "step, expand it, and search (Ctrl-F) for the verbatim strings the "
                "Audit line lists — GitHub anchors to the step, not an exact log line._")
     out += _starsling_footer()
-    return _strip_emdashes("\n".join(out))
+    return _strip_emdashes(_add_team_lines("\n".join(out)))
 
 
 # --------------------------------------------------------------------------- #
@@ -18733,7 +19688,7 @@ def _gap_poles(doc: dict[str, Any],
     def _catalog_covers(pole: dict[str, Any]) -> bool:
         return bool(_specific_structural(_structural_for_pole(
                         pole, findings, (doc.get("pr_critical_path") or {}).get("checks")))
-                    or _data_driven_for_pole(pole, findings)
+                    or _data_driven_for_pole(pole, findings, include_modeled_step=True)
                     or _opt79_pole_covers(_opt79_pole_for(pole, findings))
                     or _opt82_pole_for(pole, findings))
 
@@ -18757,7 +19712,9 @@ def _gap_poles(doc: dict[str, Any],
                 if "=" in key:
                     continue  # an un-bindable key (summary flags it) — never borrow
                 log_text = logs.get(key)
-                if (not log_text
+                if (not log_text or entry.get("detector_withheld_leaf")
+                        or entry.get("detector_step_observation")
+                        or entry.get("detector_lint_rule_observation")
                         or _catalog_leaf(_parse_log(
                             log_text, _iso,
                             job_duration_s=_num(entry.get("duration_s")))) is not None):

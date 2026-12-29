@@ -13,12 +13,20 @@ maintainer-side capture/promotion detail.
 
 ## 4a. LLM gap-fill (mandatory when present)
 
+For a progress update, name the check and say what you are reading. Use
+"Looking at the CI / test check's log to see where its time goes." Substitute
+the actual check name.
+
 A drilled pole whose log matched **no catalog detector** (or only OPT75/OPT71) renders a
 coverage-gap note (the unfilled marker is "no drill-down available") and would
 otherwise dead-end — a *product failure*: the user came for a breakdown + a fix,
 not a shrug. So **you (the agent running the skill) fill the gap**: for each such
 pole, read its captured log (`data_bundle.logs[].file` under `logs_dir`) and the
-step timeline, work out what is actually eating the dominant step's time, and write
+step timeline. When that timeline lists `predecessors`, read each stage's
+timeline and any named `file` under the same `logs_dir`. Those logs are sampled
+upstream evidence, and a missing file means only the step timeline was available.
+Use them to explain what delayed the pole's start, as distinct from time spent in
+its own steps. Work out what is eating the dominant step's time, and write
 an analysis JSON `{cause, breakdown:[[label,detail],…], evidence:[verbatim log
 lines], prompt}`. Then re-render passing it as `--analysis KEY=PATH` (KEY keyed like
 `--log`). It renders as a clearly-labelled **🤖 LLM root-cause analysis** + a

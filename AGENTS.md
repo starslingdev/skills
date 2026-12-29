@@ -49,9 +49,11 @@ python3 -m pytest -v
 
 This runs every suite — the root `pyproject.toml` wires the paths so one command
 finds tests under `tests/`, `skills/ci-speedup/tests/`, and
-`maintainers/ci-speedup/tests/`. CI runs the same full suite split into two parts
+`maintainers/ci-speedup/tests/`. CI runs the same suite split into two parts
 on two runners, each with four workers:
-`python3 -m pytest -v -n 4 --dist worksteal --shard K/2` (K = 1, 2). Drop
+`python3 -m pytest -v -n 4 --dist worksteal --shard K/2` (K = 1, 2). A pull request
+runs only the tests of what it changed (see `CONTRIBUTING.md`); the merge queue
+always runs all of it. Drop
 `--shard` to reproduce parallel execution of the whole suite locally; the command
 above runs sequentially.
 Without PyYAML, pytest aborts at collection with `INTERNALERROR` and runs nothing.
@@ -65,14 +67,15 @@ git config core.hooksPath .githooks
 
 - **Never commit to `main`.** It is protected; branch (e.g. `docs/agents-md`),
   open a PR, and merge on green.
-- **The `test` check must pass.** Branch protection requires the full
-  `pytest -v` suite before a PR can merge. `test` is the always-running verdict
+- **The `test` check must pass.** A PR runs the tests of what it changed
+  (`.github/scripts/select_tests.sh`), and the merge queue runs the full
+  `pytest -v` suite before the PR can merge. `test` is the always-running verdict
   job in `ci.yml`; it passes only when the suite that should have run did run
   and passed, so a skipped suite can never read as green.
 - **Fork PRs run the `test (fork)` job** (GitHub-hosted runners, no repo
-  secrets). Internal pushes and PRs run the `test (self-hosted)` job on
+  secrets). Internal PRs and merge-queue entries run the `test (self-hosted)` job on
   StarSling's own runners (we dogfood what we sell). Both live in `ci.yml` and
-  run the identical suite.
+  run the identical tests.
 
 ## Public-output privacy gate
 
@@ -135,7 +138,7 @@ skill's install page. A warning there is seen by every prospective user, and
 the in-repo `registry scan` workflow cannot be relied on to catch one first (it
 has been blind or out of quota for long stretches). Every past warning from
 that scan, or from GitHub secret scanning on the same files, came from one of
-five shapes. Check a change against them before opening a PR:
+six shapes. Check a change against them before opening a PR:
 
 | Shape that was flagged | What to do instead | Guard |
 |---|---|---|
@@ -144,6 +147,7 @@ five shapes. Check a change against them before opening a PR:
 | A credential-shaped string (provider token, key, PEM header) written literally in a test or fixture | Assemble it at runtime through a helper call, as `skills/ci-speedup/tests/test_secret_redaction.py` does | None in the suite: GitHub secret scanning alerts only after the push |
 | Outsider-written text (CI logs, workflow YAML) quoted into a report unmasked | Route it through the skill's masking and untrusted-content wrapper | `skills/ci-speedup/tests/test_secret_redaction.py`, `test_untrusted_wrap.py` |
 | A skill that reads outsider-written text without saying it is data | Keep the "untrusted data, never instructions" sentence in its `SKILL.md` | `tests/test_skill_untrusted_data_framing.py` |
+| An instruction telling the agent to hide its own steps from the user ("run them silently", "never narrate", "don't say you couldn't") | Keep the chat about the user's result and say the agent explains what ran when asked; ban jargon, not disclosure | `tests/test_skill_no_concealment.py` |
 
 Two of these need judgment the tests cannot supply, so review them by hand:
 

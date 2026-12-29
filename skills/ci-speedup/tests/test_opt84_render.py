@@ -37,6 +37,7 @@ _HELD_BACK = {
     "working_directory_unknown",
     "type_aware_lint_scan_missing", "type_aware_config_reader_failed",
     "install_layout_unreadable",
+    "python_config_unreadable",
 }
 # Decided before any candidate step is chosen: listed with the job, no step.
 _POLE_LEVEL = {
@@ -61,6 +62,8 @@ def _tool(row, fit="drop-in", reasons=None):
                    ["time npx eslint .", "time npx --yes oxlint@1.0.0 ."]),
         "tsc": ("tsc --noEmit", "tsc", "typescript@^7",
                 ["time npx tsc --noEmit", "time npx --yes -p typescript@7 tsc --noEmit"]),
+        "test": ("vitest run", "Vitest / Jest", "bun test",
+                 ["time npx vitest run", "time bun test"]),
     }[row]
     return {"row": row, "leaf_command": leaf, "source_tool": src, "target": tgt,
             "fit": fit, "fit_reasons": list(reasons or []),
@@ -109,6 +112,7 @@ def _finding(tools=None, fid="f84"):
                               for t in tools) else "MEDIUM",
         "guardrail": "g", "rollout": "r", "workflow_file": _WF,
         "affected_jobs": ["Lint"], "wall_clock_p50_s": None, "runner_min_saving": None,
+        "runner_min_unsized_reason": "the 30-day workflow run count is unavailable",
         "tool_swap": {
             "kind": "opt84_tool_swap", "job": "Lint", "yaml_job": "lint",
             "workflow_file": _WF, "pole_check": "Lint", "job_p50_s": 162.0,
@@ -522,6 +526,8 @@ def test_verifier_floors_rows_fits_and_categories_equal_the_engines():
     assert vr._VR_OPT84_MIN_SHARE == cr._OPT84_MIN_SHARE
     assert vr._VR_OPT84_ROWS == set(cr._OPT84_TABLE)
     assert vr._VR_OPT84_CATEGORIES == cr._OPT84_CATEGORIES
+    assert vr._VR_OPT84_TEST_CATEGORY == cr._OPT84_TEST_CATEGORY
+    assert vr._VR_OPT84_TEST_MIN_SHARE == cr._OPT84_TEST_MIN_SHARE
     fits = _engine_fit_vocabulary()
     assert fits == {"drop-in", "dual-run", "deferred_to_opt82"}, fits
     assert vr._VR_OPT84_FITS == fits
@@ -570,6 +576,92 @@ def test_verifier_passes_an_honest_card(tmp_path):
     doc, report = _doc_and_report()
     c = _check(tmp_path, doc, report)
     assert c.ok, c.detail
+
+
+def test_test_runner_card_keeps_runtime_coverage_and_state_rails(tmp_path):
+    tool = _tool("test", "dual-run", ["Bun changes the runtime under test"])
+    f = _finding([tool])
+    f.update(severity="HIGH", risk="HIGH")
+    f["tool_swap"].update(category="test", command="vitest run")
+    doc, report = _doc_and_report(f)
+    doc["pr_critical_path"]["poles"][0]["steps"][1]["category"] = "test"
+    assert "changes both the runner and the runtime under test" in report
+    assert "file counts, test counts, skips and failures" in report
+    assert "reset state after every file" in report
+    assert "randomize file order" in report
+    assert _check(tmp_path, doc, report).ok
+    broken = report.replace("reset state after every file", "reuse module state")
+    c = _check(tmp_path, doc, broken)
+    assert not c.ok and "missing coverage or state guardrails" in c.detail
+
+
+@pytest.mark.parametrize("leaf", [
+    "jest --watch", "npx vitest", "vitest bench --run", "jest --clearCache",
+    "vitest run -w", "npx jest --listTests"])
+def test_test_runner_row_on_a_command_that_runs_no_suite_fails(tmp_path, leaf):
+    tool = _tool("test", "dual-run", ["Bun changes the runtime under test"])
+    tool["leaf_command"] = leaf
+    f = _finding([tool])
+    f.update(severity="HIGH", risk="HIGH")
+    f["tool_swap"].update(category="test", command=leaf)
+    doc, report = _doc_and_report(f)
+    doc["pr_critical_path"]["poles"][0]["steps"][1]["category"] = "test"
+    c = _check(tmp_path, doc, report)
+    assert not c.ok and "runs no single pass of the suite" in c.detail, c.detail
+
+
+@pytest.mark.parametrize("leaf", [
+    "npx vitest run", "vitest --run --watch=false", "jest --ci --watchAll=false",
+    "jest -w 2"])
+def test_test_runner_row_on_one_pass_of_the_suite_passes(tmp_path, leaf):
+    tool = _tool("test", "dual-run", ["Bun changes the runtime under test"])
+    tool["leaf_command"] = leaf
+    f = _finding([tool])
+    f.update(severity="HIGH", risk="HIGH")
+    f["tool_swap"].update(category="test", command=leaf)
+    doc, report = _doc_and_report(f)
+    doc["pr_critical_path"]["poles"][0]["steps"][1]["category"] = "test"
+    c = _check(tmp_path, doc, report)
+    assert c.ok, c.detail
+
+
+def test_verifier_test_runner_no_suite_flags_equal_the_engines():
+    assert vr._VR_OPT84_TEST_WATCH_FLAGS == cr._OPT84_TEST_WATCH_FLAGS
+    assert vr._VR_OPT84_TEST_NO_RUN_FLAGS == cr._OPT84_TEST_NO_RUN_FLAGS
+    assert vr._VR_OPT84_VITEST_NO_RUN_COMMANDS == cr._OPT84_VITEST_NO_RUN_COMMANDS
+    assert set(cr._OPT84_TABLE["test"]["binaries"]) == {"vitest", "jest"}
+    assert set(cr._OPT84_TABLE["test"]["binaries"]["vitest"]) == {"run", "--run"}
+
+
+def test_opt84_caps_detailed_held_back_steps():
+    doc = {"opt84_step_verdicts": [
+        {"workflow_file": _WF, "job": "Lint", "step": f"Check {index}",
+         "gate": "tsc_emits_not_in_v1"} for index in range(7)
+    ]}
+    line = bp._withheld_candidates_line(
+        doc, bp._OPT84_WITHHELD_DOC_KEY, "candidate long pole step(s)")
+    assert "and 2 more" in line
+    assert "Check 4" in line and "Check 5" not in line
+
+
+def test_opt84_verifier_rejects_a_missing_runner_minute_line(tmp_path):
+    doc, report = _doc_and_report()
+    stripped = "\n".join(line for line in report.splitlines() if "runner-minute saving:" not in line)
+    c = _check(tmp_path, doc, stripped)
+    assert not c.ok and "runner-minute" in c.detail
+
+
+def test_opt84_verifier_rejects_a_ceiling_from_the_wrong_monthly_count(tmp_path):
+    f = _finding()
+    f.pop("runner_min_unsized_reason")
+    f["tool_swap"]["workflow_runs_30d"] = 10
+    f["runner_min_saving_ceiling"] = 8.7
+    doc, report = _doc_and_report(f)
+    doc["per_workflow_monthly_volume"] = {_WF: 10}
+    assert _check(tmp_path, doc, report).ok
+    doc["per_workflow_monthly_volume"] = {_WF: 20}
+    check = _check(tmp_path, doc, report)
+    assert not check.ok and "different 30-day workflow count" in check.detail
 
 
 def test_verifier_passes_a_deferred_tool_with_its_opt82_finding(tmp_path):
@@ -832,7 +924,7 @@ def test_opt82_prompt_points_its_native_option_at_opt84_not_the_deleted_opt14_co
 # ---- the step's category: scan or build, and the pole's own -------------------
 
 @pytest.mark.parametrize("ts_cat,pole_cat,needle", [
-    ("test", "test", "category 'test' is not one of"),
+    ("test", "test", "a test runner swap must be the only row on a test step"),
     ("build", "scan", "category 'build' != the pole step's 'scan'"),
     (None, "scan", "category None is not one of"),
 ], ids=["not-scan-or-build", "not-the-poles", "missing"])
@@ -1088,7 +1180,7 @@ def test_scan_gates_hold_back_in_plain_english_on_both_sides():
     for g, want in _SCAN_GATE_PHRASES.items():
         assert bp._OPT84_WITHHOLD_PHRASES[g] == want, g
         assert vr._VR_OPT84_WITHHOLD_PHRASES[g] == want, g
-    assert len(bp._OPT84_WITHHOLD_PHRASES) == len(vr._VR_OPT84_HELD_BACK_GATES) == 19
+    assert len(bp._OPT84_WITHHOLD_PHRASES) == len(vr._VR_OPT84_HELD_BACK_GATES) == 20
 
 
 def test_step_gates_are_every_held_back_gate_but_the_pole_level_ones():

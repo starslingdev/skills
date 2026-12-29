@@ -26,7 +26,7 @@ _ROOT = Path(__file__).resolve().parents[3]
 _SKILL = _ROOT / "skills" / "ci-speedup"
 sys.path.insert(0, str(_SKILL / "scripts"))
 from installed_skill import (  # noqa: E402
-    MANIFEST_FILES, MANIFEST_NAME, inventory_path,
+    MANIFEST_FILES, MANIFEST_NAME, inventory_entry, inventory_path,
 )
 
 
@@ -42,7 +42,10 @@ def _generated_inventory() -> str:
         path = _ROOT / name
         relative = PurePosixPath(path.relative_to(_SKILL).as_posix())
         if inventory_path(relative) and (path.is_symlink() or path.is_file()):
-            names.add(relative.as_posix())
+            entry = inventory_entry(relative)
+            if entry.endswith("/") and path.is_symlink():
+                raise ValueError(f"pattern inventory cannot contain a symlink: {relative}")
+            names.add(entry)
     return json.dumps({MANIFEST_FILES: sorted(names)}, indent=2) + "\n"
 
 

@@ -1,10 +1,11 @@
 # starslingdev/skills
 
-Public Claude Code skills from StarSling. The repo ships four skills, each in
+Public Claude Code skills from StarSling. The repo ships five skills, each in
 its own self-contained directory under `skills/`: `ci-speedup` (measured
 speed / runner-minute waste), `ci-score` (configuration best practices),
-`ci-secure` (the ten critical CI/CD attack vectors), and `sling` (live
-single-run questions, routed between the `sling` and `gh` CLIs).
+`ci-secure` (the ten critical CI/CD attack vectors), `ci-wrapped` (a
+shareable page of an org's CI year and its busiest repo, read from the GitHub API), and `sling`
+(live single-run questions, routed between the `sling` and `gh` CLIs).
 
 The first three audit a local checkout offline and ship deterministic Python
 engines. `sling` is deliberately different: it is prose plus a routing
@@ -27,6 +28,8 @@ skills/
     references/                     # the pattern catalog + methodology docs
     evals/                          # eval cases
     tests/                          # oracle tests + verify_report.py invariants
+  ci-wrapped/                       # skill: an org's CI year and its busiest repo: card, story, report
+                                    #   (stdlib engine in scripts/, tests/)
   sling/                            # skill: live run/job questions (prose only:
                                     #   SKILL.md, references/, evals/, tests/)
 docs/methodology.md                 # public front-door methodology (links into the skill)
@@ -42,7 +45,7 @@ maintainers/                        # maintainer-only loop infra, OUTSIDE the in
     tests/                          # tests for the above
 tests/                              # repo-level guard (install-surface invariant)
 pyproject.toml                      # pytest config; testpaths span the skill + maintainers/
-.github/workflows/ci.yml            # runs `pytest -v` on push / PR to main (ubuntu-latest)
+.github/workflows/ci.yml            # full suite in the merge queue; a PR runs the tests of what it changed
 ```
 
 ## Working in this repo
@@ -75,9 +78,10 @@ These rules apply to EVERY shipped skill — `ci-speedup`, `ci-score`,
 - **Tests.** From the repo root, `python3 -m pytest -v` runs every suite (the
   root `pyproject.toml` wires the paths). The suite needs pytest **and PyYAML** —
   `pip install -e ".[dev]"` installs both; without yaml, pytest aborts at
-  collection with `INTERNALERROR` and no test runs. CI runs the same full suite split into two
+  collection with `INTERNALERROR` and no test runs. CI runs the same suite split into two
   parts on two runners, four workers each
-  (`python3 -m pytest -v -n 4 --dist worksteal --shard K/2`); the
+  (`python3 -m pytest -v -n 4 --dist worksteal --shard K/2`), in full in the
+  merge queue and only the tests of what changed on a PR (`CONTRIBUTING.md`); the
   `.githooks/pre-commit` hook runs it locally (`git config core.hooksPath
   .githooks`).
 
@@ -102,7 +106,7 @@ captured log before sharing it externally if your workflow names are sensitive.
 
 ## Registry-scanner triggers
 
-Before changing anything under `skills/`, check it against the five shapes the
+Before changing anything under `skills/`, check it against the six shapes the
 registry security scan has flagged before; the table and the two hand-review
 rules live in AGENTS.md, section "Registry-scanner triggers".
 
@@ -150,6 +154,7 @@ agents away from the tree while they are populated. Only the human-reviewed PR t
 - Never `git add -A` / `git add .`. Stage only the files you touched this
   session, by explicit path — a bulk add sweeps in unrelated or generated files.
 - Never commit to `main` directly. `main` is protected; branch protection
-  requires the `test` check (full `pytest -v`) to pass — open a PR.
+  requires the `test` check to pass (the tests of what the PR changed, then the
+  full `pytest -v` in the merge queue) — open a PR.
 - Never commit `.ci-speedup-gaps/`, `.ci-speedup-loop/`, or `.ci-speedup-dogfood/`
   (gitignored, maintainer-local, may contain secrets; unrecoverable if deleted).

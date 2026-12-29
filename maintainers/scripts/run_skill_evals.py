@@ -19,7 +19,7 @@ For each run:
                 empty temp dir and prints KEY=VALUE lines for the session env;
   2. run      - one headless `claude -p` session against that dir, with a copy
                 of the skill (minus its answer key) mounted by `--plugin-dir`;
-  3. collect  - tool calls, transcript, last message, and the files the
+  3. collect  - tool calls, transcript, last message, the close menu, and files the
                 session wrote (in the sandbox, its TMPDIR, or at an absolute
                 `.md` path a Bash command named or a Write/Edit targeted);
   4. check    - each check's regex against the record it names.
@@ -55,15 +55,40 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_REPO = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(_REPO / ".github" / "scripts"),
+                str(_REPO / "skills" / "ci-speedup" / "scripts")]
+from check_public_output import _NAME, _canonical, scan_text  # noqa: E402
+from secret_redaction import redact_secrets  # noqa: E402
 import eval_reading  # noqa: E402  (reading accounting lives in its own module)
 
-_REPO = Path(__file__).resolve().parents[2]
 _RESULTS = _REPO / "skill-eval-results"
 _LOGS = _REPO / "skill-eval-logs"
 _SHIM = Path(__file__).resolve().parent / "eval_gh_shim.py"
-_CHECK_TYPES = ("tool_used", "trace", "files", "last_message", "reading")
+_CHECK_TYPES = ("tool_used", "trace", "files", "last_message", "close_menu", "reading",
+                "checkout")
 _MAX_FILE = 4 * 1024 * 1024
+_FINAL_MESSAGE_LIMIT = 8192  # characters, after masking
+_PEM_KEY_BLOCK = re.compile(r"(?s)-----BEGIN ([A-Z ]*PRIVATE KEY)-----.*?(?:-----END \1-----|\Z)")
+_ENV_CREDENTIALS = ("ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN")
+# Credential shapes the shared report masking (secret_redaction) has no entry for,
+# or masks only in part (an Anthropic key's tail after its first `-` or `_`). Kept here
+# so the report-side table, twinned byte-for-byte in verify_report.py, is unchanged.
+_FINAL_MESSAGE_SECRETS = (
+    ("llm-api-key", re.compile(r"\bsk-[A-Za-z0-9][A-Za-z0-9_-]{19,}")),
+    ("gitlab-token",
+     re.compile(r"\bgl(?:pat|ptt|dt|rt|cbt|imt|oas|soat|ft|agent)-[A-Za-z0-9_-]{20,}")),
+    ("stripe-key", re.compile(r"\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}")),
+    ("huggingface-token", re.compile(r"\bhf_[A-Za-z0-9]{30,}")),
+)
+_URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@")
+# Home directories name the person and usually the checkout. Any path under one goes.
+_HOME_PATH = re.compile(r"(?<![\w.-])(?:/(?:Users|home|root)(?=[/\\\s]|$)|[A-Za-z]:\\Users\\)"
+                        r"[^\s`'\"<>()\[\]]*")
+# Repository references outside the public-output gate's URL and `#N` shapes, in the
+# forms a session types: `gh api repos/<o>/<r>/...`, `-R <o>/<r>`, `--repo[=]<o>/<r>`.
+_COMMAND_REPO = re.compile(rf"(?i)(?:(?<![\w.-])repos/|(?<![\w-])(?:-R|--repo)(?:\s+|=))"
+                           rf"(?P<repo>{_NAME}/{_NAME})")
 _MAX_JOBS = 5  # sessions at once by default; each is one `claude -p` process
 # `gate` entries run by default (the per-PR regression check); `measure`
 # entries exist to measure (a before/after, the baseline) and run on request.
@@ -175,6 +200,49 @@ def last_message(evs: list[dict]) -> str:
     return "\n".join(texts)
 
 
+_LIST_ITEM = re.compile(r"^[ \t]*(?:[-*+][ \t]+|\d+[.)][ \t]+)([^\n]+)$")
+
+
+def _plain_menu(final: str) -> str:
+    """The last list block of the final message: the options, not the findings above."""
+    blocks, block = [], []
+    for line in final.splitlines():
+        item = _LIST_ITEM.match(line)
+        if item:
+            block.append(item.group(1))
+        elif line.strip():
+            if block:
+                blocks.append(block)
+            block = []
+    if block:
+        blocks.append(block)
+    return "\n".join(f"{i}. {option}" for i, option in enumerate(blocks[-1], 1)) if blocks else ""
+
+
+def close_menu(evs: list[dict], final: str) -> str:
+    """The menu the user was last shown: the latest structured question that did
+    not fail, unless the final message comes after it and lists its own options
+    (the skill's fallback when the question tool fails or is absent)."""
+    failed = {c.get("tool_use_id") for ev in evs for c in _content(ev)
+              if c.get("type") == "tool_result" and c.get("is_error")}
+    ask, ask_at, text_at = None, -1, -1
+    for i, ev in enumerate(evs):
+        for content in _content(ev):
+            if ev.get("type") == "assistant" and content.get("type") == "text":
+                text_at = i
+            elif (content.get("type") == "tool_use" and content.get("name") == "AskUserQuestion"
+                  and content.get("id") not in failed):
+                ask, ask_at = content, i
+    plain = _plain_menu(final)
+    if ask is None or (text_at > ask_at and plain):
+        return plain
+    questions = (ask.get("input") or {}).get("questions", [])
+    if len(questions) != 1:
+        return ""
+    return "\n".join(f"{i}. {option.get('label', '')}"
+                     for i, option in enumerate(questions[0].get("options", []), 1))
+
+
 def _files(roots: list[Path]) -> list[Path]:
     return [p for r in roots if r.is_dir() for p in sorted(r.rglob("*"))
             if p.is_file() and not p.is_symlink() and ".git" not in p.relative_to(r).parts]
@@ -182,6 +250,22 @@ def _files(roots: list[Path]) -> list[Path]:
 
 def snapshot(roots: list[Path]) -> dict[str, str]:
     return {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in _files(roots)}
+
+
+def checkout_changes(root: Path, before: dict) -> str:
+    """One line per file under `root`, the session's checkout (`.git` aside),
+    that the session created, changed or deleted: `<created|changed|deleted>
+    <path relative to root>`, sorted by path. Read from before/after hashes,
+    not from the tool calls, so an edit made any way at all (a Python write,
+    `tee`, `cp`, a delete) is seen."""
+    now = snapshot([root])
+    prefix = str(root) + os.sep
+    was = {k: v for k, v in before.items() if k.startswith(prefix)}
+    lines = [("created" if k not in was else "changed", k) for k, v in now.items()
+             if was.get(k) != v]
+    lines += [("deleted", k) for k in was if k not in now]
+    return "\n".join(f"{kind} {Path(k).relative_to(root).as_posix()}"
+                     for kind, k in sorted(lines, key=lambda kv: kv[1]))
 
 
 def files_written(roots: list[Path], before: dict, calls: list[str], since: float) -> str:
@@ -221,7 +305,7 @@ def required_files(files: str, files_require: str) -> list[tuple[str, str]]:
 
 def apply_checks(checks: list[dict], rec: dict,
                  files_require: str | None = None) -> list[tuple[str, bool, str]]:
-    """(name, passed, detail) per check. `rec` holds the four records.
+    """(name, passed, detail) per check. `rec` holds the session's records.
     `files_require` (an entry field) names, as a regex, the file a `files`
     check reads, and the check then reads only that file: when none is
     collected, or one is empty, a `files` check is a harness error, so scratch
@@ -301,6 +385,32 @@ def run_session(prompt: str, cwd: Path, plugins: list[Path], env: dict,
     return r.stdout, evs
 
 
+def _public_final_message(text: str, env: dict, repos: frozenset[str]) -> str:
+    """Keep usable closing text without copying credentials into result artifacts."""
+    credentials = {env[key] for key in _ENV_CREDENTIALS if env.get(key)}
+    for value in sorted(credentials, key=len, reverse=True):
+        text = text.replace(value, "[REDACTED:credential]")
+    # Log evidence is usually one line. A final reply can contain the whole key.
+    text = _PEM_KEY_BLOCK.sub("[REDACTED:private-key]", text)
+    for kind, pattern in _FINAL_MESSAGE_SECRETS:
+        text = pattern.sub(f"[REDACTED:{kind}]", text)
+    text = redact_secrets(_URL_USERINFO.sub(r"\1[REDACTED:credential]@", text))
+    home = env.get("HOME", "").rstrip("/")
+    if home.count("/") >= 2:  # a bare `/srv` would mangle every path that starts there
+        text = text.replace(home, "[REDACTED:path]")
+    text = _HOME_PATH.sub("[REDACTED:path]", text)
+    allowed = {"starslingdev/skills", *repos}
+    blocked = {finding.line for finding in scan_text(
+        text, source="final_message", target="starslingdev/skills", allowed=repos)}
+    blocked.update(i for i, line in enumerate(text.splitlines(), 1)
+                   if any(_canonical(m.group("repo")) not in allowed
+                          for m in _COMMAND_REPO.finditer(line)))
+    if blocked:
+        text = "".join("[REDACTED:repository-reference]\n" if i in blocked else line
+                       for i, line in enumerate(text.splitlines(keepends=True), 1))
+    return text[:_FINAL_MESSAGE_LIMIT]
+
+
 def run_entry(skill_dir: Path, entry: dict, run: int, args) -> dict:
     tmp = Path(tempfile.mkdtemp(prefix="skill-eval-"))
     sandbox, aux, tmpdir, mounts = (tmp / n for n in ("repo", "aux", "tmp", "plugins"))
@@ -313,26 +423,37 @@ def run_entry(skill_dir: Path, entry: dict, run: int, args) -> dict:
             src = skill_dir.parent / name
             plugins.append(Path(shutil.copytree(src, mounts / name, ignore=plugin_ignore)))
         extra["TMPDIR"] = str(tmpdir)
-        if extra.get("EVAL_GH_SHIM_REPO"):
+        signed_out = bool(extra.get("EVAL_GH_SIGNED_OUT"))
+        if extra.get("EVAL_GH_SHIM_REPO") or signed_out:
             real = shutil.which("gh", path=_env()["PATH"])
-            if not real:
+            if not real and not signed_out:
                 raise HarnessError("no real `gh` on PATH for the shim to delegate to")
             shim_dir = aux / "shim"
             shim_dir.mkdir()
             (shim_dir / "gh").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{_SHIM}" "$@"\n')
             (shim_dir / "gh").chmod(0o755)
-            extra.update(EVAL_GH_REAL=real, EVAL_GH_SCRIPTS=str(plugins[0] / "scripts"),
+            extra.update(EVAL_GH_REAL=real or "", EVAL_GH_SCRIPTS=str(plugins[0] / "scripts"),
                          PATH=f"{shim_dir}{os.pathsep}{_env()['PATH']}")
+        if signed_out:  # no token, and an empty gh config even for a gh found by path
+            (aux / "gh-config").mkdir()
+            extra["GH_CONFIG_DIR"] = str(aux / "gh-config")
         before, since = snapshot([sandbox, tmpdir]), time.time() - 1
-        stream, evs = run_session(entry["prompt"], sandbox, plugins, _env(extra),
+        env = _env(extra)
+        if signed_out:
+            for key in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
+                        "GITHUB_ENTERPRISE_TOKEN"):
+                env.pop(key, None)
+        stream, evs = run_session(entry["prompt"], sandbox, plugins, env,
                                   entry.get("max_turns", args.max_turns),
                                   entry.get("timeout", args.timeout),
                                   args.model)
         (tmp / "session.jsonl").write_text(stream)  # read with --keep
         calls = tool_calls(evs)
+        final = last_message(evs)
         rec = {"tool_used": calls, "trace": transcript(evs),
-               "last_message": last_message(evs),
+               "last_message": final, "close_menu": close_menu(evs, final),
                "files": files_written([sandbox, tmpdir], before, calls, since),
+               "checkout": checkout_changes(sandbox, before),
                "reading": eval_reading.summarize(evs, skill_dir.name,
                                                  eval_reading.reference_names(skill_dir),
                                                  time.time() - since - 1, str(plugins[0]))}
@@ -349,7 +470,10 @@ def run_entry(skill_dir: Path, entry: dict, run: int, args) -> dict:
             raise
         result =next((e for e in reversed(evs) if e.get("type") == "result"), {})
         usage = result.get("usage") or {}
+        repos = frozenset(repo.casefold() for repo in
+                          (entry.get("repo"), extra.get("EVAL_GH_SHIM_REPO")) if repo)
         out = {"id": entry.get("id"), "name": entry.get("name"), "run": run,
+               "final_message": _public_final_message(rec["last_message"], env, repos),
                "passed": all(ok for _, ok, _ in checks), "tool_calls": len(calls),
                "input_tokens": sum(usage.get(k) or 0 for k in (
                    "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")),

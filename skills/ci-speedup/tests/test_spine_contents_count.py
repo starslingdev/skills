@@ -76,3 +76,73 @@ def test_spine_count_phrase_for_the_runner_minute_reductions_entry():
     assert bp._spine_count_phrase(14, "-row cost spine") == (
         "12-row cost spine (+2 more runner-minute rows hidden)")
     assert bp._spine_count_phrase(5, "-row cost spine") == "5-row cost spine"
+
+
+def test_top_cost_rows_without_findings_appear_as_observed_spend(tmp_path):
+    doc = _render_ready_spine_doc(row_count=7)
+    covered = ".github/workflows/pipeline.yml"
+    doc["findings"] = [{"id": "covered", "pattern": "OPT48", "advisory": True,
+                        "workflow_file": covered, "affected_jobs": ["job-04"]}]
+    report = bp.render(doc)
+    appendix = report.split("## 🧹 Also noticed", 1)[1].split("\n## ", 1)[0]
+    observed = [line for line in appendix.splitlines() if "large and unexplained" in line]
+    assert len(observed) == 4
+    assert all(name in "\n".join(observed) for name in ("job-02", "job-03", "job-05", "job-06"))
+    assert all(name not in "\n".join(observed) for name in ("job-00", "job-01", "job-04"))
+    assert all("20.000" in line and "min/mo" in line for line in observed)
+    assert _load_verify_report().check_runner_minute_spine_contract(
+        report, _write(tmp_path, doc)).ok
+
+
+def _unexplained_jobs(report: str) -> set[str]:
+    appendix = report.split("## 🧹 Also noticed", 1)[1].split("\n## ", 1)[0]
+    return set(re.findall(r"▸ `([^`]+)` \([^)]*\): \*\*large and unexplained\*\*", appendix))
+
+
+def test_unexplained_spend_resolves_findings_named_by_yaml_job_key():
+    # Static findings name the YAML job KEY; cost rows carry the measured display
+    # name. A row whose job has a finding under its key is not unexplained.
+    doc = _render_ready_spine_doc(row_count=7)
+    wf = ".github/workflows/pipeline.yml"
+    doc["workflow_job_graph"] = {wf: {
+        "six": {"name": "job-06", "needs": []},
+        "legs": {"name": "${{ matrix.n }}-05", "needs": []},
+        "four": {"name": "job-04", "needs": []},
+    }}
+    doc["findings"] = [
+        {"id": "a", "pattern": "OPT33", "workflow_file": wf, "affected_jobs": ["six"]},
+        {"id": "b", "pattern": "OPT32", "workflow_file": wf, "affected_jobs": ["legs"]},
+    ]
+    assert _unexplained_jobs(bp.render(doc)) == {"job-02", "job-03", "job-04"}
+    # A finding naming a job the graph cannot resolve may be any unresolved row:
+    # those rows are no longer called unexplained. `job-04` resolves to `four`.
+    doc["findings"].append({"id": "c", "pattern": "OPT28", "workflow_file": wf,
+                            "affected_jobs": ["ghost"]})
+    assert _unexplained_jobs(bp.render(doc)) == {"job-04"}
+
+
+def test_unexplained_spend_skips_a_row_drilled_as_a_long_pole():
+    doc = _render_ready_spine_doc(row_count=7)
+    pole = doc["pr_critical_path"]["poles"][0]
+    pole["job"] = "job-03"
+    assert "job-03" not in _unexplained_jobs(bp.render(doc))
+
+
+def test_verifier_rejects_an_unexplained_row_that_has_a_finding(tmp_path):
+    doc = _render_ready_spine_doc(row_count=7)
+    wf = ".github/workflows/pipeline.yml"
+    doc["workflow_job_graph"] = {wf: {"six": {"name": "job-06", "needs": []}}}
+    doc["findings"] = [{"id": "a", "pattern": "OPT33", "workflow_file": wf,
+                        "affected_jobs": ["six"]}]
+    path = _write(tmp_path, doc)
+    report = bp.render(doc)
+    vr = _load_verify_report()
+    check = vr.check_unexplained_spend_rows(report, path)
+    assert check.ok and not check.skipped, check
+    line = next(l for l in report.splitlines() if "▸ `job-05`" in l)
+    # A covered row (finding on its YAML key), a row outside the top 5, and a
+    # minutes figure the cost table does not hold are each refused.
+    for forged in (line.replace("job-05", "job-06"), line.replace("job-05", "job-00"),
+                   line.replace("20.000", "21.000")):
+        assert not vr.check_unexplained_spend_rows(
+            report.replace(line, line + "\n" + forged), path).ok, forged

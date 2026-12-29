@@ -330,3 +330,63 @@ def test_a_runs_value_the_job_budget_cannot_hold_is_refused_before_any_session(j
                           capture_output=True, text=True, cwd=tmp_path)
     assert proc.returncode == 2, proc.stdout + proc.stderr
     assert "::error" in proc.stdout and "runs" in proc.stdout
+
+
+# A manual dispatch can name the one suite it needs, so a change to one skill
+# does not pay for agent sessions of the other. Schedules and pull requests carry
+# no inputs and keep their exact behaviour (both suites nightly; ci-secure on PRs).
+
+def test_the_dispatch_offers_a_skill_choice_that_defaults_to_both():
+    inputs = (_doc().get("on") or _doc()[True])["workflow_dispatch"]["inputs"]
+    skill = inputs["skill"]
+    assert skill["type"] == "choice"
+    assert skill["options"] == ["both", "ci-secure", "ci-speedup"]
+    assert skill.get("default") == "both"
+
+
+@pytest.mark.parametrize("job_id,other", [
+    ("evals", "ci-speedup"), ("ci-speedup-evals", "ci-secure")])
+def test_each_suite_skips_a_dispatch_that_selected_only_the_other(job_id, other):
+    cond = _squash(_job(job_id)["if"])
+    assert (f"(github.event_name == 'workflow_dispatch' && inputs.skill != '{other}')"
+            in cond), cond
+    assert "github.event_name == 'schedule'" in cond
+
+
+@pytest.mark.parametrize("event,skill,result,speedup,expected", [
+    # Only ci-speedup selected: ci-secure's deliberate skip is not a failure ...
+    ("workflow_dispatch", "ci-speedup", "skipped", "success", 0),
+    # ... but the selected suite must still really pass.
+    ("workflow_dispatch", "ci-speedup", "skipped", "failure", 1),
+    ("workflow_dispatch", "ci-speedup", "skipped", "skipped", 1),
+    ("workflow_dispatch", "ci-speedup", "skipped", "cancelled", 1),
+    # Only ci-secure selected, mirrored.
+    ("workflow_dispatch", "ci-secure", "success", "skipped", 0),
+    ("workflow_dispatch", "ci-secure", "failure", "skipped", 1),
+    ("workflow_dispatch", "ci-secure", "skipped", "skipped", 1),
+    # both (and the empty value a schedule carries) still needs both suites green.
+    ("workflow_dispatch", "both", "success", "skipped", 1),
+    ("workflow_dispatch", "both", "skipped", "success", 1),
+    ("workflow_dispatch", "both", "success", "success", 0),
+    ("schedule", "", "success", "skipped", 1),
+    ("schedule", "", "skipped", "success", 1),
+    ("schedule", "", "success", "success", 0),
+    # A skill value is never honoured outside a dispatch.
+    ("pull_request", "ci-speedup", "skipped", "skipped", 1),
+])
+def test_the_verdict_accepts_only_the_unselected_suite_as_skipped(
+        event, skill, result, speedup, expected):
+    script = _job("verdict")["steps"][0]["run"]
+    proc = subprocess.run(
+        ["bash", "-c", script],
+        env={"EVENT_NAME": event, "SKILL": skill, "RESULT": result,
+             "SPEEDUP_RESULT": speedup, "PATH": "/usr/bin:/bin"},
+        capture_output=True, text=True)
+    assert proc.returncode == expected, (
+        f"{event}/{skill!r} RESULT={result!r} SPEEDUP={speedup!r} exited "
+        f"{proc.returncode}, expected {expected}: {proc.stdout}{proc.stderr}")
+
+
+def test_the_verdict_reads_the_skill_input():
+    env = _job("verdict")["steps"][0]["env"]
+    assert "${{ inputs.skill }}" in env.get("SKILL", "")

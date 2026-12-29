@@ -531,6 +531,21 @@ _MEASURED_EXEMPT = {
     # OPT108: bill-only, no wall-clock saving; its runner-minute cap is
     # re-derived by verify_report's check_opt108_comment_saving_rederived.
     "OPT108",
+    # OPT118: no wall-clock or runner-minute saving; the measured jsdom phase is
+    # shown only as an uncredited ceiling (test_dom_environment pins both as None).
+    "OPT118",
+    # OPT119: no wall-clock or runner-minute saving; a --durations setup sum is
+    # shown only as an uncredited ceiling (test_app_rebuild_per_test pins both as None).
+    "OPT119",
+    # OPT123 reports elapsed rule time only. The collected lint fixture pins
+    # both savings axes to None.
+    "OPT123",
+    # OPT117: no wall-clock saving (wc_p50 is None and wall_clock_unsized_reason is
+    # set); its modeled runner-minute saving is bounded by cap_to_measured_compute.
+    "OPT117",
+    # OPT125: runs that start after the merge, so wall_clock_p50_s is 0; its
+    # runner-minute figure is pinned in test_queue_tested_main_rerun.py.
+    "OPT125",
 }  # queue/advisory/bill-only
 
 

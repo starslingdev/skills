@@ -1782,6 +1782,7 @@ _VR_OPT83_WITHHOLD_PHRASES = {
 }
 # OPT84's held-back gates (the renderer's `_OPT84_WITHHOLD_PHRASES`, copied).
 _VR_OPT84_WITHHOLD_PHRASES = {
+    "python_config_unreadable": "a Python config or requirements input could not be fully read",
     "pole_workflow_ambiguous":
         "the long pole's check is produced by more than one workflow file, so "
         "which file's step ran is unknown",
@@ -1886,6 +1887,14 @@ _VR_WITHHELD_PHRASES_BY_KEY = {
     _VR_OPT84_WITHHELD_DOC_KEY: _VR_OPT84_WITHHOLD_PHRASES,
 }
 _VR_WITHHELD_JOBS_SHOWN = 5
+# Mirrors `gate_frequency_contract.GATE_SHORT_SAMPLE_DAYS` and
+# `blocking_path._GATE_COVERAGE_ROWS_CAP`: the short-window cutoff and the per-check
+# coverage row cap are checked against these, never against the findings' own stamp.
+_VR_GATE_SHORT_SAMPLE_DAYS = 3
+_VR_GATE_COVERAGE_ROWS_CAP = 12
+# Mirrors `gate_frequency_contract.GATE_MIN_COUNT_FOR_RANKING`: the low-confidence label
+# is checked against this, never against the findings' `gate_min_count_for_ranking` stamp.
+_VR_GATE_MIN_COUNT_FOR_RANKING = 5
 # Prefixed to the reason when more than one gate held candidates back, and the
 # tie's own lead for when the top two held back the same number.
 _VR_WITHHELD_MODAL_LEAD = "most commonly, "
@@ -2056,7 +2065,11 @@ def _withheld_disclosure_violation(report: str, findings_path: Path | None
                 step = _vr_withheld_cell_text(_fence_safe(r.get("step") or ""))
                 where = " / ".join(part for part in (wf, job) if part)
                 entries.add(f"{where}{' (' + step + ')' if step else ''}: {phrases[r['gate']]}")
-            expected = f"{len(entries)} {noun} held back: " + "; ".join(sorted(entries)) + "."
+            ordered = sorted(entries)
+            shown = "; ".join(ordered[:_VR_WITHHELD_JOBS_SHOWN])
+            if len(ordered) > _VR_WITHHELD_JOBS_SHOWN:
+                shown += f", and {len(ordered) - _VR_WITHHELD_JOBS_SHOWN} more"
+            expected = f"{len(ordered)} {noun} held back: {shown}."
         else:
             counts: dict[str, int] = {}
             for r in rows:
@@ -2333,16 +2346,39 @@ def check_pr_sample_stop_reason(report: str, findings_path: Path | None = None) 
             or not isinstance(partial_count, int) or partial_count < 0
             or partial_count > sampled):
         return Check(name, False, "candidate-page stop facts are malformed")
+    expected_job_cap = _PR_SAMPLE_CONTRACT.PR_SAMPLE_JOB_LIST_READ_CAP
+    budget = _as_dict(_as_dict(data.get("data_sources")).get("request_budget"))
+    if budget.get("reduced") is True:
+        reduced_cap = budget.get("pr_job_list_read_cap")
+        rest_budget = budget.get("rest_request_budget")
+        expected_requests = budget.get("estimated_rest_requests")
+        if (type(reduced_cap) is not int or not 1 <= reduced_cap <= expected_job_cap
+                or type(rest_budget) is not int or rest_budget < 1
+                or (expected_requests is not None
+                    and (type(expected_requests) is not int
+                         or not 0 < expected_requests <= rest_budget))
+                or "**REST quota reduced the sample:**" not in report):
+            return Check(name, False, "reduced sample lacks a valid, disclosed REST budget")
+        expected_job_cap = reduced_cap
     if (target != _PR_SAMPLE_CONTRACT.PR_SAMPLE_TARGET
             or cap != _PR_SAMPLE_CONTRACT.PR_SAMPLE_CANDIDATE_PAGE_CAP
-            or job_cap != _PR_SAMPLE_CONTRACT.PR_SAMPLE_JOB_LIST_READ_CAP):
+            or job_cap != expected_job_cap):
         return Check(name, False, "sample contract target, page cap, or job-read cap drifted")
     if pages > cap:
         return Check(name, False, "candidate pages exceed the page cap")
     if job_reads > job_cap or (job_cap_hit and job_reads != job_cap):
         return Check(name, False, "PR-sample job-list reads disagree with their cap")
+    elapsed_days = cp.get("sample_min_elapsed_days")
+    elapsed_goal_met = True
+    if elapsed_days is not None:
+        if type(elapsed_days) is not int or elapsed_days < 1:
+            return Check(name, False, "minimum elapsed window must be a positive integer")
+        first, last = _vr_capture_time(span_first), _vr_capture_time(span_last)
+        elapsed_goal_met = (
+            first is not None and last is not None
+            and (last[0] - first[0]).days >= elapsed_days)
     strict_complete = (
-        sampled >= target and distinct_days >= min_distinct_days
+        sampled >= target and distinct_days >= min_distinct_days and elapsed_goal_met
         and not cp.get("required_suite_unsatisfiable") and not job_cap_hit)
     if complete != strict_complete:
         return Check(
@@ -2375,6 +2411,12 @@ def check_pr_sample_stop_reason(report: str, findings_path: Path | None = None) 
     rendered = f"{sample_size}: {_PR_SAMPLE_CONTRACT.pr_sample_stop_reason_label(expected)}"
     if rendered not in report:
         problems.append("rendered report omits or changes the re-derived sample statement")
+    if elapsed_days is not None:
+        provenance = next(
+            (line for line in report.splitlines() if line.startswith("| **PR gate sample** |")), "")
+        if (rendered not in provenance
+                or f"; minimum elapsed window: {elapsed_days} days;" not in provenance):
+            problems.append("Data basis omits the elapsed-window goal or its stop reason")
     budget = f"{job_reads} of at most {job_cap}"
     if budget not in report:
         problems.append("rendered report omits the PR-sample job-list read cap")
@@ -2411,6 +2453,84 @@ def check_pr_sample_stop_reason(report: str, findings_path: Path | None = None) 
 # the same thing to a reader: the workflow is absent, and the critical path above was
 # computed from the survivors.
 _SAMPLE_GAP_KEYS = ("run_list_fetch_failures", "job_fetch_failures")
+
+
+# Mirror of `sling_source.FAMILY_LABELS` (parity pinned in test_sling_timing_source.py).
+_VR_TIMING_FAMILY_LABELS = {
+    "workflow_hotspots": "workflow hotspots",
+    "job_hotspots": "job hotspots",
+    "phase_percentiles": "phase percentiles",
+    "critical_path": "workflow critical path",
+    "per_run_timelines": "per-run job timelines",
+    "required_checks": "required checks",
+    "job_logs": "job logs",
+}
+_VR_SLING_TIMING_FAMILIES = ("workflow_hotspots", "job_hotspots", "phase_percentiles",
+                             "critical_path")
+_DS_TIMING_SOURCE_ROW_RE = re.compile(r"^\|\s*Timing source\s*\|\s*(.+?)\s*\|", re.MULTILINE)
+_DS_TIMING_SLING_CELL_RE = re.compile(
+    r"^gh: (?P<gh>.+?) \(every number in this report\); sling, recorded in "
+    r"findings\.json only: (?P<sling>.+?)(?:; sling read failed: (?P<failed>.+?))?"
+    r"(?:; sling not asked \(no long-pole workflow\): (?P<skipped>.+))?$")
+
+
+def check_timing_source_row(report: str, findings_path: Path | None = None) -> Check:
+    """The Data sources `Timing source` row must say where the numbers came from,
+    re-derived from `timing_sources.families` in findings.json (issue #562). Every
+    rendered number comes from gh, so the row names the gh families as the
+    report's source; the families sling supplied are named as recorded in
+    findings.json only, and nothing else is; a sling read that fell back is
+    named as failed, a read never attempted (`skipped_families`) as not asked and
+    never as failed; a run where nothing came from sling never claims sling.
+    Skips a findings file written before the stamp existed."""
+    name = "timing source row matches findings.timing_sources"
+    if not findings_path:
+        return Check(name, True, "no findings file", skipped=True)
+    try:
+        data = json.loads(Path(findings_path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return Check(name, True, "findings unreadable", skipped=True)
+    sources = _as_dict(data).get("timing_sources")
+    if not isinstance(sources, dict):
+        return Check(name, True, "findings predate the timing_sources stamp", skipped=True)
+    families = _as_dict(sources.get("families"))
+    m = _DS_TIMING_SOURCE_ROW_RE.search(report)
+    if not m:
+        return Check(name, False, "findings record timing_sources but the Data sources "
+                     "table has no `Timing source` row")
+    cell = _strip_render_artifacts(m.group(1))
+    on_sling = {f for f in _VR_SLING_TIMING_FAMILIES if families.get(f) == "sling"}
+    if not on_sling:
+        ok = cell.startswith("gh") and "sling," not in cell and "sling:" not in cell
+        return Check(name, ok, "every family on gh" if ok else
+                     f"row {cell!r} claims sling, but no family came from sling")
+    if sources.get("timing_source") != "sling":
+        return Check(name, False, "families name sling but timing_source is not sling")
+    cm = _DS_TIMING_SLING_CELL_RE.match(cell)
+    if not cm:
+        return Check(name, False, f"row {cell!r} does not name gh as the source of every "
+                     "report number and sling as recorded in findings.json only")
+
+    def _labels(part: "str | None") -> set[str]:
+        return {x.strip() for x in (part or "").split(",") if x.strip()}
+
+    want_sling = {_VR_TIMING_FAMILY_LABELS[f] for f in on_sling}
+    skipped = {f for f in (sources.get("skipped_families") or [])
+               if f in _VR_SLING_TIMING_FAMILIES and f not in on_sling}
+    want_failed = {_VR_TIMING_FAMILY_LABELS[f] for f in _VR_SLING_TIMING_FAMILIES
+                   if f not in on_sling and f not in skipped}
+    want_skipped = {_VR_TIMING_FAMILY_LABELS[f] for f in skipped}
+    want_gh = {_VR_TIMING_FAMILY_LABELS[f] for f in _VR_TIMING_FAMILY_LABELS
+               if f not in _VR_SLING_TIMING_FAMILIES}
+    got = (_labels(cm.group("gh")), _labels(cm.group("sling")), _labels(cm.group("failed")),
+           _labels(cm.group("skipped")))
+    if got != (want_gh, want_sling, want_failed, want_skipped):
+        return Check(name, False, f"row lists gh={sorted(got[0])} sling={sorted(got[1])} "
+                     f"failed={sorted(got[2])} not-asked={sorted(got[3])}; findings say "
+                     f"gh={sorted(want_gh)} sling={sorted(want_sling)} "
+                     f"failed={sorted(want_failed)} not-asked={sorted(want_skipped)}")
+    return Check(name, True, f"sling: {len(want_sling)} family(ies) recorded, "
+                 f"{len(want_failed)} failed; report numbers from gh")
 
 
 def check_run_list_gaps_named(report: str, findings_path: Path | None = None) -> Check:
@@ -3250,6 +3370,113 @@ def _all_events_scoped_poles(findings_path: Path | None) -> list[str]:
     return offenders
 
 
+def check_non_pr_step_drill_source(report: str, findings_path: Path | None) -> Check:
+    name = "non-PR step breakdowns disclose their separate timing source"
+    data, error = _load_findings_doc(findings_path)
+    if error:
+        return Check(name, True, error, skipped=True)
+    doc = _as_dict(data)
+    poles = _as_list(_as_dict(doc.get("pr_critical_path")).get("poles"))
+    sources = _as_dict(doc.get("per_workflow_timing"))
+    observed = _as_dict(doc.get("events_by_wf"))
+    marker = "Level 2 - Step breakdown from non-PR runs"
+    by_pole = {}
+    for pole in poles:
+        if not isinstance(pole, dict) or "non_pr_step_drill" not in pole:
+            continue
+        drill = _as_dict(pole["non_pr_step_drill"])
+        path = str(pole.get("workflow_file") or "")
+        events = _as_list(drill.get("events"))
+        if (pole.get("timing_source") != "pr_check_runs"
+                or pole.get("job_timing_unavailable") or pole.get("steps")
+                or _as_dict(sources.get(path)).get("event_scope") != "all-events"
+                or not events or any(not isinstance(event, str) or not event
+                    or event in {"pull_request", "pull_request_target", "merge_group"}
+                    or event not in _as_list(observed.get(path)) for event in events)
+                or not _as_list(drill.get("steps"))):
+            return Check(name, False, f"{path}: non-PR drill uses an unsupported timing source")
+        by_pole[(_wf_base(path), _cmp_name(str(pole.get("check") or "")))] = events
+    for workflow, check, body in _pole_header_sections(report):
+        events = by_pole.get((_wf_base(workflow), _cmp_name(check)))
+        if events is not None:
+            if f"{marker} ({', '.join(events)})." not in body:
+                return Check(name, False, f"{workflow} / {check}: non-PR drill event label differs")
+        elif marker in body:
+            return Check(name, False, f"{workflow} / {check}: non-PR drill has no recorded source")
+    return Check(name, True, "non-PR step drills preserve their event labels")
+
+
+_VR_UNEXPLAINED_SPEND_TOP_N = 5
+_UNEXPLAINED_ROW_RE = re.compile(
+    r"^- `([^`]+)` ▸ `([^`]+)` \([^\n]*\): \*\*large and unexplained\*\* at "
+    r"(\S+) rounded-up runner min/mo\.$", re.MULTILINE)
+
+
+def _graph_keys_naming_job(graph: dict, job: str) -> set[str]:
+    """YAML keys whose display name (`name:` or key) yields the measured job name."""
+    keys = set()
+    for key, spec in graph.items():
+        display = str((spec.get("name") if isinstance(spec, dict) else None) or key).strip()
+        if "${{" in display:
+            rx = "^" + ".+".join(re.escape(part) for part in
+                                 re.split(r"\$\{\{.*?\}\}", display)) + "$"
+            hit = re.match(rx, job) is not None
+        else:
+            hit = job == display or job.startswith(display + " (")
+        if hit:
+            keys.add(str(key))
+    return keys
+
+
+def check_unexplained_spend_rows(report: str, findings_path: Path | None) -> Check:
+    """Each "large and unexplained" row is a cost-spine row among the top
+    `_VR_UNEXPLAINED_SPEND_TOP_N` by rounded-up minutes (ties at the cut count),
+    quotes that row's own minutes, and has no finding naming its job by display
+    name, matrix base or YAML key."""
+    name = "unexplained-spend rows are top cost rows with no finding on their job"
+    listed = _UNEXPLAINED_ROW_RE.findall(report)
+    if not listed:
+        return Check(name, True, "no unexplained-spend rows")
+    data, error = _load_findings_doc(findings_path)
+    if error:
+        return Check(name, True, error, skipped=True)
+    doc = _as_dict(data)
+    rows = [row for row in _as_list(_as_dict(doc.get("runner_minute_spine")).get("rows"))
+            if isinstance(row, dict)]
+    minutes = sorted((float(v) for row in rows
+                      if isinstance(v := row.get("billable_equiv_min_per_month"), (int, float))
+                      and not isinstance(v, bool)), reverse=True)
+    if not minutes:
+        return Check(name, False, "unexplained-spend rows render without a cost spine")
+    cut = minutes[min(len(minutes), _VR_UNEXPLAINED_SPEND_TOP_N) - 1]
+    graphs = _as_dict(doc.get("workflow_job_graph"))
+    for workflow, job, shown in listed:
+        row = next((r for r in rows if str(r.get("workflow_file") or "") == workflow
+                    and str(r.get("job_name") or "") == job), None)
+        value = row.get("billable_equiv_min_per_month") if row else None
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return Check(name, False, f"{workflow} / {job}: no cost-spine row")
+        if float(value) < cut:
+            return Check(name, False, f"{workflow} / {job}: outside the top "
+                                      f"{_VR_UNEXPLAINED_SPEND_TOP_N} cost rows")
+        if shown != f"{float(value):.3f}":
+            return Check(name, False, f"{workflow} / {job}: shows {shown}, row has {value}")
+        base = re.sub(r"\s*\([^()]*\)\s*$", "", job)
+        names = {job, base, *_graph_keys_naming_job(_as_dict(graphs.get(workflow)), job)}
+        for finding in _as_list(doc.get("findings")):
+            if not isinstance(finding, dict) or (
+                    _wf_base(str(finding.get("workflow_file") or "")) != _wf_base(workflow)):
+                continue
+            jobs = {str(j) for j in _as_list(finding.get("affected_jobs")) if str(j)}
+            if finding.get("job"):
+                jobs.add(str(finding["job"]))
+            if not jobs or jobs & names:
+                return Check(name, False, f"{workflow} / {job}: finding "
+                                          f"{finding.get('id') or finding.get('pattern')} "
+                                          "is attached to this job")
+    return Check(name, True, f"{len(listed)} unexplained-spend row(s) re-derived")
+
+
 def _push_floor_pole_keys(findings_path: Path | None) -> set[tuple[str, str]]:
     r"""`(workflow-basename, _cmp_name(check))` for each `pr_critical_path.poles[*]` flagged
     `pr_floor_push_fallback` — the genuine PUSH-only floor synthesized for a repo with no file-backed
@@ -4015,10 +4242,30 @@ def check_gap_fill_evidence_grounded(report: str, findings_path: Path | None) ->
     entries = [e for e in _as_list(db.get("logs")) if isinstance(e, dict)]
     # Bind (check, workflow-basename) -> resolved log path, mirroring check_pole_drill_belongs_to_its_job.
     log_by_key: dict[tuple[str, str], str] = {}
+    steps_by_key: dict[tuple[str, str], str] = {}
     for e in entries:
+        key = (_cmp_name(str(e.get("check", ""))), Path(str(e.get("workflow_file", ""))).name)
         if e.get("file"):
-            log_by_key[(_cmp_name(str(e.get("check", ""))),
-                        Path(str(e.get("workflow_file", ""))).name)] = str(e["file"])
+            log_by_key[key] = str(e["file"])
+        if e.get("steps_file"):
+            steps_by_key[key] = str(e["steps_file"])
+
+    def _predecessor_logs(key: tuple[str, str]) -> list[str]:
+        # #542: the pole's timeline names the captured logs of the jobs it waits on;
+        # gap-fill may quote those, so they belong to the grounding corpus too.
+        sf = steps_by_key.get(key)
+        if not logs_dir or not sf:
+            return []
+        try:
+            timeline = json.loads((Path(str(logs_dir)) / sf).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        names = []
+        for stage in _as_list(_as_dict(timeline).get("predecessors")):
+            fn = _as_dict(stage).get("file")
+            if isinstance(fn, str) and fn and Path(fn).name == fn:
+                names.append(fn)
+        return names
     offenders: list[str] = []
     unverifiable: list[str] = []
     for wf, check, body in blocks:
@@ -4036,6 +4283,13 @@ def check_gap_fill_evidence_grounded(report: str, findings_path: Path | None) ->
         # Per-LINE corpus (see _ground_transform): a quoted evidence line must live
         # inside ONE log line — a splice across adjacent lines is a fabrication.
         corpus_lines = [_ground_transform(ln) for ln in raw_log.splitlines()]
+        for extra in _predecessor_logs((_cmp_name(check), Path(wf).name)):
+            try:
+                extra_log = (Path(str(logs_dir)) / extra).read_text(
+                    encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            corpus_lines += [_ground_transform(ln) for ln in extra_log.splitlines()]
         for fence in _LLM_EVIDENCE_FENCE_RE.findall(body):
             for line in fence.split("\n"):
                 if not line.strip() or _UNTRUSTED_MARKER_RE.match(line):
@@ -4109,7 +4363,7 @@ def _headline_slowest_label(report: str) -> str | None:
 
 # Verbatim twin of `blocking_path._fence_safe` (+ `_defuse_backtick_runs` AND the credential
 # masking it applies — `_SECRET_PATTERNS` / `_ASSIGN_SECRET_RE` / `_ASSIGN_VAR_REF_RE` /
-# `_redact_secrets`, copied byte-for-byte from `blocking_path.py`). The renderer fence-safes every
+# `_redact_secrets`, mirrored from `scripts/secret_redaction.py`). The renderer fence-safes every
 # NAME through `_clean_label`, so `_strip_scope` (the comparator's identity basis) must apply the
 # IDENTICAL transform or a hostile name would normalize differently on the two sides and the
 # on-path / dropped-check / floor comparators would false-positive/negative. Redaction is part of
@@ -4301,6 +4555,57 @@ def _vr_gate_counts(cp: dict) -> tuple[dict, int]:
     return present, n
 
 
+def _chain_headroom_s(facts: list[dict]) -> float:
+    """Median over per-PR chain facts of max(chain_s - runner_up_s, 0).
+
+    The headroom a whole `needs:` chain has over the next-longest competing
+    path: what the renderer's chain Bottom line and every chain member's
+    "What a change here can buy" figure may claim at most.
+    """
+    wins = sorted(max(float(f.get("chain_s") or 0.0)
+                      - float(f.get("runner_up_s") or 0.0), 0.0) for f in facts)
+    mid = len(wins) // 2
+    if not wins:
+        return 0.0
+    return wins[mid] if len(wins) % 2 else (wins[mid - 1] + wins[mid]) / 2.0
+
+
+# The renderer's chain Bottom lines (chained and queue-divergent arms) size the
+# whole chain, not one check: "fixing the whole chain is worth up to **~X**".
+_CHAIN_BOTTOM_LINE_RE = re.compile(r"fixing the whole chain is worth up to", re.IGNORECASE)
+# The chain's own figure. A stamped queue/work commit wall appends "The biggest
+# credited code finding removes **~X**" to the same line, and the generic
+# headline parser reads that figure first, so the chain bound parses this one.
+_CHAIN_BOTTOM_WIN_RE = re.compile(
+    r"fixing the whole chain is worth up to\s+\*\*~\s*([0-9hms \u00a0]+?)\*\*",
+    re.IGNORECASE)
+
+
+def _is_chain_member(check: str, facts: list[dict]) -> bool:
+    """True when `check` is a stage of any per-PR chain fact."""
+    want = _cmp_name(check)
+    return any(_cmp_name(str(member)) == want
+               for fact in facts for member in _as_list(fact.get("chain")))
+
+
+def _chain_bottom_line_bound(name: str, bottom: str, facts: list[dict], lead: str) -> Check:
+    """Bound a chain Bottom line's own figure by the chain headroom."""
+    chain_win = _CHAIN_BOTTOM_WIN_RE.search(bottom)
+    rendered = _parse_clock_to_s(chain_win.group(1)) if chain_win else None
+    if rendered is None:
+        return Check(name, False,
+                     "chain Bottom line rendered without a parseable chain win figure")
+    headroom = _chain_headroom_s(facts)
+    if rendered > headroom + 0.5:
+        return Check(name, False,
+                     f"Bottom-line chain win {_fmt_clock(rendered)} exceeds the re-derived "
+                     f"chain headroom {_fmt_clock(headroom)} (median per-PR chain_s - "
+                     "runner_up_s)")
+    return Check(name, True,
+                 f"{lead}Bottom-line chain win {_fmt_clock(rendered)} <= chain headroom "
+                 f"{_fmt_clock(headroom)}")
+
+
 def _verify_per_pr_floor_split(
     name: str, report: str, cp: dict, data: dict | None = None,
 ) -> Check | None:
@@ -4315,6 +4620,11 @@ def _verify_per_pr_floor_split(
     stamp = str(cp.get("critical_path_check") or "")
     bottom = next((line for line in report.splitlines() if "**Bottom line.**" in line), "")
     bottom_s = _headline_win_s(bottom)
+    # A chain Bottom line's win is the chain's headroom over the next competing
+    # path. It is bounded below by the chain facts, so it is never bound to a
+    # finding whose own win only happens to round to the same clock.
+    chain_facts = [f for f in _as_list(cp.get("chain_facts")) if isinstance(f, dict)]
+    chain_bottom = bool(_CHAIN_BOTTOM_LINE_RE.search(bottom)) and bool(chain_facts)
     # A bimodal crown sizes the slow share of Long pole 1, not the blended-p50
     # critical_path_check. Bind the split to that rendered pole before applying
     # the ordinary critical-path fallback below.
@@ -4325,7 +4635,8 @@ def _verify_per_pr_floor_split(
     populations = _as_list(cp.get("populations"))
     completeness = _as_list(cp.get("population_check_runs_complete"))
     completion_aligned = len(completeness) == len(populations) and bool(populations)
-    if data is not None and bottom_s is not None and completion_aligned:
+    if (data is not None and bottom_s is not None and completion_aligned
+            and not chain_bottom):
         crowned = [
             f for f in _as_list(_as_dict(data).get("findings"))
             if isinstance(f, dict)
@@ -4346,7 +4657,10 @@ def _verify_per_pr_floor_split(
             resolved: list[str] = []
             for affected in _as_list(finding.get("affected_jobs")):
                 job_key = str(affected or "")
-                direct = [name for name in sampled if _cmp_name(name) == _cmp_name(job_key)]
+                # Check-run names are case-sensitive: OPT25's suffix-family
+                # label `Integration Test` is not the plain job `Integration test`.
+                direct = [name for name in sampled
+                          if _strip_scope(name).strip() == _strip_scope(job_key).strip()]
                 if direct:
                     resolved.extend(direct)
                     continue
@@ -4454,6 +4768,16 @@ def _verify_per_pr_floor_split(
         expected.append(
             f"unknown on {legacy_unknown_n} of {total_n} PRs with a missing sibling observation")
     missing = [claim for claim in expected if claim not in report]
+    if missing and chain_bottom and _is_chain_member(stamp, chain_facts) and not any(
+            "Per-PR split:" in body for _wf, check, body in _pole_header_sections(report)
+            if _cmp_name(check) == target):
+        # A chain member's pole renders the chain-stage note, not a per-PR
+        # sibling split (the chain-member figure is bounded by the chain
+        # headline check). The Bottom line it crowns is the chain's, so the
+        # chain headroom is the bound that applies.
+        return _chain_bottom_line_bound(
+            name, bottom, chain_facts,
+            f"stamped chain member `{_strip_scope(stamp)}` renders no per-PR split; ")
     if missing:
         return Check(name, False,
                      "per-PR sibling-floor split disagrees with populations; missing: "
@@ -4462,6 +4786,10 @@ def _verify_per_pr_floor_split(
     rendered = _headline_win_s(bottom)
     if rendered is None:
         return Check(name, False, "per-PR split rendered without a parseable Bottom-line win")
+    if chain_bottom:
+        return _chain_bottom_line_bound(
+            name, bottom, chain_facts,
+            f"per-PR split matches {total_n} sampled populations and ")
     if rendered > max_saving + 0.5:
         return Check(name, False,
                      f"Bottom-line win {_fmt_clock(rendered)} exceeds the independently re-derived "
@@ -5452,11 +5780,7 @@ def check_headline_chain_matches_stamp(report: str, findings_path: Path | None,
     # whole-chain-zeroed re-walk, so a co-longest competitor nets a PR's win to
     # 0). Never read from `chain_summary` (the renderer's input must not vouch
     # for itself) and never from the rendered text (L1).
-    wins = sorted(max(float(f.get("chain_s") or 0.0)
-                      - float(f.get("runner_up_s") or 0.0), 0.0) for f in facts)
-    _wmid = len(wins) // 2
-    win_bound = (wins[_wmid] if len(wins) % 2 else
-                 (wins[_wmid - 1] + wins[_wmid]) / 2.0) if wins else 0.0
+    win_bound = _chain_headroom_s(facts)
     # Cell 3c: a modal member with its own rendered Long pole section must
     # carry the chain-stage role — a serialized member framed as concurrent is
     # the contradiction this whole model exists to kill.
@@ -11041,6 +11365,10 @@ def _opt82_card_where_keys(card: str) -> set[tuple[str, str]]:
 # pin every copy equal to its source).
 _VR_OPT83_MIN_SHARE = 0.15
 _VR_OPT83_MIN_STEP_S = 20.0
+# VERBATIM-SYNC: `collect_runs._OPT83_DATABASE_MIN_OVERLAP_S`.
+_VR_OPT83_DATABASE_MIN_OVERLAP_S = 10.0
+_VR_OPT83_DATABASE_UNSIZED_LINE = ("- **Runner-minute effect:** unsized (same-runner "
+                                   "overlap has not been benchmarked).")
 _VR_OPT83_COMPUTE_CATEGORIES = frozenset({"build", "test", "scan", "package"})
 _VR_OPT83_NOT_COMPUTE_RE = re.compile(
     r"\b(sleep|sleeping|wait|waits|waiting|wait-all|cancel)\b", re.I)
@@ -11163,6 +11491,7 @@ def check_opt83_parallel_steps(report: str, findings_path: Path | None) -> Check
         ids.add(cid)
         st = _as_dict(f.get("independent_steps"))
         separate = st.get("kind") == "opt83_separate_jobs"
+        database = st.get("kind") == "opt83_database_overlap"
         wc = _num(f.get("wall_clock_p50_s"))
         if wc and not separate:
             bad.append(f"{fid}: OPT83 carries wall_clock_p50_s {wc} - it is uncredited")
@@ -11173,10 +11502,10 @@ def check_opt83_parallel_steps(report: str, findings_path: Path | None) -> Check
         if f.get("sizing_basis") != expected_basis:
             bad.append(f"{fid}: OPT83 sizing_basis {f.get('sizing_basis')!r}, "
                        f"not {expected_basis!r}")
-        if st.get("kind") not in {"opt83_independent_steps", "opt83_separate_jobs"}:
+        if st.get("kind") not in {"opt83_independent_steps", "opt83_separate_jobs", "opt83_database_overlap"}:
             bad.append(f"{fid}: missing its opt83_independent_steps block")
             continue
-        if not separate:
+        if not separate and not database:
             ind = _as_dict(st.get("independence"))
             missing = [k for k in _VR_OPT83_INDEPENDENCE_KEYS if ind.get(k) is not True]
             if missing:
@@ -11212,12 +11541,24 @@ def check_opt83_parallel_steps(report: str, findings_path: Path | None) -> Check
             if _num(s.get("p50_s")) != d:
                 bad.append(f"{fid}: step `{sn}` p50 {s.get('p50_s')!r} != the pole's "
                            f"measured {d}")
-            if not _vr_opt83_step_qualifies(sn, str(ps.get("category") or ""), d,
-                                            job_p50):
+            if not database and not _vr_opt83_step_qualifies(
+                    sn, str(ps.get("category") or ""), d, job_p50):
                 bad.append(f"{fid}: step `{sn}` ({ps.get('category')}, {d}s of "
                            f"{job_p50}s) does not qualify as a candidate")
             p50s.append(d)
-        if separate and len(p50s) >= 2:
+        if database:
+            want = round(min(p50s[0], sum(p50s[1:])), 1) if len(p50s) in (2, 3) else 0.0
+            # The install comes first and the database steps follow it: the
+            # ceiling is only re-derivable in the order the job ran them.
+            order = [list(stamped).index(n) for n in names if n in stamped]
+            if order != sorted(order):
+                bad.append(f"{fid}: database overlap steps are not in workflow order")
+            if (want < _VR_OPT83_DATABASE_MIN_OVERLAP_S or st.get("source") not in {"compose", "docker", "action"}
+                    or (len(cand) == 3 and st.get("source") != "compose")
+                    or any(d <= 0 for d in p50s) or wc is not None
+                    or not f.get("runner_min_unsized_reason")):
+                bad.append(f"{fid}: database overlap requires measured install and startup with no credit")
+        elif separate and len(p50s) >= 2:
             moved = str(st.get("moved_step") or "")
             moved_s = next((d for name, d in zip(names, p50s) if name == moved), None)
             setup_s = _num(st.get("setup_s"))
@@ -11274,7 +11615,13 @@ def check_opt83_parallel_steps(report: str, findings_path: Path | None) -> Check
                 bad.append(f"{fid}: its anchor is named outside its own section")
                 break
         flat = " ".join(body.split())
-        if separate:
+        if database:
+            for text in (f"up to {want:g}s (the lesser of measured install and database time)",
+                         "fail the job if the database is unhealthy",
+                         _VR_OPT83_DATABASE_UNSIZED_LINE):
+                if text not in flat:
+                    bad.append(f"{fid}: database overlap card is missing {text}")
+        elif separate:
             effect = _as_dict(f.get("runner_minute_effect"))
             added = _num(effect.get("runner_min_per_run")) or 0.0
             for need, what in (
@@ -11291,19 +11638,20 @@ def check_opt83_parallel_steps(report: str, findings_path: Path | None) -> Check
                 if need not in flat:
                     bad.append(f"{fid}: separate-job card is missing {what}")
             continue
-        # The label sits on the line that states the bound: the prompt's copy of
-        # it does not label a bare number on the card.
-        bound_line = next((" ".join(ln.split()) for ln in body.splitlines()
-                           if f"up to {want:.0f}s sooner" in ln), "")
-        if bound_line and " ".join(_VR_OPT83_SIZING_LABEL.split()) not in bound_line:
-            bad.append(f"{fid}: card is missing its label beside the upper bound")
-        for need, what in ((f"up to {want:.0f}s sooner", "the upper bound"),
-                           (" ".join(_VR_OPT83_SIZING_LABEL.split()), "its label"),
-                           (" ".join(_VR_OPT83_RAIL.split()), "the parallel: rail"),
-                           (" ".join(_VR_OPT83_RUNNER_CAVEAT.split()),
-                            "the runner caveat")):
-            if need not in flat:
-                bad.append(f"{fid}: card is missing {what}")
+        if not database:
+            # The label sits on the line that states the bound: the prompt's copy of
+            # it does not label a bare number on the card.
+            bound_line = next((" ".join(ln.split()) for ln in body.splitlines()
+                               if f"up to {want:.0f}s sooner" in ln), "")
+            if bound_line and " ".join(_VR_OPT83_SIZING_LABEL.split()) not in bound_line:
+                bad.append(f"{fid}: card is missing its label beside the upper bound")
+            for need, what in ((f"up to {want:.0f}s sooner", "the upper bound"),
+                               (" ".join(_VR_OPT83_SIZING_LABEL.split()), "its label"),
+                               (" ".join(_VR_OPT83_RAIL.split()), "the parallel: rail"),
+                               (" ".join(_VR_OPT83_RUNNER_CAVEAT.split()),
+                                "the runner caveat")):
+                if need not in flat:
+                    bad.append(f"{fid}: card is missing {what}")
         # The measured facts the card restates (each step's p50, the pole's own
         # decomposed p50) and the labelled upper bound. Anything else is a number
         # nobody measured.
@@ -11336,7 +11684,10 @@ def check_opt83_parallel_steps(report: str, findings_path: Path | None) -> Check
         if others:
             bad.append(f"{fid}: card carries duration(s) {others} other than the "
                        f"candidate steps' p50s, the pole's {job_p50:.0f}s and the {want:.0f}s upper bound")
-        if re.search(r"\bsaves?\b|\*\*Saving:\*\*|min/mo|runner-minute", flat, re.I):
+        # The database card's one runner-minute line states it is unsized.
+        claim_text = (flat.replace(_VR_OPT83_DATABASE_UNSIZED_LINE, "", 1)
+                      if database else flat)
+        if re.search(r"\bsaves?\b|\*\*Saving:\*\*|min/mo|runner-minute", claim_text, re.I):
             bad.append(f"{fid}: card claims a saving")
         # A share is a saving claim too ("~40% faster"), and none is measured.
         pct = re.findall(r"(?<![\w.])\d+(?:\.\d+)?\s?%", unquoted)
@@ -11366,8 +11717,19 @@ _VR_OPT84_CATEGORIES = frozenset({"scan", "build"})
 # least this share of the pole.
 _VR_OPT84_INSTALL_CATEGORY = "install"
 _VR_OPT84_INSTALL_MIN_SHARE = 0.15
-_VR_OPT84_ROWS = frozenset({"prettier", "eslint", "tsc", "install"})
+_VR_OPT84_TEST_CATEGORY = "test"
+_VR_OPT84_TEST_MIN_SHARE = 0.15
+_VR_OPT84_ROWS = frozenset({"prettier", "eslint", "tsc", "install", "test", "oxlint"})
 _VR_OPT84_FITS = frozenset({"drop-in", "dual-run", "deferred_to_opt82"})
+_VR_OPT84_PYTHON_ROWS = {
+    "pip": ("pip", "uv pip install", "https://docs.astral.sh/uv/pip/compatibility/"),
+    "uv-sync": ("Python lockfile tools", "uv sync", "https://docs.astral.sh/uv/concepts/projects/sync/"),
+    "ruff-lint": ("Python lint and import checks", "ruff check",
+                  "https://docs.astral.sh/ruff/faq/#how-does-ruffs-linter-compare-to-flake8"),
+    "ruff-format": ("Black", "ruff format --check", "https://docs.astral.sh/ruff/formatter/black/"),
+    "pylint": ("pylint", "ruff check", "https://docs.astral.sh/ruff/faq/#how-does-ruff-compare-to-pylint"),
+    "python-typecheck": ("Python type checkers", "ty check", "https://docs.astral.sh/ty/"),
+}
 # The ESLint fits that raise severity and risk to HIGH (collect_runs'
 # `_opt84_finding`: a live ESLint row, i.e. one not deferred to OPT82).
 _VR_OPT84_HIGH_FITS = frozenset({"drop-in", "dual-run"})
@@ -11418,29 +11780,97 @@ _VR_OPT84_INSTALL_RECIPE = (
     "`package.json` changes the migration made, switch CI to `bun ci`, and delete "
     "the old lockfile in its own commit")
 _VR_OPT84_REPLACEMENT = "is the native replacement"
+_VR_OPT84_TEST_REPLACEMENT = "changes both the runner and the runtime under test"
 _VR_OPT84_SOURCE_NAME = {"prettier": "Prettier", "eslint": "ESLint", "tsc": "tsc",
-                         "install": "npm / pnpm / Yarn install"}
+                         "install": "npm / pnpm / Yarn install", "test": "Vitest / Jest",
+                         "oxlint": "oxlint"}
 _VR_OPT84_TARGET_NAME = {"prettier": "oxfmt", "eslint": "oxlint",
                          "tsc": "TypeScript 7 (`typescript@^7`)",
-                         "install": "`bun install`"}
+                         "install": "`bun install`", "test": "`bun test`",
+                         "oxlint": "`bun lint`"}
+# The renderer's `_OPT84_UNRANGED_ROWS`, `_OPT84_TEST_FAILURE_CLASSES`,
+# `_OPT84_OXLINT_RECIPE`, `_OPT84_BUN_ROWS` and `_OPT84_PRERELEASE_RAIL`, copied.
+_VR_OPT84_UNRANGED_ROWS = frozenset({"test", "oxlint"})
+_VR_OPT84_TEST_FAILURE_CLASSES = (
+    "Side-by-side failures: classify each failure that differs between the two "
+    "runners as (a) a runner incompatibility (an API, mock, environment or setup "
+    "the new runner handles differently), kept on the old runner in its own step "
+    "until it matches, or (b) a real leak or an order dependency that the faster "
+    "runner or the random order exposes (a test that asserts state before an "
+    "earlier test's request has arrived, or module state shared between files). "
+    "Fix (b) in the test, never by retries, longer timeouts or skips")
+_VR_OPT84_OXLINT_RECIPE = (
+    "Lint swap, side by side: `bun lint` reads the existing `.oxlintrc.json`, its "
+    "`jsPlugins` and the inline suppressions. In a scratch copy of the tree, strip "
+    "every inline suppression, run oxlint and `bun lint --no-script` there with the "
+    "same flags, and diff the two problem sets by file, line and rule, not only "
+    "their counts; settle every problem only one linter reports before oxlint "
+    "goes. Keep `--deny-warnings` or `--max-warnings` the same on both sides, and "
+    "run `bun lint --no-script --doctor` to list the configured rules Bun does not run")
+_VR_OPT84_BUN_ROWS = frozenset({"oxlint", "test"})
+_VR_OPT84_PRERELEASE_RAIL = (
+    "Pre-release Bun: if the Bun feature this swap needs exists only in a "
+    "pre-release build, pin that exact version (never a moving canary tag) for "
+    "the steps that use it, keep installs and builds on the stable release, and "
+    "record the files to delete (the pin and the setup it added) when a stable "
+    "release catches up")
 _VR_OPT84_PUBLISHED_RANGE = {
     "prettier": "~4-30×",
     "eslint": "~8-20×",
     "tsc": "8-12× (vendor-stated)",
     "install": "5-21× in CI (vendor-stated)",
+    "test": "no suite-wide range established",
+    "oxlint": "no published range established",
 }
 _VR_OPT84_DOCS_URLS = {
     "prettier": "https://oxc.rs/docs/guide/usage/formatter.html",
     "eslint": "https://oxc.rs/docs/guide/usage/linter.html",
     "tsc": "https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/",
     "install": "https://bun.com/docs/pm/cli/install",
+    "test": "https://bun.com/docs/test",
+    "oxlint": "https://bun.com/docs/lint",
 }
 _VR_OPT84_MIGRATION_DOCS_URLS = {
     "prettier": "https://oxc.rs/docs/guide/usage/formatter/migrate-from-prettier.html",
     "eslint": "https://oxc.rs/docs/guide/usage/linter/migrate-from-eslint.html",
     "tsc": None,
     "install": "https://bun.com/docs/pm/lockfile",
+    "test": "https://bun.com/docs/guides/test/migrate-from-jest",
+    "oxlint": "https://bun.com/guides/lint/migrate-from-oxlint",
 }
+# The test row's leaf must run one pass of the suite (collect_runs'
+# `_opt84_test_runs_no_suite` and the row's `binaries` flags).
+_VR_OPT84_TEST_WATCH_FLAGS = frozenset({"--watch", "--watchAll"})
+_VR_OPT84_TEST_NO_RUN_FLAGS = frozenset({
+    "--listTests", "--showConfig", "--clearCache", "--init",
+    "--version", "--help", "-h", "-v"})
+_VR_OPT84_VITEST_NO_RUN_COMMANDS = frozenset({"bench", "dev", "list", "related", "watch"})
+
+
+def _vr_opt84_test_runs_no_suite(leaf: str) -> bool:
+    try:
+        toks = shlex.split(leaf)
+    except ValueError:
+        return True
+    i = next((k for k, x in enumerate(toks)
+              if x.rsplit("/", 1)[-1] in ("vitest", "jest")), None)
+    if i is None:
+        return True
+    binary, args = toks[i].rsplit("/", 1)[-1], toks[i + 1:]
+    if binary == "vitest" and not ({"run", "--run"} & set(args)):
+        return True
+    if binary == "vitest" and args[:1] and args[0] in _VR_OPT84_VITEST_NO_RUN_COMMANDS:
+        return True
+    watch = _VR_OPT84_TEST_WATCH_FLAGS | ({"-w"} if binary == "vitest" else set())
+    for a in args:
+        flag, eq, value = a.partition("=")
+        if flag in _VR_OPT84_TEST_NO_RUN_FLAGS:
+            return True
+        if flag in watch and not (eq and value.lower() == "false"):
+            return True
+    return False
+
+
 _VR_OPT84_CARD_RE = re.compile(r'<a id="opt84-([^"]+)"></a>')
 _VR_OPT84_OWN_SECTION = "Tool swaps on other long poles"
 
@@ -11785,9 +12215,9 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
     ESLint, `ESLINT_USE_FLAT_CONFIG=false` and the nested-flat-config ambiguity
     the engine holds back on are not re-read here.
 
-    OPT84 is uncredited by design: the step's own p50 is the most a swap can
-    remove, and the published range is the catalog's, so any other number on the
-    card is a saving nobody measured."""
+    OPT84 is uncredited by design. The card can show a monthly ceiling
+    derived from the step median and measured workflow count, or explain why
+    volume is unavailable. Other savings claims fail."""
     name = "tool-swap findings re-derive from the pole, stay uncredited and pair with their card"
     data, err = _load_findings_doc(findings_path)
     if err:
@@ -11895,12 +12325,18 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
         cat = ts.get("category")
         rows0 = [str(_as_dict(t).get("row") or "") for t in _as_list(ts.get("tools"))]
         has_install = "install" in rows0
-        if cat == _VR_OPT84_INSTALL_CATEGORY and rows0 and set(rows0) != {"install"}:
+        has_python_install = bool({"pip", "uv-sync"} & set(rows0))
+        has_test = "test" in rows0
+        if (cat == _VR_OPT84_INSTALL_CATEGORY and rows0
+                and not set(rows0) <= {"install", "pip", "uv-sync"}):
             bad.append(f"{fid}: an `install` step carries rows {rows0}; the engine "
                        "reads an install step for the install row only")
-        elif cat not in _VR_OPT84_CATEGORIES and cat != _VR_OPT84_INSTALL_CATEGORY:
+        elif (cat == _VR_OPT84_TEST_CATEGORY) != has_test or (
+                has_test and set(rows0) != {"test"}):
+            bad.append(f"{fid}: a test runner swap must be the only row on a test step")
+        elif cat not in _VR_OPT84_CATEGORIES | {_VR_OPT84_INSTALL_CATEGORY, _VR_OPT84_TEST_CATEGORY}:
             bad.append(f"{fid}: step category {cat!r} is not one of "
-                       f"{sorted(_VR_OPT84_CATEGORIES | {_VR_OPT84_INSTALL_CATEGORY})}")
+                       f"{sorted(_VR_OPT84_CATEGORIES | {_VR_OPT84_INSTALL_CATEGORY, _VR_OPT84_TEST_CATEGORY})}")
         elif cat != str(ps.get("category") or ""):
             bad.append(f"{fid}: step category {cat!r} != the pole step's "
                        f"{ps.get('category')!r}")
@@ -11914,8 +12350,9 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                        f"{job_p50}")
         if not (job_p50 > 0 and d >= _VR_OPT84_MIN_STEP_S
                 and d >= _VR_OPT84_MIN_SHARE * job_p50
-                and (not (has_install or cat == _VR_OPT84_INSTALL_CATEGORY)
-                     or d >= _VR_OPT84_INSTALL_MIN_SHARE * job_p50)):
+                and (not (has_install or has_python_install or cat == _VR_OPT84_INSTALL_CATEGORY)
+                     or d >= _VR_OPT84_INSTALL_MIN_SHARE * job_p50)
+                and (not has_test or d >= _VR_OPT84_TEST_MIN_SHARE * job_p50)):
             bad.append(f"{fid}: step `{step}` ({d}s of {job_p50}s) does not qualify "
                        "as a candidate")
         share = _num(ts.get("share"))
@@ -11935,6 +12372,32 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                        "that as its eslint_reported_by_opt82 verdict, not a finding")
         for t in tools:
             row, fit = str(t.get("row") or ""), str(t.get("fit") or "")
+            if row in _VR_OPT84_PYTHON_ROWS:
+                source, target, docs = _VR_OPT84_PYTHON_ROWS[row]
+                facts = [_as_dict(fact) for fact in _as_list(t.get("python_facts"))]
+                if (not facts or t.get("source_tool") != source or t.get("target") != target
+                        or t.get("docs_url") != docs or t.get("migration_docs_url") is not None
+                        or t.get("published_range") != "benchmark this repository"
+                        or t.get("leaf_command") not in _as_list(ts.get("resolved_leaves"))):
+                    bad.append(f"{fid}: {row} loses its Python command, config or docs evidence")
+                bench = [str(x) for x in _as_list(t.get("benchmark_commands"))]
+                if len(bench) != 2 or not all(re.fullmatch(r"\((?:cd \S.* && )?time \S.*\)", x)
+                                              for x in bench):
+                    bad.append(f"{fid}: {row} has no timed before/after benchmark pair")
+                expected = "drop-in"
+                if row == "uv-sync":
+                    expected = "recipe-only"
+                elif (row in {"pylint", "python-typecheck"}
+                      or (row == "pip" and any(fact.get("pinned") is not True for fact in facts))
+                      or (row == "ruff-format" and any(fact.get("unsupported_options") for fact in facts))
+                      or (row == "ruff-lint" and any(
+                          fact.get("binary") == "flake8"
+                          and (fact.get("plugins_known") is not True or fact.get("plugin_gaps"))
+                          for fact in facts))):
+                    expected = "dual-run"
+                if fit != expected or (fit == "dual-run") != bool(t.get("fit_reasons")):
+                    bad.append(f"{fid}: {row} must use the {expected} fit from its Python facts")
+                continue
             if row not in _VR_OPT84_ROWS:
                 bad.append(f"{fid}: tool row {row!r} is not one of "
                            f"{sorted(_VR_OPT84_ROWS)}")
@@ -11973,6 +12436,10 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                     bad.append(f"{fid}: tsc row source_version "
                                f"{t.get('source_version')!r} is already TypeScript "
                                f"{major}, the native compiler; nothing to swap")
+                if re.search(r"(?:^|[\s/])vue-tsc\b", str(t.get("leaf_command") or "")):
+                    if fit != "dual-run" or not any(".vue files" in reason
+                                                     for reason in stamped_reasons):
+                        bad.append(f"{fid}: a vue-tsc row must preserve Vue file coverage")
             # The install row: always the side-by-side recipe, and never in a
             # repo the scan's root read shows already on bun or blocked.
             if row == "install":
@@ -12005,6 +12472,25 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                     if pnp or any(_as_list(pmf.get("pnpmfile")) for _d, pmf in reads):
                         bad.append(f"{fid}: install row in a repo whose Yarn "
                                    "Plug'n'Play or pnpm hook blocks the swap")
+            if row == "test":
+                if fit != "dual-run":
+                    bad.append(f"{fid}: test runner swaps must run both runners")
+                if _vr_opt84_test_runs_no_suite(str(t.get("leaf_command") or "")):
+                    bad.append(f"{fid}: test runner row on a command that runs no "
+                               "single pass of the suite (watch mode, no `run`, or a "
+                               "print / cache / init command)")
+                if any(re.match(r"^\s*(?:\S+/)?bun\s+test(?:\s|$)", str(leaf))
+                       for leaf in _as_list(ts.get("resolved_leaves"))):
+                    bad.append(f"{fid}: test runner swap on a step already running bun test")
+            # The oxlint row: always the side-by-side problem-set diff, and never
+            # on a step whose own leaves already run Bun's linter.
+            if row == "oxlint":
+                if fit != "dual-run":
+                    bad.append(f"{fid}: oxlint row fit {fit!r}; the engine stamps the "
+                               "oxlint row a dual-run (the problem-set diff)")
+                if any(re.match(r"^\s*(?:\S+/)?bun\s+lint(?:\s|$)", str(leaf))
+                       for leaf in _as_list(ts.get("resolved_leaves"))):
+                    bad.append(f"{fid}: oxlint row on a step already running `bun lint`")
             # A drop-in is re-derived from the scan facts the engine read: any
             # fact that makes the swap lossy contradicts it.
             if fit == "drop-in" and isinstance(tal, dict):
@@ -12060,7 +12546,7 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
         # ESLint row is reported here (fit drop-in or dual-run: a rule silently
         # missing after the swap is a coverage loss nobody sees); a row deferred
         # to OPT82 does not raise it. Everything else is MEDIUM.
-        want_sev = "HIGH" if any(str(t.get("row") or "") == "eslint"
+        want_sev = "HIGH" if any(str(t.get("row") or "") in ("eslint", "test")
                                  and str(t.get("fit") or "") in _VR_OPT84_HIGH_FITS
                                  for t in tools) else "MEDIUM"
         for key in ("severity", "risk"):
@@ -12126,11 +12612,67 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
             bad.append(f"{fid}: card's install recipe is "
                        + ("missing beside its install row" if has_install
                           else "present without an install row"))
+        has_oxlint = "oxlint" in rows0
+        if (" ".join(_VR_OPT84_OXLINT_RECIPE.split()) in flat) != has_oxlint:
+            bad.append(f"{fid}: card's oxlint recipe is "
+                       + ("missing beside its oxlint row" if has_oxlint
+                          else "present without an oxlint row"))
+        has_bun = bool(set(rows0) & _VR_OPT84_BUN_ROWS)
+        if (" ".join(_VR_OPT84_PRERELEASE_RAIL.split()) in flat) != has_bun:
+            bad.append(f"{fid}: card's pre-release Bun rail is "
+                       + ("missing beside its Bun row" if has_bun
+                          else "present without a Bun row"))
+        if (" ".join(_VR_OPT84_TEST_FAILURE_CLASSES.split()) in flat) != has_test:
+            bad.append(f"{fid}: card's side-by-side failure classes are "
+                       + ("missing beside its test runner row" if has_test
+                          else "present without a test runner row"))
+        if has_test and not all(clause in flat for clause in (
+                "Bun changes the runtime under test",
+                "file counts, test counts, skips and failures",
+                "Keep incompatible files on the old runner",
+                "reset state after every file", "randomize file order")):
+            bad.append(f"{fid}: test runner swap card is missing coverage or state guardrails")
         card_lines = [" ".join(ln.split()) for ln in body.splitlines()]
+        volume = _as_dict(doc.get("per_workflow_monthly_volume"))
+        workflow = str(f.get("workflow_file") or "")
+        runs = volume.get(workflow)
+        if ts.get("workflow_runs_30d") != runs:
+            bad.append(f"{fid}: runner-minute ceiling uses a different 30-day workflow count")
+        if type(runs) is int and runs > 0:
+            upper = round(d * runs / 60, 1)
+            if f.get("runner_min_saving_ceiling") != upper or f.get("runner_min_unsized_reason"):
+                bad.append(f"{fid}: runner-minute ceiling must be the step median × "
+                           f"the 30-day workflow count ({upper:.1f} min/mo), uncredited")
+            effect = (f"at most {upper:.1f} min/mo (step median × {runs} workflow runs "
+                      "in 30 days; assuming one step per run; uncredited ceiling)")
+        else:
+            reason = ("the observed 30-day workflow run count is zero" if runs == 0
+                      else "the 30-day workflow run count is unavailable")
+            if (f.get("runner_min_unsized_reason") != reason
+                    or f.get("runner_min_saving_ceiling") is not None):
+                bad.append(f"{fid}: runner-minute saving is unsized and needs the volume reason")
+            effect = f"unsized ({reason})"
+        minute_line = f"- **Runner minutes:** runner-minute saving: {effect}."
+        if card_lines.count(minute_line) != 1:
+            bad.append(f"{fid}: card must state its runner-minute effect exactly once")
         for t in tools:
             row = str(t.get("row") or "")
             # The tool's own row: the target is named the native replacement,
             # never "a drop-in" (that is a fit, stated by the row's `fit:`).
+            if row in _VR_OPT84_PYTHON_ROWS:
+                src, target, docs = _VR_OPT84_PYTHON_ROWS[row]
+                lead = f"- **{src} → {target}:**"
+                line = next((line for line in card_lines if line.startswith(lead)), "")
+                if t.get("fit") == "recipe-only":
+                    detail = f"{target} is lockfile migration guidance. docs: {docs}"
+                else:
+                    fit = " ".join(_vr_opt84_fit_words(t).split())
+                    detail = f"{target} is a benchmark candidate. fit: {fit}. docs: {docs}"
+                if detail not in line or any(
+                        _flatten_cell(str(note)) not in flat
+                        for note in _as_list(t.get("python_notes"))):
+                    bad.append(f"{fid}: card changes {row}'s benchmark, fit or Python notes")
+                continue
             src = _VR_OPT84_SOURCE_NAME.get(row)
             tgt = _VR_OPT84_TARGET_NAME.get(row)
             if src and tgt:
@@ -12139,9 +12681,16 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
                 if tline is None:
                     bad.append(f"{fid}: card has no row for {row!r}")
                 else:
-                    if f"{tgt} {_VR_OPT84_REPLACEMENT} (published range" not in tline:
+                    replacement = ("is a benchmark candidate with Vue-compatible tooling"
+                                   if row == "tsc" and re.search(
+                                       r"(?:^|[\s/])vue-tsc\b", str(t.get("leaf_command") or ""))
+                                   else _VR_OPT84_REPLACEMENT)
+                    if row == "test":
+                        replacement = _VR_OPT84_TEST_REPLACEMENT
+                    suffix = "" if row in _VR_OPT84_UNRANGED_ROWS else " (published range"
+                    if f"{tgt} {replacement}{suffix}" not in tline:
                         bad.append(f"{fid}: card's {row!r} row does not name {tgt} "
-                                   f"{_VR_OPT84_REPLACEMENT!r}")
+                                   f"{replacement!r}")
                     # The fit the row SHOWS is the fit the engine STAMPED: a
                     # dual-run shown as a drop-in is a coverage loss in waiting.
                     want_fit = " ".join(_vr_opt84_fit_words(t).split())
@@ -12165,7 +12714,8 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
             if mig and f"migration guide: {mig}" not in flat:
                 bad.append(f"{fid}: card is missing the migration guide for {row!r}")
             rng = _VR_OPT84_PUBLISHED_RANGE.get(row)
-            if rng and f"published range {rng}" not in flat:
+            if rng and (rng if row in _VR_OPT84_UNRANGED_ROWS
+                        else f"published range {rng}") not in flat:
                 bad.append(f"{fid}: card is missing the published range for {row!r}")
         # Names and commands are repo text, not duration claims: they come out
         # before the scan. Anything else with a time unit must be the step's or
@@ -12179,7 +12729,7 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
             literal |= {str(x) for x in _as_list(t.get("benchmark_commands"))}
             literal |= {str(x) for x in _as_list(t.get("fit_reasons"))}
         literal |= {_flatten_cell(x) for x in list(literal)}
-        unquoted = flat
+        unquoted = flat.replace(minute_line, "", 1)
         for nm in sorted((" ".join(x.split()) for x in literal if x.strip()),
                          key=len, reverse=True):
             unquoted = unquoted.replace(nm, " ")
@@ -12192,7 +12742,8 @@ def check_opt84_tool_swap(report: str, findings_path: Path | None) -> Check:
         if others:
             bad.append(f"{fid}: card carries duration(s) {others} other than the "
                        f"step's {d:.0f}s and the job's {job_p50:.0f}s")
-        if re.search(r"\bsaves?\b|\*\*Saving:\*\*|min/mo|runner-minute", flat, re.I):
+        if re.search(r"\bsaves?\b|\*\*Saving:\*\*|min/mo|runner-minute",
+                     flat.replace(minute_line, "", 1), re.I):
             bad.append(f"{fid}: card claims a saving")
         want_pct = f"{(share or 0.0) * 100:.0f}%"
         pct = [p.replace(" ", "") for p in
@@ -13007,6 +13558,79 @@ def _fmt_clock(seconds: float) -> str:
     return f"{s}s" if s < 60 else f"{s // 60}m {s % 60:02d}s"
 
 
+_START_DELAY_OFFSET_RE = re.compile(r"Started \*\*([^*]+)\*\* after the first job began \(median\)")
+_START_DELAY_LEVER_RE = re.compile(r"up to \*\*([^*]+)\*\* on the sampled dependency path")
+_START_DELAY_HEADLINE_RE = re.compile(
+    r"^> \*\*Largest (?:opportunity to benchmark|upstream opportunity):\*\* .* has "
+    r"(\d+m \d{2}s|\d+s) of measured headroom on the pole's dependency path", re.M)
+
+
+def check_start_delay_stages_match_findings(report: str, findings_path: Path | None) -> Check:
+    """#542: every rendered start offset and upstream lever ceiling re-derives from the
+    `start_delay` of the pole whose section renders it, and the Bottom-line upstream
+    headline names the largest ceiling Long pole 1 renders. A stage the findings do not
+    carry, a figure from another pole, or a smaller ceiling in the headline fails."""
+    name = "long-pole start-delay stages re-derive from findings.json (#542)"
+    offsets = _START_DELAY_OFFSET_RE.findall(report)
+    levers = _START_DELAY_LEVER_RE.findall(report)
+    headlines = _START_DELAY_HEADLINE_RE.findall(report)
+    if not (offsets or levers or headlines):
+        return Check(name, True, "no start-delay stage rendered")
+    data, err = _load_findings_doc(findings_path)
+    if err:
+        return Check(name, True, f"{err} - cannot re-derive the start-delay stages",
+                     skipped=True)
+    by_pole: dict[tuple[str, str], tuple[str | None, set[str]]] = {}
+    for pole in _as_list(_as_dict(data.get("pr_critical_path")).get("poles")):
+        pole = _as_dict(pole)
+        delay = _as_dict(pole.get("start_delay"))
+        if not delay:
+            continue
+        offset = delay.get("median_start_offset_s")
+        ceilings = {_fmt_clock(c) for stage in _as_list(delay.get("predecessors"))
+                    for lever in _as_list(_as_dict(stage).get("levers"))
+                    for c in [_as_dict(lever).get("ceiling_s")]
+                    if isinstance(c, (int, float))}
+        key = (Path(str(pole.get("workflow_file") or "")).name,
+               _cmp_name(str(pole.get("job") or pole.get("check") or "")))
+        by_pole[key] = (_fmt_clock(offset) if isinstance(offset, (int, float)) else None,
+                        ceilings)
+    bad: list[str] = []
+    seen_offsets = seen_levers = 0
+    first_levers: list[str] | None = None
+    for wf, check, body in _pole_header_sections(report):
+        rendered_offsets = _START_DELAY_OFFSET_RE.findall(body)
+        rendered_levers = _START_DELAY_LEVER_RE.findall(body)
+        if first_levers is None:
+            first_levers = [v.strip() for v in rendered_levers]
+        seen_offsets += len(rendered_offsets)
+        seen_levers += len(rendered_levers)
+        if not (rendered_offsets or rendered_levers):
+            continue
+        want = by_pole.get((Path(wf).name, _cmp_name(check)))
+        pole = f"`{wf}` ▸ {check}"
+        if want is None:
+            bad.append(f"{pole} renders start-delay stages but findings carry none")
+            continue
+        bad += [f"{pole} start offset {v!r} (findings: {want[0]})"
+                for v in rendered_offsets if v.strip() != want[0]]
+        bad += [f"{pole} upstream ceiling {v!r}"
+                for v in rendered_levers if v.strip() not in want[1]]
+    if seen_offsets != len(offsets) or seen_levers != len(levers):
+        bad.append("start-delay figure(s) rendered outside any long-pole section")
+    if headlines:
+        largest = max((_parse_clock_to_s(v) or 0 for v in first_levers or []), default=None)
+        for v in headlines:
+            if largest is None or _parse_clock_to_s(v) != largest:
+                bad.append(f"upstream headline {v!r} is not the largest ceiling Long pole 1 "
+                           f"renders ({_fmt_clock(largest) if largest is not None else 'none'})")
+    if bad:
+        return Check(name, False, "rendered start-delay figure(s) do not re-derive from "
+                     "findings.json start_delay: " + "; ".join(bad))
+    return Check(name, True, f"{len(offsets)} start offset(s), {len(levers)} lever(s), "
+                 f"{len(headlines)} headline(s) re-derive")
+
+
 def _populations_per_pr(cp: dict) -> list[list[tuple[str, float]]]:
     """Each sampled PR's positive-duration checks, slowest-first — the per-PR ground truth the
     floor is re-derived from (re-derive, never proxy the renderer). [] when no populations."""
@@ -13267,13 +13891,37 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
         return Check(name, False,
                      "an unmeasured path-filter finding vanished instead of appearing "
                      "in 'Also noticed'")
-    if not pole_jobs:
+    if not pole_jobs and not any(
+            _as_dict(f).get("pattern") == "OPT115" for f in findings):
         return Check(name, True, "no drilled poles", skipped=True)
     offenders = []
     for f in findings:
         if not isinstance(f, dict) or f.get("advisory"):
             continue
         pat = str(f.get("pattern", ""))
+        if pat == "OPT115":
+            fact = _as_dict(f.get("parallel_test_file"))
+            workers = fact.get("workers")
+            step = _num(fact.get("step_s"))
+            file_s = _num(fact.get("file_s"))
+            total = _num(fact.get("total_file_s"))
+            ceiling = _num(f.get("modeled_step_saving_ceiling_s"))
+            if (type(workers) is not int or workers <= 1
+                    or not step or not file_s or not total or not ceiling
+                    or not 0 < file_s <= min(step, total)
+                    or ceiling != round(file_s - total / workers, 1)
+                    or f.get("sizing_basis") != "modeled"
+                    or f.get("runner_min_saving") is not None
+                    or f.get("wall_clock_p50_s") is not None):
+                return Check(name, False, "OPT115 credits or misstates its modeled step ceiling")
+            block = next((part for part in appendix.split("<details>")
+                          if "<summary><strong>OPT115 " in part), "")
+            expected = (f"**Modeled step:** Modeled runner-second saving: at most "
+                        f"{ceiling:.1f}s per matching run, zero added with "
+                        f"{workers} unchanged workers.")
+            if expected not in block:
+                return Check(name, False, "OPT115 omits its modeled step ceiling or worker count")
+            continue
         if pat not in block_keys:
             continue   # this pattern isn't rendered in the appendix
         if f.get("non_pr_lane") is True:
@@ -13281,6 +13929,9 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
             # as non-PR-only is a separate lane disclosure even when its static
             # job name matches, and the lane-isolation check independently
             # requires zero merge-gate wall-clock credit and a rendered tag.
+            continue
+        if pat == "OPT116":
+            # The separate schema-build check requires the explicitly uncredited estimate.
             continue
         if pat in {"OPT13", "OPT82", "OPT106"}:
             # Numberless BY DESIGN, not valueless: the engine's `_on_pole_job`
@@ -13341,6 +13992,61 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
                      "framed in 'Also noticed' as valueless off-path minor cleanup — a "
                      "self-contradiction: " + "; ".join(sorted(set(offenders))))
     return Check(name, True, "no valueless all-pole-job finding framed as off-path cleanup")
+
+
+def check_test_schema_build(report: str, findings_path: Path | None = None) -> Check:
+    """Bind the schema-build ceiling and quoted boundaries to the captured job."""
+    name = "test schema-build evidence matches the captured job"
+    if not findings_path:
+        return Check(name, True, "no findings", skipped=True)
+    try:
+        data = _as_dict(json.loads(findings_path.read_text(encoding="utf-8")))
+    except (OSError, json.JSONDecodeError):
+        return Check(name, True, "findings unreadable", skipped=True)
+    findings = [f for f in _as_list(data.get("findings"))
+                if _as_dict(f).get("pattern") == "OPT116"]
+    if not findings:
+        return Check(name, True, "no test schema-build findings", skipped=True)
+    appendix = _section(report, "Also noticed")
+    for f in findings:
+        fact = _as_dict(f.get("test_schema_build"))
+        seconds = _num(fact.get("seconds"))
+        migrations = fact.get("migrations")
+        workers = fact.get("worker_databases")
+        if (not seconds or seconds <= 0 or type(migrations) is not int or migrations < 0
+                or type(workers) is not int or workers < 0
+                or _num(f.get("modeled_step_saving_ceiling_s")) != seconds
+                or f.get("runner_min_saving") is not None
+                or f.get("wall_clock_p50_s") is not None):
+            return Check(name, False, "OPT116 credits or misstates its schema-build ceiling")
+        block = next((part for part in appendix.split("<details>")
+                      if "<summary><strong>OPT116 " in part), "")
+        evidence = f"{migrations} migration applications observed"
+        if workers:
+            evidence += f" across {workers} worker databases"
+        if f"Measured schema build: {seconds:.1f}s. {evidence}" not in block:
+            return Check(name, False, "OPT116 omits its schema-build duration or counts")
+        bounds = [fact.get("start_line"), fact.get("end_line")]
+        matching_fences = re.findall(
+            '\\*\\*Schema-build boundaries \\(captured log\\):\\*\\*\\s+```text\\n(.*?)\\n```',
+            block, flags=re.DOTALL)
+        if (not all(isinstance(bound, str) and bound.strip() for bound in bounds)
+                or not any(all(bound in fence.splitlines() for bound in bounds)
+                           for fence in matching_fences)):
+            return Check(name, False, "OPT116's quoted boundaries differ from its recorded log evidence")
+        bundle = _as_dict(data.get("data_bundle"))
+        entries = [entry for entry in _as_list(bundle.get("logs"))
+                   if _as_dict(entry).get("job_id") == fact.get("job_id")]
+        if len(entries) == 1 and bundle.get("logs_dir") and entries[0].get("file"):
+            log_path = Path(str(bundle["logs_dir"])) / Path(str(entries[0]["file"])).name
+            if log_path.is_file():
+                from hashlib import sha256
+                observed = {sha256(line.encode()).hexdigest() for line in
+                            log_path.read_text(encoding="utf-8").splitlines()}
+                expected = {fact.get("start_line_sha256"), fact.get("end_line_sha256")}
+                if len(expected) != 2 or not expected <= observed:
+                    return Check(name, False, "OPT116's boundaries are missing from the captured job log")
+    return Check(name, True, "schema-build ceilings and log statements agree")
 
 
 # --- #2: rendered per-workflow gate frequency must match the populations re-derivation -----------
@@ -13585,6 +14291,106 @@ def check_workflow_gate_frequency_matches(report: str, findings_path: Path | Non
     if checked == 0:
         return Check(name, True, f"no re-derivable gate-frequency claim{tail}", skipped=True)
     return Check(name, True, f"all {checked} gate-frequency claim(s) match populations{tail}")
+
+
+def check_gate_sample_coverage(report: str, findings_path: Path | None) -> Check:
+    """The PR data-basis warning and each row describe the recorded population."""
+    name = "PR gate rows disclose their window and per-check sample coverage"
+    if not findings_path or _is_static_only(report):
+        return Check(name, True, "no findings / static-only", skipped=True)
+    try:
+        data = json.loads(findings_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return Check(name, True, "findings unreadable", skipped=True)
+    cp = _as_dict(_as_dict(data).get("pr_critical_path"))
+    coverage = _as_dict(cp.get("gate_sample_coverage"))
+    if not coverage:
+        return Check(name, True, "no elapsed gate window recorded", skipped=True)
+
+    first_record = _vr_capture_time(cp.get("sample_span_first"))
+    last_record = _vr_capture_time(cp.get("sample_span_last"))
+    first = first_record[0] if first_record else None
+    last = last_record[0] if last_record else None
+    elapsed = _num(coverage.get("elapsed_s"))
+    cutoff = _num(coverage.get("short_window_days"))
+    if (first is None or last is None or elapsed is None or elapsed < 0
+            or elapsed != (last - first).total_seconds()):
+        return Check(name, False, "recorded elapsed window disagrees with its timestamps")
+    if cutoff != _VR_GATE_SHORT_SAMPLE_DAYS:
+        return Check(name, False, f"recorded short-window cutoff {cutoff!r} is not the "
+                     f"{_VR_GATE_SHORT_SAMPLE_DAYS}-day report default")
+    gate_row = next((line for line in report.splitlines()
+                     if line.startswith("| **PR gate sample** |")), "")
+    seconds = (last - first).total_seconds()
+    days = seconds / (24 * 60 * 60)
+    span = (f"{days * 24:.1f} hours" if days < 1
+            else f"{math.floor(days * 10) / 10:.1f} days")
+    warning = "**Short sample window:**"
+    unit = "day" if _VR_GATE_SHORT_SAMPLE_DAYS == 1 else "days"
+    sentence = (f"{warning} the newest PR runs on the sampled commits were triggered "
+                f"within {span} of one another, under {_VR_GATE_SHORT_SAMPLE_DAYS} {unit}. "
+                "The gate frequencies describe that window only.")
+    if ((days < _VR_GATE_SHORT_SAMPLE_DAYS and sentence not in gate_row)
+            or (days >= _VR_GATE_SHORT_SAMPLE_DAYS and warning in gate_row)):
+        return Check(name, False, "PR data-basis line has a missing or incorrect window warning")
+
+    total = cp.get("check_present_n_pr")
+    minimum = cp.get("gate_min_count_for_ranking")
+    if type(total) is not int or total <= 0 or type(minimum) is not int or minimum <= 0:
+        return Check(name, True, "window verified; no eligible per-check samples")
+    if minimum != _VR_GATE_MIN_COUNT_FOR_RANKING:
+        return Check(name, False, f"recorded low-confidence minimum {minimum!r} is not the "
+                     f"{_VR_GATE_MIN_COUNT_FOR_RANKING}-commit report default")
+    eligible = []
+    for row in _as_list(cp.get("checks")):
+        if _as_dict(row).get("required_reachable") is False:
+            continue
+        present, count = row.get("present_on"), row.get("pole_n")
+        if type(present) is not int or type(count) is not int:
+            continue
+        if not 0 <= count <= present <= total:
+            return Check(name, False, f"check {row.get('name')!r} has impossible sample "
+                         f"counts ({count} last, {present} present, {total} total)")
+        eligible.append((row, present, count))
+    eligible.sort(key=lambda item: -item[2])
+    shown = eligible[:_VR_GATE_COVERAGE_ROWS_CAP]
+    expected = []
+    for row, present, count in shown:
+        label = _flatten_cell(_strip_scope(str(row.get("name") or "")))
+        confidence = (f"low confidence: ran on fewer than {minimum} commits"
+                      if present < minimum else "")
+        expected.append(f"> | `{label}` | {count / total:.0%} ({count}/{total}) "
+                        f"| {present}/{total} | {confidence} |")
+    # The table must hold exactly the expected rows, in order: no extra, duplicated
+    # or uncapped row may ride along with the required ones.
+    lines = report.splitlines()
+    header = "> | Check | Finishes last | Sampled PR commits that ran it | Coverage |"
+    starts = [i for i, line in enumerate(lines) if line == header]
+    if len(starts) > 1 or (starts and not expected):
+        return Check(name, False, "per-check coverage table appears where no rows are due "
+                     "or more than once")
+    actual = []
+    if starts:
+        for line in lines[starts[0] + 2:]:
+            if not line.startswith("> | "):
+                break
+            actual.append(line)
+    if actual != expected:
+        missing = [row for row in expected if row not in actual]
+        if missing:
+            label = missing[0].split("`")[1] if "`" in missing[0] else missing[0]
+            return Check(name, False, f"missing or incorrect per-check coverage for {label!r}")
+        return Check(name, False, f"per-check coverage table has {len(actual)} rows; "
+                     f"the retained sample gives {len(expected)}")
+    hidden = len(eligible) - len(shown)
+    if hidden:
+        noun = "more check" if hidden == 1 else "more checks"
+        if f"> _+{hidden} {noun} not shown;" not in report:
+            return Check(name, False, f"per-check coverage hides {hidden} row(s) without "
+                         "disclosing the count")
+    elif re.search(r"^> _\+\d+ more checks? not shown;", report, re.MULTILINE):
+        return Check(name, False, "per-check coverage claims hidden rows it does not have")
+    return Check(name, True, "window and per-check coverage agree with the retained sample")
 
 
 def check_gate_frequency_confidence(report: str, findings_path: Path | None) -> Check:
@@ -15587,6 +16393,74 @@ def check_opt13_build_in_script_provenance(findings_path: Path | None) -> Check:
     for finding in findings:
         fid = str(finding.get("id") or "OPT13")
         jobs = [str(job) for job in _as_list(finding.get("affected_jobs")) if str(job)]
+        workflow_build = _as_dict(finding.get("opt13_workflow_build"))
+        if workflow_build:
+            kind = workflow_build.get("kind")
+            producer_wf = workflow_build.get("producer_workflow")
+            producer_job = workflow_build.get("producer_job")
+            workflow = finding.get("workflow_file")
+            graph = _as_dict(data.get("workflow_job_graph"))
+            producer_nodes = _as_dict(graph.get(producer_wf))
+            observed = [_num(value) for value in
+                        _as_list(workflow_build.get("sampled_step_seconds"))]
+            seconds = _num(workflow_build.get("step_p50_s"))
+            evidence = _as_list(workflow_build.get("sampled_run_ids"))
+            if (not observed or any(value is None or value <= 0 for value in observed)
+                    or seconds != round(statistics.median(observed), 1)
+                    or len(observed) != workflow_build.get("sampled_steps")
+                    or not evidence or any(not isinstance(run, str) for run in evidence)
+                    or len(set(evidence)) > len(observed)):
+                failures.append(f"{fid} repeated-build ceiling disagrees with its observed steps")
+            ceiling = finding.get("opt13_wall_clock_ceiling_s")
+            gating = workflow_build.get("on_gating_path")
+            if (gating is True and (kind != "repeat_after_needs" or seconds is None
+                                    or _num(ceiling) != seconds)) or (
+                    gating is not True and ceiling is not None):
+                failures.append(f"{fid} states a wall-clock ceiling off the gating path")
+            per_run = [_num(value) for value in
+                       _as_list(workflow_build.get("sampled_run_step_seconds"))]
+            if (not per_run or any(value is None or value <= 0 for value in per_run)
+                    or len(per_run) != len(set(evidence))
+                    or abs(sum(per_run) - sum(v for v in observed if v is not None)) > 0.01
+                    or _num(workflow_build.get("run_step_p50_s"))
+                    != round(statistics.median(per_run), 1)):
+                failures.append(f"{fid} per-run build totals disagree with its observed steps")
+            else:
+                monthly_runs = finding.get("workflow_runs_30d")
+                expected_monthly = (round(statistics.median(per_run) * monthly_runs / 60.0, 1)
+                                    if isinstance(monthly_runs, int) and monthly_runs > 0
+                                    else None)
+                if _num(finding.get("opt13_runner_min_ceiling")) != expected_monthly:
+                    failures.append(f"{fid} runner-minute ceiling is not every repeated leg "
+                                    "per run times the 30-day volume")
+            if (not any(key == producer_job or spec.get("name") == producer_job
+                        for key, spec in producer_nodes.items())
+                    or len(jobs) != 1 or "keep built-output tests on the built path"
+                    not in str(finding.get("fix_strategy") or "").lower()):
+                failures.append(f"{fid} lacks a build producer or a built-output safeguard")
+            if kind == "repeat_after_needs" and workflow == producer_wf:
+                nodes = _as_dict(graph.get(workflow))
+                origin = next((key for key, spec in nodes.items() if jobs and
+                               (key == jobs[0] or spec.get("name") == jobs[0])), None)
+                matches_producer = {key for key, spec in producer_nodes.items()
+                                    if key == producer_job or spec.get("name") == producer_job}
+                pending = list(_as_dict(nodes.get(origin)).get("needs") or [])
+                visited = set()
+                while pending:
+                    parent = pending.pop()
+                    if parent not in visited:
+                        visited.add(parent)
+                        pending.extend(_as_dict(nodes.get(parent)).get("needs") or [])
+                if not matches_producer & visited:
+                    failures.append(f"{fid} producer is not upstream in its workflow")
+            elif (kind != "cold_read_only_sibling" or workflow == producer_wf
+                  or (_num(workflow_build.get("cache_misses")) or 0) <= 0):
+                failures.append(f"{fid} lacks a correlated read-only cache miss")
+            if (_num(finding.get("wall_clock_p50_s")) is not None
+                    or _num(finding.get("runner_min_saving")) is not None
+                    or not finding.get("runner_min_unsized_reason")):
+                failures.append(f"{fid} credits an unbenchmarked duplicate-build replacement")
+            continue
         matches = [entry for entry in entries if isinstance(entry, dict)
                    and str(entry.get("workflow_file") or "")
                    == str(finding.get("workflow_file") or "")
@@ -16104,6 +16978,9 @@ _VR_LEAF_STEP_CATEGORY: dict[str, str | frozenset[str]] = {
     "vitest-v8-coverage": "test",
     "vitest-isolate-pool": "test",
     "vitest-import-bound": "test",
+    "vitest-jsdom-css-parse": "test",
+    "pytest-startup-collection": "test",
+    "pytest-startup-bound": "test",
     "playwright-parallel": "test",
     "pytest-no-xdist": "test",
     "per-invocation-startup": "test",
@@ -16152,6 +17029,114 @@ def _pole_dominant_categories(findings_path: Path | None) -> dict[tuple[str, str
     return out
 
 
+_VR_PYTEST_BANNER_RE = re.compile(r"^=+\s*test session starts\s*=+$")
+_VR_PYTEST_COLLECTED_RE = re.compile(
+    r"^(?:collected [1-9]\d* items?(?: / \d+ (?:errors?|deselected|skipped|selected))*"
+    r"|[1-9]\d* workers? \[[1-9]\d* items?\])$")
+_VR_PYTEST_FINISH_RE = re.compile(
+    r"^=+\s*[1-9]\d* .+\sin \d+(?:\.\d+)?s(?: \([^()=]*\))?\s*=+$")
+_VR_PYTEST_RAN_RE = re.compile(r"\b[1-9]\d* (?:passed|failed|skipped|xfailed|xpassed|errors?)\b")
+def _load_pytest_startup():
+    """The shipped pytest boundary reader, for its `strip_ansi` only: the detector and
+    this verifier strip colour with the same function. None when it cannot load."""
+    path = Path(__file__).resolve().parents[1] / "scripts" / "pytest_startup.py"
+    spec = importlib.util.spec_from_file_location(
+        "ci_speedup_pytest_startup_for_verify", path)
+    if not path.is_file() or spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:  # noqa: BLE001 - a broken reader fails this one check, not all
+        sys.modules.pop(spec.name, None)
+        return None
+    return mod
+
+
+_VR_PYTEST_STARTUP = _load_pytest_startup()
+
+
+def _vr_pytest_longest_session(raw: str) -> list[str] | None:
+    """Rebuild every timestamped pytest session in a captured job log, independently of
+    the engine, and return the boundary lines of the longest one (OPT78 selects it)."""
+    best: tuple[float, list[str]] | None = None
+    start = collected = None
+    for line in raw.splitlines():
+        stamp, _, rest = line.strip().partition(" ")
+        rest = _VR_PYTEST_STARTUP.strip_ansi(rest).strip()
+        line = f"{stamp} {rest}"
+        when = _vr_capture_time(stamp)
+        if rest.startswith("##[group]Run "):
+            start = collected = None
+        elif _VR_PYTEST_BANNER_RE.fullmatch(rest):
+            start, collected = (line, when), None
+        elif start and collected is None and _VR_PYTEST_COLLECTED_RE.fullmatch(rest):
+            collected = (line, when)
+        elif start and _VR_PYTEST_FINISH_RE.fullmatch(rest):
+            if (collected and _VR_PYTEST_RAN_RE.search(rest) and start[1] and collected[1]
+                    and when):
+                wall = (when[0] - start[1][0]).total_seconds()
+                if best is None or wall > best[0]:
+                    best = (wall, [start[0], collected[0], line])
+            start = collected = None
+    return best[1] if best else None
+
+
+def _pytest_startup_evidence_error(body: str, workflow: str, check: str,
+                                   findings_path: Path) -> str:
+    """Recompute the quoted pytest phase lengths and ground them in the stored run."""
+    evidence = re.search(
+        r"^\s*(\S+)\s+=+\s*test session starts\s*=+$\n"
+        r"^\s*(\S+)\s+(?:collected [1-9]\d* items?"
+        r"(?: / \d+ (?:errors?|deselected|skipped|selected))*|"
+        r"[1-9]\d* workers? \[[1-9]\d* items?\])$\n"
+        r"^\s*(\S+)\s+=+\s*[1-9]\d* .+\sin \d+(?:\.\d+)?s"
+        r"(?: \([^()=]*\))?\s*=+$",
+        body, flags=re.MULTILINE)
+    if evidence is None:
+        return "pytest startup is missing the quoted session, collection, or finish line"
+    times = [_vr_capture_time(evidence.group(i)) for i in (1, 2, 3)]
+    if any(time is None for time in times):
+        return "pytest startup evidence contains an unreadable timestamp"
+    start, collected, end = (time[0] for time in times)
+    startup_s = (collected - start).total_seconds()
+    test_s = (end - collected).total_seconds()
+    note = (f"pytest startup and collection observed at {startup_s:.1f}s, "
+            f"followed by {test_s:.1f}s of tests")
+    if note not in body or not startup_s > test_s > 0:
+        return "pytest startup phase times disagree with the quoted boundaries"
+    if not startup_s > 30.0:
+        return "pytest startup is at or under the 30s OPT78 floor"
+    data, err = _load_findings_doc(findings_path)
+    if err or uw is None:
+        return ""
+    bundle = _as_dict(data.get("data_bundle"))
+    for entry in _as_list(bundle.get("logs")):
+        entry = _as_dict(entry)
+        if (_cmp_name(str(entry.get("check", ""))) != _cmp_name(check)
+                or Path(str(entry.get("workflow_file", ""))).name != Path(workflow).name
+                or not bundle.get("logs_dir") or not entry.get("file")):
+            continue
+        path = Path(str(bundle["logs_dir"])) / Path(str(entry["file"])).name
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        if _VR_PYTEST_STARTUP is None:
+            return "pytest startup cannot be grounded: the shipped boundary reader did not load"
+        corpus = {_ground_transform(_VR_PYTEST_STARTUP.strip_ansi(line)).strip()
+                  for line in raw.splitlines()}
+        quoted = [line.strip() for line in evidence.group(0).strip().splitlines()]
+        if any(line not in corpus for line in quoted):
+            return "pytest startup quotes a boundary absent from the captured job log"
+        longest = _vr_pytest_longest_session(raw)
+        if longest is None or [_ground_transform(line).strip() for line in longest] != quoted:
+            return "pytest startup does not quote the longest session in the captured job log"
+        break
+    return ""
+
+
 def check_detector_leaf_agrees_with_dominant_category(report: str,
                                                       findings_path: Path | None) -> Check:
     """**The off-category leaf-hijack class (issue #16).** A rendered pole's crowned MEASURED
@@ -16176,6 +17161,11 @@ def check_detector_leaf_agrees_with_dominant_category(report: str,
     unmapped: list[str] = []
     for wf, check, body in _pole_header_sections(report):
         m = _VR_LEAF_CROWN_RE.search(body)
+        if ((m and m.group(1) == "pytest-startup-collection")
+                or "`pytest-startup-collection`" in body):
+            problem = _pytest_startup_evidence_error(body, wf, check, findings_path)
+            if problem:
+                bad.append(f"`{wf}` ▸ {check}: {problem}")
         if not m:
             continue
         fk = m.group(1)
@@ -16701,6 +17691,10 @@ def check_pole_counts_match_the_pole_basis(report: str, findings_path: Path | No
     except (OSError, json.JSONDecodeError) as e:
         return Check(name, True, f"findings unreadable: {e}", skipped=True)
     cp = _as_dict(data.get("pr_critical_path"))
+    if cp.get("required_check_ladder") is not None or "**Required checks by median finish time**" in report:
+        ladder_check = check_required_check_ladder(report, findings_path)
+        if not ladder_check.ok:
+            return ladder_check
     basis = _vr_pole_basis(cp)
     if basis is None:
         return Check(name, True, "findings predate the stamped pole basis", skipped=True)
@@ -16718,6 +17712,180 @@ def check_pole_counts_match_the_pole_basis(report: str, findings_path: Path | No
         return Check(name, False, "; ".join(bad[:6]))
     return Check(name, True, f"all {len(rows)} pole count(s) re-derive from "
                  f"{len(basis)} per-PR pole-basis row(s)")
+
+
+_VR_REQUIRED_LADDER_MAX_CHECKS = 3
+_VR_REQUIRED_LADDER_TIE_MIN_S = 10
+_VR_REQUIRED_LADDER_TIE_FRACTION = 0.10
+
+
+_VR_LADDER_SAMPLE_RE = re.compile(
+    r"Measured from the first required check's start on (\d+) PR\(s\) that ran every "
+    r"required check\.")
+_VR_LADDER_TIE_RE = re.compile(
+    r"\*\*Near-tied poles\.\*\* (.+?) finishes just (\d+\.\d)s before the first check")
+_VR_LADDER_LATE_RE = re.compile(
+    r"^\*\*Non-required checks that end after the required set:\*\* (.*?)"
+    r"(?: and (\d+) more)?\.$", re.M)
+_VR_LADDER_LATE_ITEM_RE = re.compile(r"(.+?) \(\+(\d+\.\d)s, (\d+) PRs\)(?:, |$)")
+
+
+def _vr_ladder_name(cell: str) -> str:
+    cell = cell.strip().replace("&#124;", "|")
+    if len(cell) >= 2 and cell[0] == "`" and cell[-1] == "`":
+        cell = cell[1:-1]
+    return _cmp_name(cell)
+
+
+def _vr_ladder_printed(report: str) -> tuple[Any, ...]:
+    """(sample count, table rows, tie sentence) as the report prints them."""
+    block = report.split("**Required checks by median finish time**", 1)[1]
+    block = block.split("\n\n**", 3)
+    table = next((part for part in block if "| Required check |" in part), "")
+    rows = []
+    for line in table.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split(" | ")]
+        if len(cells) != 4 or cells[0] in {"Required check", "---"} or set(cells[0]) <= {"-", ":"}:
+            continue
+        rows.append((_vr_ladder_name(cells[0]), cells[1], cells[2].replace("—", "-"),
+                     cells[3]))
+    sample = _VR_LADDER_SAMPLE_RE.search(report)
+    tie = _VR_LADDER_TIE_RE.search(report)
+    return (int(sample[1]) if sample else None, rows,
+            (_vr_ladder_name(tie[1]), tie[2]) if tie else None)
+
+
+def _vr_ladder_expected(checks: list[dict[str, Any]], count: int, tied: bool) -> tuple[Any, ...]:
+    rows = [(_cmp_name(row["check"]), f'{row["median_finish_s"]:.1f}s',
+             f'{row["gap_s"]:.1f}s' if row["gap_s"] is not None else "-",
+             f'{row["last_n"] / count:.0%}') for row in checks]
+    tie = (_cmp_name(checks[1]["check"]), f'{checks[1]["gap_s"]:.1f}') if tied else None
+    return count, rows, tie
+
+
+def _vr_late_printed(report: str) -> tuple[list[tuple[str, str, int]], int]:
+    match = _VR_LADDER_LATE_RE.search(report)
+    if match is None:
+        return [], 0
+    items = [(_vr_ladder_name(item[1]), item[2], int(item[3]))
+             for item in _VR_LADDER_LATE_ITEM_RE.finditer(match[1])]
+    return items, int(match[2] or 0)
+
+
+def check_required_check_ladder(report: str, findings_path: Path | None) -> Check:
+    """Independently check median finish order and each printed single-check cap."""
+    name = "required-check ladder and realizable savings re-derive from matched PRs"
+    if findings_path is None:
+        return Check(name, True, "no findings", skipped=True)
+    try:
+        data = _as_dict(json.loads(findings_path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return Check(name, False, "cannot read findings")
+    cp = _as_dict(data.get("pr_critical_path"))
+    ladder = cp.get("required_check_ladder")
+    if ladder is None:
+        if "**Required checks by median finish time**" in report:
+            return Check(name, False, "ladder has no matched PR evidence")
+        return Check(name, True, "no matched required-check ladder", skipped=True)
+    required = set(_as_list(data.get("required_checks")))
+    optional = set(_as_list(cp.get("dropped_non_required_checks")))
+    ladder = _as_dict(ladder)
+    rows = _as_list(ladder.get("finish_rows"))
+    if (not cp.get("spine_required_scoped") or not required or not rows
+            or len(rows) != ladder.get("sample_n")
+            or any(not isinstance(row, dict) or not required <= row.keys()
+                   or not row.keys() <= (required | optional)
+                   or any(not isinstance(time, (int, float)) or _num(time) is None
+                          or (check in required and time < 0)
+                          for check, time in row.items())
+                   for row in rows)):
+        return Check(name, False, "ladder lacks complete required-check finish rows")
+    ends = {check: round(statistics.median(row[check] for row in rows), 1)
+            for check in required}
+    ordered = sorted(ends, key=lambda check: (-ends[check], check))
+    max_ends = [max(row[check] for check in required) for row in rows]
+    expected = []
+    for index, check in enumerate(ordered[:_VR_REQUIRED_LADDER_MAX_CHECKS]):
+        end = ends[check]
+        gap = None if not index else round(ends[ordered[index - 1]] - end, 1)
+        count = sum(row[check] == last for row, last in zip(rows, max_ends))
+        expected.append({"check": check, "median_finish_s": end, "gap_s": gap, "last_n": count})
+    if expected != ladder.get("checks"):
+        return Check(name, False, "ladder order, gaps or last-finish counts disagree with PRs")
+    tied = len(expected) > 1 and expected[1]["gap_s"] < max(
+        _VR_REQUIRED_LADDER_TIE_MIN_S, _VR_REQUIRED_LADDER_TIE_FRACTION * expected[0]["median_finish_s"])
+    if tied != ladder.get("tied") or tied != ("**Near-tied poles.**" in report):
+        return Check(name, False, "required-check tie disclosure disagrees with finish times")
+    if "**Required checks by median finish time**" not in report:
+        return Check(name, False, "matched required checks have no rendered ladder")
+    if _vr_ladder_printed(report) != _vr_ladder_expected(expected, len(rows), tied):
+        return Check(name, False, "printed ladder cells disagree with the matched PRs")
+    late = []
+    for check in optional:
+        samples = [row[check] - end for row, end in zip(rows, max_ends) if check in row]
+        if samples and (gap := round(statistics.median(samples), 1)) > 0:
+            late.append({"check": check, "median_after_required_s": gap, "observed_n": len(samples)})
+    late.sort(key=lambda row: (-row["median_after_required_s"], row["check"]))
+    has_late = "**Non-required checks that end after the required set:**" in report
+    if late != ladder.get("late_optional") or bool(late) != has_late:
+        return Check(name, False, "late non-required check disclosure disagrees with PRs")
+    if has_late and _vr_late_printed(report) != (
+            [(_cmp_name(row["check"]), f'{row["median_after_required_s"]:.1f}',
+              row["observed_n"]) for row in late[:4]], max(len(late) - 4, 0)):
+        return Check(name, False, "printed late non-required checks disagree with PRs")
+    joint = _as_dict(data.get("joint_scenario_inputs"))
+    solo = (joint.get("topology") == "independent_concurrent"
+            and set(_as_list(joint.get("check_names"))) == required and len(ordered) > 1)
+    caps = ({check: (round(ends[ordered[0]] - ends[ordered[1]], 1) if check == ordered[0]
+                     else 0.0) for check in sorted(required)} if solo else {})
+    if ladder.get("solo_caps", {}) != caps:
+        return Check(name, False, "single-check caps disagree with the independent finish times")
+    by_name = {_cmp_name(check): cap for check, cap in caps.items()}
+    ceilings = [(check, clock) for clock, check in _CEILING_HEADLINE_RE.findall(report)]
+    ceilings += [(check, clock) for _, check, body in _pole_header_sections(report)
+                 for clock in re.findall(
+                     r"What a change here can buy \(wall-clock\):\*\*\s*up to\s*\*\*~"
+                     r"([0-9hms :]+?)\*\*", body)]
+    for check, clock in ceilings:
+        cap = by_name.get(_cmp_name(check))
+        seconds = _parse_clock_to_s(clock)
+        if cap is not None and seconds is not None and seconds > cap + 0.5:
+            return Check(name, False, f"`{check}` claims ~{clock}, above its {cap:.1f}s "
+                         "required-check cap")
+    pattern = re.compile(
+        r"Raw step saving estimate: (\d+(?:\.\d+)?)s\. "
+        r"Realizable merge-wait saving: (\d+(?:\.\d+)?)s\. .*? "
+        r"sets the (\d+(?:\.\d+)?)s limit\. <!-- ci-speedup:required-check-saving (f\d+) -->")
+    rendered = [(fid, float(raw), float(saved), float(cap))
+                for raw, saved, cap, fid in pattern.findall(report)]
+    wanted = []
+    bmf = _VR_BMF_MARKER_RE.search(report)
+    budget = _VR_MINUTE_BUDGET_RE.search(report)
+    admitted = {id(finding) for finding, _, _ in _vr_budget_admissions(
+        data, float(budget[1]))[0]} if budget else set()
+    for finding in _as_list(_vr_dedupe_findings(data).get("findings")):
+        if not isinstance(finding, dict) or not finding.get("required_check_saving"):
+            continue
+        stamp = _as_dict(finding["required_check_saving"])
+        raw = _num(stamp.get("raw_step_s"))
+        saved = _num(finding.get("wall_clock_p50_s"))
+        check = stamp.get("check")
+        cap = caps.get(check)
+        next_check = ordered[1] if len(ordered) > 1 and check == ordered[0] else ordered[0]
+        if (not solo or cap is None or stamp.get("next_check") != next_check
+                or raw is None or saved is None or not 0 <= saved <= min(raw, cap)
+                or stamp.get("cap_s") != cap):
+            return Check(name, False, "a finding exceeds its realizable required-check cap")
+        if (finding.get("advisory") or ((not bmf or bmf[1] != "true")
+                and _vr_bmf_held_back(finding) and id(finding) not in admitted)):
+            continue
+        fid = finding.get("id")
+        if not isinstance(fid, str) or re.fullmatch(r"f\d+", fid) is None:
+            return Check(name, False, "a capped finding lacks a reportable ID")
+        wanted.append((fid, round(raw, 1), round(saved, 1), cap))
+    if sorted(rendered) != sorted(wanted):
+        return Check(name, False, "printed savings disagree with the realizable required-check cap")
+    return Check(name, True, f"{len(rows)} matched PRs and {len(wanted)} bounded findings")
 
 
 # Priced-dollar surface excised 2026-07-20 (the pre-public development archive
@@ -17854,6 +19022,37 @@ def check_minority_gate_tails(report: str, findings_path: Path | None = None) ->
                  else f"{len(stamped)} minority gate tail(s) re-derived")
 
 
+def check_split_job_prompts_preserve_gate(report: str) -> Check:
+    """Require the ruleset change separately from keeping an aggregator."""
+    name = "job-split prompts preserve required checks"
+    if "<!-- ci-speedup:split-job-checklist=v1 -->" not in report:
+        return Check(name, True, "report predates the job-split checklist", skipped=True)
+    bodies = re.findall(
+        r"^#### 🤖 Prompt for your coding agent[^\n]*\n\s*```text\n(.*?)\n```",
+        report, flags=re.MULTILINE | re.DOTALL)
+    split_signals = (
+        "REQUIRED-CHECK CHECKLIST FOR A JOB SPLIT",
+        "into its own sibling job",
+        "only then add shards or jobs",
+        "Go list-then-run recipe:",
+        "Optional --bmf wall-clock recipe: shard the test run",
+        "moving the step to its own job",
+    )
+    failures = []
+    checked = 0
+    for index, body in enumerate(bodies, 1):
+        if not any(signal in body for signal in split_signals):
+            continue
+        checked += 1
+        gate_lines = [line for line in body.splitlines()
+                      if line.startswith("- Add the new checks to the required set")]
+        if len(gate_lines) != 1 or not all(
+                term in gate_lines[0] for term in ("ruleset", "branch protection", "admin")):
+            failures.append(f"prompt {index} omits the administrator's required-check update")
+    return Check(name, not failures,
+                 "; ".join(failures) if failures else f"{checked} job-split prompt(s) checked")
+
+
 def check_job_adding_prompts_state_runner_minute_effect(
         report: str, findings_path: Path | None = None) -> Check:
     """Closed-world prompt guard for fixes that add jobs, shards or machines.
@@ -17949,6 +19148,12 @@ def check_wall_clock_runner_minute_effects(
             measured = _num(finding.get("go_shard_extra_runner_s"))
             if measured is not None:
                 go_per_run_floors.add(int(round(measured)))
+        if finding.get("mutable_shard_timings_static"):
+            if (finding.get("runner_min_saving") is not None
+                    or finding.get("wall_clock_p50_s") is not None
+                    or not finding.get("runner_min_unsized_reason")):
+                failures.append("OPT25 timing pin must carry no credited saving and name why")
+            continue
         if finding.get("positional_splitter_static"):
             continue  # reassigns tests within existing shard jobs; adds no job
         effect = _as_dict(finding.get("runner_minute_effect"))
@@ -18520,6 +19725,9 @@ def check_no_bill_heading_for_unsized_saving(report: str, findings_path) -> Chec
 _VR_BMF_MARKER_RE = re.compile(
     r"<!-- ci-speedup:bmf enabled=(true|false) held=(\d+) -->")
 _VR_DEFAULT_MINUTE_BUDGET_PERCENT = 5.0
+# The marker stamps three decimals, so a value exactly halfway between two
+# stamps lands 0.0005 away plus float error; allow that error.
+_VR_BUDGET_STAMP_TOLERANCE = 0.0005 + 1e-9  # report-defaults: internal
 _VR_MINUTE_BUDGET_RE = re.compile(
     r"<!-- ci-speedup:minute-budget percent=([0-9]+(?:\.[0-9]+)?) "
     r"used=([0-9]+(?:\.[0-9]+)?) limit=([0-9]+(?:\.[0-9]+)?) "
@@ -18756,9 +19964,9 @@ def check_bmf_runner_minute_filter(report: str, findings_path) -> Check:
             budget = budget_markers[0]
             percent = float(budget.group(1))
             admitted, used, limit = _vr_budget_admissions(data, percent)
-            if abs(float(budget.group(2)) - used) > 0.0005:
+            if abs(float(budget.group(2)) - used) > _VR_BUDGET_STAMP_TOLERANCE:
                 budget_bad.append("minute-budget used total does not rederive")
-            if abs(float(budget.group(3)) - limit) > 0.0005:
+            if abs(float(budget.group(3)) - limit) > _VR_BUDGET_STAMP_TOLERANCE:
                 budget_bad.append("minute-budget limit does not rederive")
             if int(budget.group(4)) != len(admitted):
                 budget_bad.append("minute-budget admitted count does not rederive")
@@ -18826,8 +20034,103 @@ def check_bmf_runner_minute_filter(report: str, findings_path) -> Check:
                   else f"{expected} runner-minute-adding lever(s) held back"))
 
 
+# --- teams that made the same fix (references/pattern-companies.json) -------------
+_TEAMS_PREFIX = "**Teams that made this fix:**"
+_TEAMS_CATALOG = re.compile(
+    r"^(- )?\*\*Catalog \(background \+ fix recipe\):\*\* \S+#(opt\d+)--\S*$")
+_TEAMS_DASHES = re.compile("[\u2014\u2013\u2012\u2015\u2212]")
+
+
+def _team_line_at(lines: list[str], i: int) -> bool:
+    return lines[i].startswith(_TEAMS_PREFIX) or lines[i].startswith("- " + _TEAMS_PREFIX)
+
+
+def _without_team_lines(report: str) -> str:
+    """The report with every teams line (and the blank line the bold form adds)
+    removed. The other checks judge what ci-speedup measured on THIS repo; a
+    team's published result is another company's number and is checked on its
+    own by check_team_lines."""
+    lines = report.split("\n")
+    out: list[str] = []
+    for i, line in enumerate(lines):
+        if _team_line_at(lines, i):
+            if not line.startswith("- ") and out and out[-1] == "":
+                out.pop()
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def _expected_team_line(rows: list[dict]) -> str | None:
+    """The one teams line the shipped map supports for a pattern, rebuilt here
+    from the JSON on its own (this file never imports the renderer): the first
+    row with a result in full, then every other team by name, at most five and a
+    count of the rest."""
+    md = lambda t: re.sub(r"([\\\[\]*])", r"\\\1", t)
+    rows = [r for r in rows if isinstance(r, dict) and r.get("company") and r.get("playbook")]
+    if not rows:
+        return None
+    lead = next((r for r in rows if r.get("result")), None)
+    text = _TEAMS_PREFIX
+    if lead:
+        source = f" ([source]({lead['source']}))" if lead.get("source") else ""
+        result = md(lead["result"]).rstrip()
+        text += (f" **{md(lead['company'])}**, [{md(lead.get('title', ''))}]"
+                 f"({lead.get('technique', lead['playbook'])}){source}: {result}")
+        if not result.endswith((".", "!", "?")):
+            text += "."
+    others: dict[str, str] = {}
+    for r in rows:
+        if not lead or r["company"] != lead["company"]:
+            others.setdefault(r["company"], r["playbook"])
+    names = [f"[{md(n)}]({u})" for n, u in sorted(others.items(), key=lambda kv: kv[0].casefold())]
+    if len(names) > 5:
+        names = names[:5] + [f"{len(others) - 5} more"]
+    if names:
+        text += (" Also: " if lead else " ") + ", ".join(names) + "."
+    return text
+
+
+def check_team_lines(report: str) -> Check:
+    """Each "Teams that made this fix" line sits directly under a catalog link and
+    is, character for character, the line the shipped map supports for that
+    pattern: no team, number, link or word the map does not carry. The line is
+    removed before the other checks run, so this check is all that judges it."""
+    name = "teams named under a finding come from the shipped map, results word for word"
+    lines = report.split("\n")
+    found = [i for i in range(len(lines)) if _team_line_at(lines, i)]
+    if not found:
+        return Check(name, True, "no teams line in this report")
+    path = Path(__file__).resolve().parents[1] / "references" / "pattern-companies.json"
+    try:
+        patterns = json.loads(path.read_text(encoding="utf-8"))["patterns"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return Check(name, False, f"{len(found)} teams line(s) but no readable {path.name}")
+    # The renderer flattens typographic dashes after adding the line.
+    norm = lambda t: _TEAMS_DASHES.sub("-", t)
+    bad: list[str] = []
+    for i in found:
+        line = lines[i]
+        bullet = line.startswith("- ")
+        j = i - 1 if bullet else i - 2
+        m = _TEAMS_CATALOG.match(lines[j]) if j >= 0 else None
+        if not m or (not bullet and lines[i - 1] != ""):
+            bad.append(f"line {i + 1}: not directly under a catalog link")
+            continue
+        pid = m.group(2).upper()
+        expected = _expected_team_line(patterns.get(pid) or [])
+        if expected is None:
+            bad.append(f"line {i + 1} ({pid}): the shipped map names no team for {pid}")
+        elif norm(line[2:] if bullet else line) != norm(expected):
+            bad.append(f"line {i + 1} ({pid}): differs from the line the shipped map supports")
+    return Check(name, not bad,
+                 f"{len(found)} teams line(s) match the shipped map" if not bad else "; ".join(bad))
+
+
 def run_checks(report, report_path, findings_path, skill_repo, clone=None):
-    return [
+    teams = check_team_lines(report)
+    report = _without_team_lines(report)
+    return [teams,
         check_primary_section_present(report, findings_path),
         check_static_only_banner_matches_ci_shape(report, findings_path),
         check_headline_names_wall_clock(report),
@@ -18836,6 +20139,7 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_pole_anchors_resolve(report),
         check_rca_hands_off_never_prescribes(report),
         check_job_adding_prompts_state_runner_minute_effect(report, findings_path),
+        check_split_job_prompts_preserve_gate(report),
         check_wall_clock_runner_minute_effects(report, findings_path),
         check_measured_cause_matches_rendered_timeline(report),
         check_skip_family_prompts_carry_pending_caveat(report),
@@ -18845,6 +20149,7 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_coverage_disclosed(report, findings_path),
         check_pr_sample_stop_reason(report, findings_path),
         check_run_list_gaps_named(report, findings_path),
+        check_timing_source_row(report, findings_path),
         check_required_check_advice_proof(report, findings_path),
         check_prefetch_plan_consumed(report, findings_path),
         check_cost_spine_shallow_disclosed(report, findings_path),
@@ -18859,11 +20164,15 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_data_driven_have_signal(findings_path),
         check_opt13_build_in_script_provenance(findings_path),
         check_opt106_runtime_loader_provenance(findings_path),
+        check_test_schema_build(report, findings_path),
         check_speed_poles_complete(report, findings_path),
+        check_non_pr_step_drill_source(report, findings_path),
+        check_unexplained_spend_rows(report, findings_path),
         check_aggregation_gate_poles_never_prescribe(report, findings_path),
         check_pole_drill_belongs_to_its_job(report, findings_path),
         check_pole_audit_link_reference_resolves(report),
         check_gap_fill_evidence_grounded(report, findings_path),
+        check_start_delay_stages_match_findings(report, findings_path),
         check_no_root_cause_pole_is_gap_filled(report),
         check_dropped_check_not_framed_on_path(report, findings_path),
         check_demoted_pole_not_framed_typical_gate(report, findings_path),
@@ -18927,6 +20236,7 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_spine_heavy_check_disclosed(report, findings_path),
         check_workflow_gate_frequency_matches(report, findings_path),
         check_gate_frequency_confidence(report, findings_path),
+        check_gate_sample_coverage(report, findings_path),
         check_pole_groups_and_bottom_agree(report, findings_path),
         check_bimodal_pole_one_states_modes_and_slow_win(report, findings_path),
         check_pole_not_reframed_as_hygiene(report, findings_path),

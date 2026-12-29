@@ -56,7 +56,7 @@ All paths below are relative to this skill's directory.
 
 **Interaction contract (steps 0 and 4).** Both user-facing questions are a
 **single structured question** — one question, fixed-order options (always
-**≥2 options** unless a step below drops one by name), nothing open-ended, no machinery narration — **via your platform's
+**≥2 options** unless a step below drops one by name), nothing open-ended, options in the user's terms rather than the skill's internal names — **via your platform's
 structured-question tool where one exists**: `AskUserQuestion` on Claude
 Code; on Codex, its built-in user-input request tool (`request_user_input`
 / `tool/requestUserInput`, experimental — **call it when exposed**, never

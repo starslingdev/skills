@@ -332,5 +332,6 @@ left out of this diff"). The reviewer should understand why the PR
 exists from the description alone.
 
 Close with the user's result, then END BY ASKING the kickoff question
-(the offer is that question call, never text you write in its place) —
-and never narrate phases, internal gates, or skill machinery.
+(the offer is that question call, never text you write in its place).
+Keep the close about the user's result rather than a walkthrough of phases or
+internal gates; if the user asks what ran, explain it plainly.

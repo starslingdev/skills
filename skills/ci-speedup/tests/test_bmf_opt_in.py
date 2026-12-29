@@ -602,3 +602,20 @@ def test_zero_budget_on_the_shipped_e2e_example_only_drops_the_budget_lines():
     assert marker and summary_line
     stripped = default.replace(marker.group(0), "", 1).replace(summary_line.group(0), "", 1)
     assert strict == stripped
+
+
+def test_budget_marker_rounded_at_a_half_thousandth_still_rederives(tmp_path):
+    # 5% of 121474.63 is 6073.7315; the renderer stamps it to three places
+    # (6073.731), which sits a hair over 0.0005 from the float value.
+    doc = _budget_doc([_budget_finding("efficient", wall_s=120.0,
+                                       monthly_cost=30.0)])
+    doc["runner_minute_spine"]["totals"][
+        "completed_billable_equiv_min_per_month"] = 121474.63
+    findings_path = tmp_path / "findings.json"
+    findings_path.write_text(json.dumps(doc), encoding="utf-8")
+
+    report = bp.render(doc)
+
+    assert "limit=6073.731 " in report
+    check = vr.check_bmf_runner_minute_filter(report, findings_path)
+    assert check.ok is True, check.detail

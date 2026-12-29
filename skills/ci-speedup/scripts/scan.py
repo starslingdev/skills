@@ -27,10 +27,12 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import json
 import logging
 import os
+import posixpath
 import re
 import shlex
 import subprocess
@@ -131,6 +133,17 @@ from workflow_steps import (  # noqa: E402
 )
 from shell_prefix import SHELL_PREFIX_SRC  # noqa: E402  (one source for three detectors)
 
+# Detector modules import scanner primitives with `from scan import ...`. Run as
+# a script this module is `__main__`; register it as `scan` too so that import
+# reuses it instead of executing a second copy whose run-time globals the CLI
+# never sets. Imported as `scan`, this is a no-op.
+sys.modules.setdefault("scan", sys.modules[__name__])
+
+from detectors import (  # noqa: E402
+    PATTERNS as _REGISTERED_PATTERNS,
+    registered_mapping,
+)
+
 
 # =============================================================================
 # Catalog parsing
@@ -184,7 +197,7 @@ _PATTERN_H1_RE = re.compile(r"^# (OPT\d+) — (.+?)$", re.M)
 _FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n", re.S)
 _INDEX_LINE_RE = re.compile(r"^- (OPT\d+) — ", re.M)
 # Frontmatter keys that describe the source file, not the pattern's METADATA.
-PATTERN_FILE_KEYS = ("category", "status", "aliases", "alias_note")
+PATTERN_FILE_KEYS = ("category", "status", "aliases", "alias_note", "detector_module")
 
 
 def parse_pattern_file(path: Path) -> tuple[dict, str, str, str]:
@@ -1519,29 +1532,6 @@ def _detect_opt76(doc: dict, raw: str) -> list[Hit]:
                     match_text=job_name,
                     snippet=_raw_line(raw, line),
                 ))
-    return hits
-
-
-# ---- OPT23 — Single-Threaded Matrix (P4.3) -----------------------------------
-
-def _detect_opt23(doc: dict, raw: str) -> list[Hit]:
-    """A matrix job with `max-parallel: 1` (serializes the matrix needlessly)."""
-    hits: list[Hit] = []
-    for job_name, job in _jobs_from_doc(doc).items():
-        if not isinstance(job, dict):
-            continue
-        strategy = job.get("strategy") or {}
-        if isinstance(strategy, dict) and str(strategy.get("max-parallel")) == "1":
-            # Anchor within THIS job's block — `max-parallel: 1` recurs across
-            # matrix jobs, so a file-global match would cite the wrong one (the
-            # OPT33/OPT29 wrong-job hazard).
-            line = _line_of_in_job(raw, job_name, "max-parallel: 1")
-            hits.append(Hit(
-                line=line,
-                affected_jobs=[job_name],
-                evidence=f"job `{job_name}` declares `strategy.max-parallel: 1`",
-                match_text=job_name,
-            ))
     return hits
 
 
@@ -4354,33 +4344,44 @@ def _detect_opt1(doc: dict, raw: str) -> list[Hit]:
 # ---- OPT2 — Uncached Large Downloads -----------------------------------------
 
 def _detect_opt2(doc: dict, raw: str) -> list[Hit]:
-    """`playwright install` with no preceding `actions/cache` step in the same
-    job (catalog OPT2 heuristic)."""
+    """A download without a preceding cache or a literal presence check."""
+    from detectors.opt122_overlap_setup_io import setup_download
+
     hits: list[Hit] = []
     for job_name, job in _jobs_from_doc(doc).items():
         if not isinstance(job, dict):
             continue
         leaves = job_walk(job).leaves
-        install = next((lf for lf in leaves if _PW_INSTALL_RE.search(_run(lf.step))), None)
-        if install is None:
-            continue
-        # The claim is "no preceding cache", so it fails CLOSED: any cache
-        # declared before the install counts, `background: true` included (it is
-        # usually awaited by a `wait:` / `wait-all:` before the install, and the
-        # YAML cannot show otherwise). Only a sibling in the install's own
-        # `parallel:` group is excluded: those two run at the same time, so the
-        # restore cannot have happened first. A cache in an EARLIER group counts.
-        if any("actions/cache" in _uses(lf.step)
-               and not (install.group is not None and lf.group == install.group)
-               for lf in leaves[:install.index]):
-            continue  # cached already
-        hits.append(Hit(
-            line=_line_of_in_job(raw, job_name, "playwright install"),
-            affected_jobs=[job_name],
-            evidence=(f"job `{job_name}` runs `playwright install` with no "
-                      f"preceding `actions/cache` step keyed on the Playwright version"),
-            match_text=job_name,
-        ))
+        # Keep the established Playwright lead when the job has several downloads.
+        candidates = sorted(leaves, key=lambda leaf: not _PW_INSTALL_RE.search(_run(leaf.step)))
+        for leaf in candidates:
+            command = _run(leaf.step).strip()
+            if _PW_INSTALL_RE.search(command):
+                what = "playwright install"
+            elif not leaf.step.get("if") and setup_download(command) in (
+                "Rust toolchain download", "APT index refresh and package install"
+            ):
+                what = command
+            else:
+                continue
+            # A cache in the current parallel group is not a prior restore.
+            # A cache in an earlier group can be awaited before this step.
+            if any("actions/cache" in _uses(prior.step)
+                   and not (leaf.group is not None and prior.group == leaf.group)
+                   for prior in leaves[:leaf.index]):
+                continue
+            if what == "playwright install":
+                evidence = (f"job `{job_name}` runs `playwright install` with no "
+                            "preceding `actions/cache` step keyed on the Playwright version")
+            else:
+                evidence = (f"job `{job_name}` runs `{what}` without a visible "
+                            "presence check or preceding cache restore")
+            hits.append(Hit(
+                line=_line_of_in_job(raw, job_name, what), affected_jobs=[job_name],
+                evidence=evidence, match_text=job_name,
+                facts={"opt2_setup_io_static": True} if what != "playwright install" else {},
+            ))
+            break
     return hits
 
 
@@ -7650,8 +7651,132 @@ def _static_cache_family(
     return "declared-cache"
 
 
+_BUN_CACHE_ENV = "BUN_INSTALL_CACHE_DIR"
+_BUN_CACHE_DEFAULT = "~/.bun/install/cache"
+_BUN_INSTALL_RE = re.compile(r"^\s*(bun[ \t]+(?:install|i|ci))(?=\s|$)")
+_BUN_PERSIST_ACTION_RE = re.compile(r"sticky-?disk", re.I)
+
+
+def _bun_literal_dir(value: object, cwd: str = ".") -> str | None:
+    if not isinstance(value, str) or not value or re.search(r"[\n\r\$`%*?\[\]{}]", value):
+        return None
+    path = value.strip().replace("\\", "/")
+    if not path or (path.startswith("~") and not path.startswith("~/")):
+        return None
+    if path.startswith(("/", "~/")) or re.match(r"^[A-Za-z]:/", path):
+        return posixpath.normpath(path)
+    return posixpath.normpath(posixpath.join(cwd, path))
+
+
+def _bun_config_cache_dir(root: Path, cwd: str) -> str | None:
+    """The literal `[install.cache] dir`, "" when none is set, None when unreadable."""
+    # Read the config next to the install, falling back to the checkout config.
+    for directory in dict.fromkeys((root / cwd, root)):
+        path = directory / "bunfig.toml"
+        try:
+            path.lstat()
+            text = _read_config_text(path)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return None
+        if text is None:
+            return None
+        try:
+            import tomllib
+        except ImportError:  # Older supported Python cannot safely parse this config.
+            return None
+        try:
+            install = tomllib.loads(text).get("install", {})
+        except tomllib.TOMLDecodeError:
+            return None
+        if not isinstance(install, dict):
+            return None
+        cache = install.get("cache", {})
+        if not isinstance(cache, dict) or cache.get("disable") is True:
+            return None
+        if "dir" not in cache:
+            return ""
+        return _bun_literal_dir(cache.get("dir"), cwd)
+    return ""
+
+
+def _bun_home_path_covers(saved: str, source: str) -> bool:
+    """Whether an absolute saved path may spell the runner home part of `~/...`."""
+    if not source.startswith("~/") or not (
+            saved.startswith("/") or re.match(r"^[a-z]:/", saved, re.I)):
+        return False
+    parts = source[2:].split("/")
+    return any(saved.casefold().endswith("/" + "/".join(parts[:count]).casefold())
+               for count in range(1, len(parts) + 1))
+
+
+def _bun_missing_cache(doc: dict, job: dict, root: Path,
+                       cache_paths: list[str]) -> tuple[str, str] | None:
+    if _is_self_hosted(job):
+        return None
+    saved = [_bun_literal_dir(path) for path in cache_paths]
+    for step in _steps(job):
+        uses = _uses(step)
+        if uses.startswith("./"):
+            return None  # A local action may persist the cache itself.
+        values = step.get("with") if isinstance(step.get("with"), dict) else {}
+        if _BUN_PERSIST_ACTION_RE.search(uses) and values.get("path") is not None:
+            saved.extend(_bun_literal_dir(line.strip())
+                         for line in str(values.get("path")).splitlines() if line.strip())
+    if None in saved:
+        return None
+    for step in _steps(job):
+        run = _run(step)
+        # A preceding shell write can override the YAML or the checkout config.
+        if ("GITHUB_ENV" in run or "BUN_INSTALL" in run or "XDG_CACHE_HOME" in run
+                or "bunfig.toml" in run
+                or re.search(r"(?:^|[;&\n])\s*(?:cd|pushd|Set-Location)\s", run)):
+            return None
+        for line in run.splitlines():
+            install = _BUN_INSTALL_RE.match(line)
+            if not install:
+                continue
+            if re.search(r"(?:^|\s)(?:--config|--cwd|--no-cache|--help|-h|-g|--global)"
+                         r"(?:[=\s]|$)", line) or re.search(r"[\$`\\]", line):
+                continue
+            cwd = _script_working_directory(job, step, doc)
+            cwd = _bun_literal_dir(cwd)
+            if (cwd is None or cwd.startswith(("/", "~")) or ":" in cwd
+                    or ".." in cwd.split("/") or not _inside_scan_root(root / cwd)):
+                continue
+            env: dict[str, object] = {}
+            for scope in (doc.get("env"), job.get("env"), step.get("env")):
+                if isinstance(scope, dict):
+                    env.update({str(name): value for name, value in scope.items()})
+            # Bun's order: BUN_INSTALL_CACHE_DIR, bunfig.toml, then
+            # <BUN_INSTALL>/install/cache, <XDG_CACHE_HOME>/.bun/install/cache, ~.
+            configured = _bun_config_cache_dir(root, cwd)
+            if _BUN_CACHE_ENV in env:
+                source = _bun_literal_dir(env[_BUN_CACHE_ENV], cwd)
+            elif configured != "":
+                source = configured
+            elif "BUN_INSTALL" in env:
+                base = _bun_literal_dir(env["BUN_INSTALL"], cwd)
+                source = None if base is None else posixpath.join(base, "install/cache")
+            elif "XDG_CACHE_HOME" in env:
+                base = _bun_literal_dir(env["XDG_CACHE_HOME"], cwd)
+                source = None if base is None else posixpath.join(base, ".bun/install/cache")
+            else:
+                source = _BUN_CACHE_DEFAULT
+            if source is None:
+                continue
+            # A restored node_modules already holds the installed packages.
+            modules = posixpath.normpath(posixpath.join(cwd, "node_modules"))
+            if any(_cache_path_covers(path, source) or _cache_path_covers(path, modules)
+                   or _bun_home_path_covers(path, source) for path in saved):
+                continue
+            return install.group(1), source
+    return None
+
+
 def _detect_opt61(
-    doc: dict, raw: str, *, saved_keys: list[str] | None = None,
+    doc: dict, raw: str, *, saved_keys: list[str] | None = None, root: Path | None = None,
 ) -> list[Hit]:
     """Find cache declarations whose own workflow shape prevents useful reuse."""
     hits: list[Hit] = []
@@ -7689,6 +7814,18 @@ def _detect_opt61(
             cache_paths_by_step[id(cache_step)] = step_cache_paths
         blob = "\n".join((_job_run_blob(job), _job_env_blob(job, doc)))
         reasons: list[tuple[str, str, str]] = []
+        bun = _bun_missing_cache(doc, job, root, cache_paths) if root is not None else None
+        if bun is not None:
+            command, path = bun
+            hits.append(Hit(
+                line=_line_of_in_job(raw, job_name, command),
+                affected_jobs=[job_name],
+                evidence=(f"job `{job_name}` runs `{command}` without a cache action "
+                          f"covering Bun's install cache at `{path}`"),
+                match_text=command,
+                facts={"static_cache_lint": True, "cache_family": "bun",
+                       "bun_install_cache_missing": True},
+            ))
 
         for step in cache_steps:
             values = step.get("with") if isinstance(step.get("with"), dict) else {}
@@ -8608,9 +8745,11 @@ def _detect_opt6(doc: dict, raw: str) -> list[Hit]:
 # are held back, and the job's scan_incomplete record names them with the
 # reason below. Presence-based and job-config patterns (a duplicate build, a
 # missing concurrency group) stay true whatever the unread group holds.
-_ABSENCE_STEP_PATTERNS: frozenset[str] = frozenset({
+_LEGACY_ABSENCE_STEP_PATTERNS: frozenset[str] = frozenset({
     "OPT1", "OPT2", "OPT5", "OPT14", "OPT21", "OPT28", "OPT29", "OPT31",
     "OPT39", "OPT46", "OPT76", "OPT91", "OPT108", "OPT109", "OPT111"})
+_ABSENCE_STEP_PATTERNS = _LEGACY_ABSENCE_STEP_PATTERNS | frozenset(
+    pattern.id for pattern in _REGISTERED_PATTERNS.values() if pattern.absence_steps)
 UNREADABLE_GROUP_HELD_BACK_REASON = "job_has_an_unreadable_parallel_group"
 
 
@@ -8636,7 +8775,7 @@ def _hold_back_unreadable(pattern: str, hits: list[Hit], rel: str,
     return kept
 
 
-_DETECTORS: dict[str, Any] = {
+_LEGACY_DETECTORS: dict[str, Any] = {
     "OPT1": _detect_opt1,
     "OPT4": _detect_opt4,
     "OPT6": _detect_opt6,
@@ -8654,7 +8793,6 @@ _DETECTORS: dict[str, Any] = {
     # An unsafe auto-fix would drop a service the tests need. Surfaced as a
     # manual-review checklist item instead (see report `_MANUAL_REVIEW_PATTERNS`).
     "OPT21": _detect_opt21,
-    "OPT23": _detect_opt23,
     "OPT27": _detect_opt27,
     "OPT28": _detect_opt28,
     "OPT76": _detect_opt76,
@@ -8677,6 +8815,46 @@ _DETECTORS: dict[str, Any] = {
     "OPT89": _detect_opt89,
     "OPT102": _detect_opt102,
 }
+_DETECTORS = registered_mapping((
+    *_LEGACY_DETECTORS.items(),
+    *((pattern.id, pattern.detect) for pattern in _REGISTERED_PATTERNS.values()
+      if pattern.kind in {"static", "per-file"}),
+))
+
+# The pre-registry catalog, including declarative and manual rows. Remove an
+# old id when it is migrated. New ids are owned by their own module.
+_LEGACY_PATTERN_IDS = frozenset(
+    f"OPT{number}" for number in range(1, 115) if number not in (10, 13, 23, 67, 92, 95, 99))  # report-defaults: internal
+
+
+def validate_pattern_ownership(catalog_ids: set[str],
+                               legacy: frozenset[str] = _LEGACY_PATTERN_IDS) -> None:
+    registered = set(_REGISTERED_PATTERNS)
+    legacy_ids = legacy | _LEGACY_DETECTORS.keys() | _LEGACY_ABSENCE_STEP_PATTERNS
+    overlap = sorted(registered & legacy_ids)
+    if overlap:
+        raise ValueError(f"{', '.join(overlap)} registered in both legacy dispatch and modules")
+    unknown = sorted(catalog_ids - legacy - registered)
+    if unknown:
+        raise ValueError(f"{', '.join(unknown)} registered in neither legacy dispatch nor modules")
+    missing = sorted(registered - catalog_ids)
+    if missing:
+        raise ValueError(f"{', '.join(missing)} registered without a catalog entry")
+
+
+def validate_registered_dispatch(catalog: list[CatalogEntry]) -> None:
+    """Fail when a scanner record could never be dispatched.
+
+    The per-file pass runs only catalog entries of class `static`, so a
+    `static` or `per-file` record whose entry has another class would never run.
+    """
+    classes = {entry.pattern: entry.finding_class for entry in catalog}
+    unreachable = sorted(
+        pattern.id for pattern in _REGISTERED_PATTERNS.values()
+        if pattern.kind in {"static", "per-file"} and classes.get(pattern.id) != "static")
+    if unreachable:
+        raise ValueError(f"{', '.join(unreachable)} must be catalogued as class static "
+                         "to reach the per-file pass")
 
 
 # =============================================================================
@@ -9562,7 +9740,13 @@ def _read_test_runner_isolation(root: Path) -> dict[str, Any]:
     still on. Never raises: whatever the read hits, the rest of the scan must
     run, so an unexpected failure yields a block the consumer withholds on."""
     try:
-        return _read_test_runner_isolation_unguarded(root)
+        from pytest_startup import read_config as _read_pytest_startup_config
+
+        isolation = _read_test_runner_isolation_unguarded(root)
+        pytest_config = _read_pytest_startup_config(root)
+        if pytest_config:
+            isolation["pytest"] = pytest_config
+        return isolation
     except Exception as e:  # noqa: BLE001 — fail closed, never take the scan down
         # NEVER silently: a crashed reader and a genuinely huge monorepo both
         # withhold the lever, and without this line they are indistinguishable —
@@ -9717,7 +9901,7 @@ def _read_test_runner_isolation_unguarded(root: Path) -> dict[str, Any]:
 # evidence of it. Comments are blanked first, so a commented-out
 # `project: true` is not read as on.
 _TAL_RULES_PATH = (Path(__file__).resolve().parents[1] / "references"
-                   / "type-aware-lint-rules.tsv")
+                   / "type-aware-lint-rules.tsv")  # report-defaults: internal
 _TAL_RULES_CACHE: "dict[str, dict[str, Any]] | None" = None
 _ESLINT_FLAT_NAMES = frozenset(f"eslint.config.{e}"
                                for e in ("js", "mjs", "cjs", "ts", "mts", "cts"))
@@ -10564,10 +10748,9 @@ def _tal_pnpm_catalogs_read(root: Path) -> "tuple[dict[str, dict[str, str]], boo
     return out, bad
 
 
-# The packages whose declared versions OPT84 reads: the tools it can swap, the
-# targets that mean "already swapped", and the recipe-only rows' tools.
+# Read declared tool versions once for both OPT84 and local Vitest guidance.
 _TAL_TOOL_PACKAGES = ("typescript", "prettier", "oxfmt", "oxlint", "eslint",
-                      "@babel/core", "@swc/core", "webpack", "next")
+                      "@babel/core", "@swc/core", "webpack", "next", "vitest")
 _TAL_PRETTIER_PLUGIN_RE = re.compile(
     r"^(?:prettier-plugin-[\w.-]+|@[\w.-]+/prettier-plugin(?:-[\w.-]+)?)$")
 _TAL_CONFIG_FILE_RE = re.compile(
@@ -10744,6 +10927,75 @@ def _tal_prettier_config_plugins(folder: Path, rel_dir: str, present: list[str],
             continue                        # an empty config sets nothing
         _take(obj, _rel(name))
     return found, sorted(set(unread))
+
+
+_VITEST_LOCAL_MIN_VERSION = "5.1.0"
+_AGENT_INSTRUCTION_NAMES = (
+    "AGENTS.md", "CLAUDE.md", "GEMINI.md", ".github/copilot-instructions.md", ".cursorrules",
+)
+_AGENT_INSTRUCTION_BYTES = 128 * 1024  # report-defaults: internal
+
+
+def _vitest_local_version_supported(spec: Any) -> bool:
+    """Require a lower bound that already includes the Vitest flag."""
+    if not isinstance(spec, str):
+        return False
+    match = re.fullmatch(
+        r"(?:[~^=]|>=)?[ \t]*v?(0|[1-9][0-9]{0,8})(?:\.(0|[1-9][0-9]{0,8}))?"
+        r"(?:\.(0|[1-9][0-9]{0,8}))?(?:\+[\w.-]+)?",
+        spec.strip(),
+    )
+    minimum = tuple(map(int, _VITEST_LOCAL_MIN_VERSION.split(".")))
+    return bool(match and tuple(int(part or 0) for part in match.groups()) >= minimum)
+
+
+def _local_vitest_instruction(root: Path, directory: Path) -> str | None:
+    """Return a readable instruction file if none in this scope already names the flag."""
+    paths = []
+    for scope in (directory, *directory.parents):
+        if not scope.is_relative_to(root):
+            break
+        for name in _AGENT_INSTRUCTION_NAMES:
+            path = scope / name
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return None
+            if not _inside_scan_root(path) or not path.is_file():
+                return None
+            try:
+                with path.open("rb") as source:
+                    raw = source.read(_AGENT_INSTRUCTION_BYTES + 1)
+                if len(raw) > _AGENT_INSTRUCTION_BYTES:
+                    return None
+                text = raw.decode("utf-8-sig")
+            except (OSError, UnicodeError):
+                return None
+            if "--since-last-run" in text:
+                return None
+            paths.append(path)
+    return paths[0].relative_to(root).as_posix() if paths else None
+
+
+def _agent_local_vitest_loop(root: Path, version_facts: dict) -> list[dict[str, str]]:
+    versions = version_facts.get("tool_versions") or {}
+    directories = sorted(directory for directory, tools in versions.items() if "vitest" in tools)
+    if not directories:
+        return []
+
+    from collect_runs import _opt84_version
+
+    choices = []
+    for directory in directories:
+        spec = _opt84_version(version_facts, directory, "vitest")
+        if not _vitest_local_version_supported(spec):
+            continue
+        instructions = _local_vitest_instruction(root, root / directory)
+        if instructions:
+            choices.append({"directory": directory or ".", "version": spec, "instructions": instructions})
+    return choices
 
 
 def _read_type_aware_lint(root: Path) -> dict[str, Any]:
@@ -11500,7 +11752,7 @@ _OPT19_PATTERNS: tuple[tuple[str, "re.Pattern[str]", float], ...] = (
     ("setTimeout", re.compile(r"setTimeout\(\s*\w+\s*,\s*(\d+)\s*\)"), 1.0),
     ("sleep/delay", re.compile(r"\bawait\s+(?:\w+\.)?(?:sleep|delay)\(\s*(\d+)"), 1.0),
     ("time.sleep", re.compile(r"time\.sleep\(\s*(\d+(?:\.\d+)?|\.\d+)"), 1000.0),
-)
+)  # report-defaults: internal
 
 _OPT19_FILE_CAP = 8000
 
@@ -11653,6 +11905,329 @@ _OPT25_POSITIONAL_UNSIZED = (
 _OPT25_POSITIONAL_SIZE_NOTE = (
     f"runner-minute saving: unsized ({_OPT25_POSITIONAL_UNSIZED}); the wall-clock "
     "saving is unsized until CI per-test timings measure the imbalance")
+
+_OPT25_JS_SHARD_FIX = (
+    "Record per-file durations from every CI shard with Vitest's JSON reporter, "
+    "Jest's --json or Bun's --update-timings. Pack files longest first by measured "
+    "weight with a stable path tie-break, using a custom Vitest/Jest sequencer, or "
+    "pass Bun --timings so it cuts shards by recorded time. Update each weight "
+    "after every complete default-branch run with w = (w + new) / 2. Resolve "
+    "one timing record by commit or immutable artifact ID in a planner and "
+    "share it across every shard. Verify that every test appears in exactly one shard. Split any "
+    "file that exceeds the per-shard target at the atomic-unit level.")
+_OPT25_JS_SHARD_UNSIZED = "the effect of repartitioning on shard timeouts and reruns was not measured"
+_OPT25_MATRIX_REF_RE = re.compile(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}")
+# `npm test` / `npm t` / `pnpm test` / `yarn test` run the package's `test`
+# script, the same as `<pm> run test` (never `bun test`: that is Bun's runner).
+_OPT25_TEST_SHORTHAND_RE = re.compile(
+    r"(?P<lead>(?:^|[;&|\n])\s*)(?P<pm>npm|pnpm|yarn)\s+(?:test|(?<=npm )t)(?=\s|$)",
+    re.MULTILINE)
+
+
+def _opt25_js_sequencer_source(root: Path, config: Path, text: str,
+                               runner: str) -> str | None:
+    """Read the configured shard sorter without executing JS config or packages."""
+    text = _tal_strip_js_comments(text)
+    exports = re.search(r"(?:export\s+default|module\.exports\s*=)\s*"
+                        r"(?:defineConfig\s*\(\s*)?(?=\{)", text)
+    start = exports.end() if exports else 0
+    value = _tal_balanced(text, start) if text[start:start + 1] == "{" else ""
+    if (not value.endswith("}") or re.search(r"\.\.\.|\b(?:projects|extends)\b", value)
+            or re.search(r"(?:[,{]\s*)\[", value)):
+        return None
+    key = "sequencer" if runner == "vitest" else "testSequencer"
+    members = list(re.finditer(rf"(?:^|[,{{])\s*['\"]?{key}['\"]?\b", value))
+    if not members:
+        # A Jest preset can set testSequencer. Only ts-jest's presets are known
+        # to set none; any other preset is unread, so the order is unclassified.
+        preset = re.search(r"""(?:^|[,{])\s*['"]?preset['"]?\s*:\s*(?:(['"])([^'"\n]+)\1)?""",
+                           value)
+        if runner == "jest" and preset and not re.fullmatch(
+                r"ts-jest(?:/[\w./-]+)?", preset.group(2) or ""):
+            return None
+        # An opaque value can hide an entire sequence/test object.
+        if runner == "vitest" and re.search(
+                r"(?:^|[,{{])\s*['\"]?(?:test|sequence)['\"]?\s*:\s*[^\s{]", value):
+            return None
+        return "the runner's default file assignment"
+    if len(members) != 1:
+        return None
+    assigned = re.match(r"""['"]?\s*:\s*(?:(['"])([^'"\n]+)\1|([\w$]+))\s*[,}]""",
+                        value[members[0].end():])
+    if not assigned:
+        return None
+    reference = assigned.group(2)
+    if reference is None:
+        name = assigned.group(3)
+        reference = next((m.group("spec")
+                          for rx in (_VITEST_IMPORT_CLAUSE_RE, _VITEST_REQUIRE_CLAUSE_RE)
+                          for m in rx.finditer(text)
+                          if name in _import_bindings(m.group("clause"))), None)
+    if reference is None:
+        source = text                 # a sequencer may be declared in this config
+    else:
+        if not reference.startswith(("./", "../")):
+            return None
+        resolved = _resolve_local_import(config, reference, root)
+        if resolved is None:
+            return None
+        try:
+            source = _read_config_text(resolved)
+        except (OSError, ValueError):
+            return None
+        if source is None:
+            return None
+        source = _tal_strip_js_comments(source)
+    shard = re.search(r"\bshard\s*\([^)]*\)\s*\{", source)
+    if not shard:
+        return None
+    start = shard.end() - 1
+    method = _tal_balanced(source, start)
+    definitions: dict[str, str | None] = {}
+    comparators = list(re.compile(r"\.sort\s*\((?P<args>)")
+                       .finditer(source, start, start + len(method)))
+    if (method.endswith("}") and comparators
+            and all(_opt25_sort_order(source, match, definitions) for match in comparators)):
+        # A greedy packer can read recorded times outside the comparator
+        # (`loads[i] += durations[path]`): the order it builds is unclassified.
+        if _opt25_follows_measured(source, method, definitions):
+            return None
+        return "a readable custom shard sorter without a measured sort key"
+    return None
+
+
+def _opt25_js_shard_order(root: Path, cwd: str, tokens: list[str]) -> str | None:
+    tool, *args = tokens
+    runner = tool.rsplit("/", 1)[-1].split("@", 1)[0]
+    if runner == "bun":
+        if args[:1] != ["test"]:
+            return None
+        args = args[1:]
+    elif runner not in ("jest", "vitest") or (
+            runner == "vitest" and args[:1] in (["list"], ["bench"], ["related"])):
+        return None
+    flags = {}
+    for token, following in zip(args, [*args[1:], ""]):
+        if token.startswith("-"):
+            key, equals, value = token.partition("=")
+            flags[key] = value if equals else following
+    shard = re.fullmatch(r"([1-9]\d{0,4})/([1-9]\d{0,4})", flags.get("--shard", ""))
+    if (shard is None or not 1 <= int(shard[1]) <= int(shard[2]) or int(shard[2]) < 2
+            or flags.keys() & {"--root", "--rootDir", "--projects", "--project",
+                               "--workspace", "--testSequencer", "--sequence.sequencer",
+                               "--help", "--version", "--listTests", "-h", "-v"}):
+        return None
+    if runner == "bun":
+        # `--timings` makes Bun cut shards by recorded time; a bunfig that
+        # mentions timings may do the same, so neither is the default order.
+        bunfig = root / cwd / "bunfig.toml"
+        try:
+            configured = "timings" in bunfig.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            configured = False
+        return ("the runner's default file assignment"
+                if not (flags.keys() & {"--config", "-c", "--cwd", "--timings"}
+                        or configured) else None)
+    directory = root / cwd
+    explicit = flags.get("--config", flags.get("-c"))
+    stems = ("vitest.config", "vite.config") if runner == "vitest" else ("jest.config",)
+    candidates = [directory / f"{stem}{ext}"
+                  for stem in stems for ext in _VITEST_RESOLVE_EXTS]
+    if explicit is not None:
+        if not explicit or "${" in explicit or explicit.startswith(("{", "-")):
+            return None
+        candidates = [directory / explicit]
+    try:
+        if runner == "vitest" and any(
+                path.is_file() or path.is_symlink()
+                for stem in ("vitest.workspace", "vitest.projects")
+                for ext in _VITEST_RESOLVE_EXTS for path in [directory / f"{stem}{ext}"]):
+            return None
+        configs = [path for path in candidates if path.is_file() or path.is_symlink()]
+        if explicit is not None and not configs:
+            return None
+        if runner == "vitest" and not explicit:
+            primary = [path for path in configs if path.name.startswith("vitest.")]
+            configs = primary or configs
+        if len(configs) > 1:
+            return None
+        if configs:
+            config = configs[0]
+            text = _read_config_text(config)
+            return _opt25_js_sequencer_source(root, config, text, runner) if text else None
+        if directory != root:
+            return None  # config discovery from another directory is ambiguous
+        if runner == "jest":
+            package = directory / "package.json"
+            if package.is_file() or package.is_symlink():
+                data = json.loads(_read_config_text(package) or "")
+                if not isinstance(data, dict):
+                    return None
+                if "jest" in data:
+                    text = json.dumps(data["jest"])
+                    return _opt25_js_sequencer_source(root, package, text, runner)
+        return "the runner's default file assignment"
+    except (OSError, ValueError):
+        return None
+
+
+def _detect_opt25_builtin_shards(doc: dict, raw: str, root: Path,
+                                 package_scripts: dict[str, Any]) -> list[Hit]:
+    import collect_runs as cr
+
+    scripts = package_scripts.get("package_scripts") or {}
+    unreadable = frozenset(package_scripts.get("package_scripts_unreadable") or ())
+    hits: list[Hit] = []
+    for job_name, job in _jobs_from_doc(doc).items():
+        strategy = job.get("strategy") if isinstance(job, dict) else None
+        matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+        if not isinstance(matrix, dict) or not any(
+                key not in ("include", "exclude") and isinstance(axis, list) and len(axis) > 1
+                for key, axis in matrix.items()):
+            continue
+
+        def matrix_value(match: re.Match[str]) -> str:
+            values = matrix.get(match[1])
+            if (isinstance(values, list) and values
+                    and all(re.fullmatch(r"[1-9]\d{0,4}(?:/[1-9]\d{0,4})?", str(v))
+                            for v in values)):
+                return str(values[0])
+            return match[0]
+
+        for step in _steps(job):
+            run = _run(step)
+            cwd = _opt16_norm_dir(_script_working_directory(job, step, doc))
+            if cwd is None or "$" in cwd or "--shard" not in run:
+                continue
+            expanded = _OPT25_TEST_SHORTHAND_RE.sub(
+                r"\g<lead>\g<pm> run test", _OPT25_MATRIX_REF_RE.sub(matrix_value, run))
+            leaves = cr._resolve_run_leaves(expanded, cwd, scripts, unreadable)
+            for leaf in leaves.leaves:
+                if leaf["wd"] is None or not leaf["tokens"]:
+                    continue
+                order = _opt25_js_shard_order(root, leaf["wd"], leaf["tokens"])
+                if order is None:
+                    continue
+                hits.append(Hit(
+                    line=_line_of_in_job(raw, job_name, "--shard"),
+                    affected_jobs=[job_name], match_text="--shard",
+                    evidence=(f"job `{job_name}` passes `--shard` to "
+                              f"`{leaf['tokens'][0]}` with {order}"),
+                    facts={"positional_splitter_static": True, "pattern_class": "static",
+                           "fix_strategy": _OPT25_JS_SHARD_FIX,
+                           "runner_min_unsized_reason": _OPT25_JS_SHARD_UNSIZED,
+                           "runner_min_saving": None, "wall_clock_p50_s": None,
+                           "size_note": f"runner-minute saving: unsized ({_OPT25_JS_SHARD_UNSIZED})",
+                           "tier": 2, "realization": "none"},
+                ))
+                break
+            else:
+                continue
+            break
+    return hits
+
+
+# A file name that holds recorded test times (`test-timings.json`,
+# pytest-split's `.test_durations`). Matched against the fetched file's own
+# name only, so a `--timings` flag elsewhere on the line or a model's
+# `weights.bin` is not a timing record.
+_OPT25_TIMING_RECORD_RE = re.compile(
+    r"(?:timings?|durations?|test[-_]?times)(?![a-z])", re.I,
+)
+_OPT25_TIMING_REF_RE = re.compile(
+    r"/(?:main|master|latest|HEAD)/|/refs/heads/", re.I,
+)
+# Expressions that name the repository or host, not the revision: a URL built
+# from them still reads a moving branch when its literal path says so.
+_OPT25_REPO_EXPR_RE = re.compile(
+    r"\$\{\{\s*github\.(?:repository|repository_owner|server_url"
+    r"|event\.repository\.(?:name|full_name|owner\.login))\s*\}\}"
+    r"|\$\{?GITHUB_(?:REPOSITORY_OWNER|REPOSITORY|SERVER_URL)\b\}?",
+)
+
+
+def _opt25_names_timing_record(path: str) -> bool:
+    name = re.split(r"[?#]", path, maxsplit=1)[0].rstrip("/").rsplit("/", 1)[-1]
+    return bool(_OPT25_TIMING_RECORD_RE.search(name))
+
+
+def _opt25_mutable_timing_download(step: dict) -> str | None:
+    """The literal text of a step that fetches a moving timing record, else None."""
+    if "matrix." in str(step.get("if") or ""):
+        return None  # only some legs fetch, so the legs cannot disagree
+    uses = str(step.get("uses") or "")
+    action = uses.split("@", 1)[0].casefold()
+    inputs = step.get("with")
+    if action == "dawidd6/action-download-artifact" and isinstance(inputs, dict):
+        name = inputs.get("name")
+        if (isinstance(name, str) and _OPT25_TIMING_RECORD_RE.search(name)
+                and not inputs.get("run_id") and not inputs.get("run_number")
+                and not inputs.get("commit")
+                and not inputs.get("pr") and inputs.get("event") != "pull_request"):
+            return uses
+    if action in {"actions/cache", "actions/cache/restore"} and isinstance(inputs, dict):
+        paths = str(inputs.get("path") or "").splitlines()
+        if (inputs.get("restore-keys")
+                and any(_opt25_names_timing_record(p.strip()) for p in paths)):
+            return uses  # a prefix restore takes whichever entry is newest
+    for line in _run(step).splitlines():
+        command = line.strip()
+        if (re.match(r"^gh\s+run\s+download\b", command)
+                and _OPT25_TIMING_RECORD_RE.search(command)
+                and re.search(r"\$\(\s*gh\s+run\s+list\b", command)):
+            return "gh run download"
+        if not re.match(r"^(?:curl|wget)\s+", command):
+            continue
+        tokens = command.split()
+        output = next((tokens[i + 1] for i, token in enumerate(tokens[:-1])
+                       if token in {"-o", "--output", "-O", "--output-document"}), "")
+        for url in re.findall(r"https?://[^\s'\"<>]+",
+                              _OPT25_REPO_EXPR_RE.sub("repo", command)):
+            if "${" in url or "$(" in url:
+                continue  # the revision may come from a pinned expression
+            if (_OPT25_TIMING_REF_RE.search(url)
+                    and (_opt25_names_timing_record(url)
+                         or _opt25_names_timing_record(output.strip("'\"")))):
+                return command  # the raw line, so the finding points at it
+    return None
+
+
+def _detect_opt25_mutable_shard_timings(doc: dict, raw: str) -> list[Hit]:
+    """A sharded job must not resolve a mutable timing record in each leg."""
+    hits: list[Hit] = []
+    for name, job in _jobs_from_doc(doc).items():
+        strategy = job.get("strategy")
+        matrix = strategy.get("matrix") if isinstance(strategy, dict) else None
+        if not isinstance(matrix, dict) or not (any(
+            str(axis).lower() in {"shard", "shards", "partition", "partitions", "group"}
+            and isinstance(values, list) and len(values) > 1
+            for axis, values in matrix.items()
+        ) or (_matrix_shard_leg_count(job) or 0) > 1):
+            continue
+        for step in _steps(job):
+            marker = _opt25_mutable_timing_download(step)
+            if marker is None:
+                continue
+            reason = "the scan did not measure a difference in shard work"
+            hits.append(Hit(
+                line=_line_of_in_job(raw, name, marker),
+                affected_jobs=[name], match_text=marker,
+                evidence=f"Each leg of job `{name}` independently downloads a mutable test timing record.",
+                facts={
+                    "mutable_shard_timings_static": True, "pattern_class": "static",
+                    "fix_strategy": (
+                        "In one planner job, pin one timing record by commit or immutable artifact "
+                        "ID and pass that same reference to every shard. Check that the union of "
+                        "their test lists is complete and each test appears once."
+                    ),
+                    "runner_min_unsized_reason": reason,
+                    "runner_min_saving": None, "wall_clock_p50_s": None,
+                    "size_note": f"runner-minute saving: unsized ({reason})",
+                    "tier": 2, "realization": "none",
+                },
+            ))
+            break
+    return hits
 
 
 def _opt25_positional_use(text: str, name: str) -> re.Match[str] | None:
@@ -13171,6 +13746,7 @@ def scan(root: Path, catalog_path: Path, default_branch: str | None = None) -> d
     # repeated-analysis form follows `pnpm knip:json` into them), read once and
     # reused for the `type_aware_lint` block below.
     type_aware_lint = _read_type_aware_lint(root)
+    agent_local_loop = _agent_local_vitest_loop(root.resolve(), type_aware_lint)
 
     # OPT91's Xcode flavor reads the project's own xcconfig/pbxproj settings
     # once: a project that already disables the index store or pins its
@@ -13190,7 +13766,7 @@ def scan(root: Path, catalog_path: Path, default_branch: str | None = None) -> d
             # not-yet-implemented (already counted in unmatched_patterns above).
             fn = _DETECTORS.get(entry.pattern)
             if entry.pattern == "OPT61":
-                hits = list(_detect_opt61(doc, raw, saved_keys=repo_cache_saved_keys))
+                hits = list(_detect_opt61(doc, raw, saved_keys=repo_cache_saved_keys, root=root))
             elif entry.pattern == "OPT32":
                 hits = list(_detect_opt32(
                     doc, raw, root=root, default_branch=default_branch))
@@ -13336,6 +13912,11 @@ def scan(root: Path, catalog_path: Path, default_branch: str | None = None) -> d
     # uncredited and hand off the stable-hash + CI-weighted recipe.
     opt25_source_hits, opt25_source_incomplete = _detect_opt25_positional_splitters(root)
     scan_incomplete.extend(opt25_source_incomplete)
+    opt25_source_hits.extend(("OPT25", rel, hit) for rel, doc, raw in parsed
+                             for hit in _detect_opt25_builtin_shards(
+                                 doc, raw, root, type_aware_lint))
+    opt25_source_hits.extend(("OPT25", rel, hit) for rel, doc, raw in parsed
+                             for hit in _detect_opt25_mutable_shard_timings(doc, raw))
     for pat, source_path, hit in opt25_source_hits:
         entry = catalog_by_id.get(pat)
         if entry is None:
@@ -13459,6 +14040,7 @@ def scan(root: Path, catalog_path: Path, default_branch: str | None = None) -> d
         # `npm run lint` resolves through. NOT a finding — the config fact the
         # data-pass OPT82 detector joins to a slow lint job.
         "type_aware_lint": type_aware_lint,
+        **({"agent_local_vitest_loop": agent_local_loop} if agent_local_loop else {}),
         "catalog_patterns_total": len(catalog),
         "catalog_patterns_with_detector": len(static_entries) - len(unmatched_patterns),
         "catalog_patterns_without_detector": sorted(unmatched_patterns),
@@ -13491,16 +14073,39 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--default-branch", default=None,
                    help="Default branch name; if omitted, read from the checkout's origin/HEAD, "
                         "else assume main/master.")
+    p.add_argument("--audit-default-tip", action="store_true",
+                   help="Fetch the audited repository's default branch first and, when the "
+                        "checkout is behind, ahead or dirty, scan a clean temporary copy of "
+                        "its tip; the checkout is not modified (issue #561). The static-only "
+                        "path passes this; run.py does the same check itself.")
     args = p.parse_args(argv)
 
     catalog = args.catalog or (Path(__file__).resolve().parents[1]
                                / "references" / "patterns")
     t0 = time.time()
-    try:
-        result = scan(args.root, catalog, args.default_branch)
-    except FileNotFoundError as e:
-        print(f"ERROR: {e}", file=sys.stderr)
-        return 1
+    with contextlib.ExitStack() as stack:
+        freshness = None
+        scan_root = args.root
+        if args.audit_default_tip:
+            from checkout_freshness import audited_tree, print_checkout_line
+            tree, fresh = stack.enter_context(audited_tree(args.root, args.repo))
+            if isinstance(fresh, str):
+                print(f"ERROR: {fresh}. Stopping before the scan rather than auditing a "
+                      "tree CI does not run: tell the user, and re-run from a checkout of "
+                      "the default branch's tip.", file=sys.stderr)
+                return 1
+            freshness, scan_root = fresh, Path(tree)
+            print_checkout_line(freshness, stream=sys.stderr)
+        try:
+            result = scan(scan_root, catalog, args.default_branch)
+        except FileNotFoundError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            return 1
+    if freshness is not None:
+        from checkout_freshness import stamp
+        result["checkout_freshness"] = stamp(freshness)
+        if freshness.get("status") == "tip" and not args.commit_sha:
+            result["commit_sha"] = freshness.get("tip_sha")
     result["timings"] = {
         "static_scan_s": round(time.time() - t0, 2),
         "run_start_epoch": t0,

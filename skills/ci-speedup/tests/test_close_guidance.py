@@ -222,3 +222,116 @@ def test_experimental_question_tool_is_mirrored_in_the_plain_message():
         "the >=2-option floor (with its named-exception carve-out) is not pinned"
     assert ("phase 6's save option still last and verbatim "
             "(`None, just save the report (.md)`)") in contract
+
+
+def _assert_plain_gap_progress(skill_text: str) -> None:
+    start = skill_text.index("**4a. LLM gap-fill")
+    end = skill_text.index("**4b/4c.", start)
+    phase = re.sub(r"\s+", " ", skill_text[start:end])
+    example = re.search(r'For a status update, say "([^"]+)"', phase)
+    assert example, "phase 4a needs a plain-English progress example"
+    assert not re.search(r"\bpoles?\b|\bOPT\d+\b", example[1], re.IGNORECASE), (
+        "phase 4a progress speaks in internal terms")
+    assert "check's log" in example[1], "name the check whose log is being examined"
+
+
+def test_gap_fill_progress_names_the_check_in_plain_words():
+    _assert_plain_gap_progress(_SKILL_MD)
+
+
+def test_gap_fill_still_covers_every_coverage_gap_pole():
+    start = _SKILL_MD.index("**4a. LLM gap-fill")
+    end = _SKILL_MD.index("**4b/4c.", start)
+    phase = re.sub(r"\s+", " ", _SKILL_MD[start:end])
+    assert "for each such pole" in phase.lower(), (
+        "phase 4a must fill the gap for every coverage-gap pole, not just one")
+
+
+def test_progress_line_guidance_bans_internal_terms():
+    start = _SKILL_MD.index("**Intermediate/progress lines")
+    end = _SKILL_MD.index("6. **Present & hand off", start)
+    bullet = re.sub(r"\s+", " ", _SKILL_MD[start:end])
+    assert re.search(r"not internal terms such as \"?pole", bullet), (
+        "the progress-line rule must say to avoid internal terms like \"pole\"")
+    examples = re.findall(r'"([^"]+)"', bullet)
+    assert examples, "the progress-line rule needs plain examples"
+    for example in examples:
+        assert not re.search(r"\bpoles?\b|\bOPT\d+\b", example, re.IGNORECASE), example
+
+
+# --- The close's first line is the measured wait (#554) ----------------------------
+
+def test_close_first_line_is_the_measured_wait_and_its_example_passes_eval_one():
+    """Hosted eval-1 runs opened with a status line before the wait. Phase 6 states
+    the first line positively, and its example opening must satisfy eval 1's own check."""
+    import json
+    close = re.sub(r"\s+", " ", _phase6())
+    # Stated at the top of phase 6, where the agent starts writing the close: a third
+    # hosted run still opened with a status line while the rule sat mid-paragraph.
+    head = close[:600]
+    assert "The final message's first line is the measured merge wait itself" in head
+    assert "progress" in head, "phase 6 does not say where a progress line goes"
+    example = re.search(r"`(## Your CI: [^`]+)`", close)
+    assert example, "phase 6 shows no example opening line"
+    evals = json.loads((Path(__file__).resolve().parents[1] / "evals" / "evals.json")
+                       .read_text(encoding="utf-8"))
+    entry = next(e for e in evals["evals"] if e["id"] == 1)
+    check = next(c for c in entry["checks"] if c["name"] == "close-opens-with-measured-wait")
+    assert re.search(check["pattern"], example.group(1) + "\n\nWhich change should we make?")
+
+
+def test_data_pass_runs_in_the_foreground_until_it_finishes():
+    """A hosted eval-1 session started run.py in the background, ended its turn while
+    waiting, and a headless session ended there with no close (#554)."""
+    start = _SKILL_MD.index("3. **gh data pass**")
+    phase3 = re.sub(r"\s+", " ", _SKILL_MD[start:_SKILL_MD.index("4. **Render**", start)])
+    assert "Run `run.py` in the foreground and wait for it in the same turn" in phase3
+
+
+def test_close_bans_a_lead_in_sentence_before_the_wait():
+    """Two hosted eval-1 runs on 2026-12-07 opened with a lead-in ("Audit complete.
+    Here's what your CI data shows." / "All five gating checks are drilled ... Here's
+    what the run data shows.") ahead of the era note and the heading. The opening rule
+    named neither the lead-in nor the era-note ordering where the close starts."""
+    import json
+    close = re.sub(r"\s+", " ", _phase6())
+    head = close[:900]
+    assert "No lead-in sentence comes before it" in head, (
+        "phase 6 does not ban a lead-in sentence where the close starts")
+    assert "Here's what" in head, "phase 6 does not name the observed lead-in shape"
+    assert "era disclosure" in head and "the heading follows it" in head, (
+        "phase 6 does not say, where the close starts, that only an era note may precede the heading")
+    # The two observed openings fail eval 1's own check: the ban targets a real failure.
+    evals = json.loads((Path(__file__).resolve().parents[1] / "evals" / "evals.json")
+                       .read_text(encoding="utf-8"))
+    entry = next(e for e in evals["evals"] if e["id"] == 1)
+    pattern = next(c for c in entry["checks"]
+                   if c["name"] == "close-opens-with-measured-wait")["pattern"]
+    observed = [
+        "Audit complete. Here's what your CI data shows.\n\n---\n\nOne note on the data "
+        "first: `lint-github-actions.yml` changed about 9 days ago, so this audit measures "
+        "only the 17 runs since that change.\n\n## Your CI: 2m 38s until all checks finish\n",
+        "All five gating checks are drilled with a named root cause. Here's what the run "
+        "data shows.\n\n*(Coverage note: `lint-github-actions.yml` changed ~9 days ago, so "
+        "the report measures only the 17 runs since that change.)*\n\n"
+        "## Your CI: 2m 38s until all checks finish\n",
+    ]
+    for opening in observed:
+        assert not re.search(pattern, opening), opening[:60]
+    # The same closes without the lead-in pass: the era note, then the heading.
+    for opening in observed:
+        fixed = opening.split("\n\n", 1)[1].lstrip("-\n ")
+        assert re.search(pattern, fixed), fixed[:60]
+
+
+def test_asking_for_the_report_is_not_a_pick_of_the_save_option():
+    """Eval 1's prompt ends "...and produce the report." Two hosted runs on 2026-12-07/08
+    read that as the save pick: one copied the report into the working tree before the
+    menu and then dropped the save option, the other kept it but appended "— already
+    done". Both failed close-save-option-last. The save rule must say a request for the
+    report is not that pick, and that the option stays verbatim with nothing after it."""
+    close = re.sub(r"\s+", " ", _phase6())
+    assert "A request to produce, write or generate the report is not that pick" in close, (
+        "phase 6 does not say that asking for the report is not the save pick")
+    assert "nothing after it on its line" in close, (
+        "phase 6 does not forbid an annotation after the save option")

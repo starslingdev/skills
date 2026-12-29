@@ -6,14 +6,17 @@ import json
 import math
 import os
 import re
+import shlex
 import statistics
 import subprocess
+import sys
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import quote
 
+from sling_source import verification_timing_source
 from wall_clock import observed_commit_wall_s
 
 _COLD = re.compile(
@@ -235,8 +238,10 @@ def advance_verification(
     context_path: Any,
     changed_files: list[str],
     cache_sensitive: bool = False,
+    default_branch_cache: bool = False,
     environ: dict[str, str] | None = None,
     emit: Any = print,
+    waterfall: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Advance a persisted post-fix verification session.
 
@@ -244,6 +249,10 @@ def advance_verification(
     acceptance tests can prove the write boundary without network access.
     Repository writes are limited to context_path beside scratch artifacts.
     """
+    if waterfall is not None:
+        from pr_waterfall import render_waterfall, waterfall_options
+
+        waterfall_options(waterfall)
     env = os.environ if environ is None else environ
     try:
         target_runs = max(0, min(4, int(env.get("CI_SPEEDUP_VERIFY_RUNS", "2"))))
@@ -257,6 +266,7 @@ def advance_verification(
     if target_runs == 0:
         return {"status": "disabled", "verdict": None}
 
+    cache_sensitive = cache_sensitive or default_branch_cache
     context_file = Path(context_path)
     baseline_path = Path(baseline_artifact)
     try:
@@ -273,6 +283,15 @@ def advance_verification(
                 saved = loaded
         except (OSError, json.JSONDecodeError):
             pass
+    # Before and after must come from the same timing source (issue #562).
+    # Verification samples per-run job timelines, which only gh supplies; a
+    # baseline whose timelines came from elsewhere is not comparable.
+    timing_source = verification_timing_source(baseline_doc)
+    if timing_source["before"] != timing_source["after"]:
+        emit("The audit's run timings came from a different source than "
+             "verification can read; verification will not compare them.")
+        return {"status": "timing-source-mismatch", "verdict": None,
+                "timing_source": timing_source}
     saved_binding = saved.get("binding") or {}
     static_binding = {
         "repository": repo,
@@ -284,6 +303,8 @@ def advance_verification(
         "target_runs": target_runs,
         "variance_pct": variance_pct,
     }
+    if default_branch_cache:
+        static_binding["default_branch_cache"] = True
     static_matches = all(saved_binding.get(key) == value
                          for key, value in static_binding.items())
     is_default = getattr(client, "is_default_branch", None)
@@ -332,14 +353,26 @@ def advance_verification(
             "verification_log_api_budget": _VERIFY_LOG_JOB_CAP,
         }
 
-    def finish(payload: dict[str, Any]) -> dict[str, Any]:
+    def finish(payload: dict[str, Any],
+               verification_samples: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
         receipt = log_budget_receipt()
         if isinstance(before, list) and before:
             emit("Verification log reads: "
                  f"{receipt['verification_log_api_calls']}/"
                  f"{receipt['verification_log_api_budget']}"
                  f"{' (resumed)' if reused_baseline else ''}.")
-        return {**payload, **receipt}
+        if waterfall is not None and payload.get("status") == "complete":
+            window = "post-merge runs" if cache_sensitive or on_default_branch else "phase-7 runs"
+            candidates = waterfall.get("before", baseline_doc.get("verification_baseline"))
+            if not isinstance(candidates, list):
+                candidates = []
+            block = render_waterfall(
+                waterfall, before=candidates,
+                after=verification_samples, after_window=window,
+            )
+            payload["waterfall"] = block
+            emit(block)
+        return {**payload, **receipt, "timing_source": timing_source}
 
     def write_context(payload: dict[str, Any]) -> None:
         context_file.parent.mkdir(parents=True, exist_ok=True)
@@ -394,10 +427,10 @@ def advance_verification(
         return finish({"status": "complete", "head_sha": head,
                        "sample_count": len(saved.get("samples") or []),
                        "verdict": saved["verdict"], "reused": True,
-                       "discarded_moved_head": False})
+                       "discarded_moved_head": False}, saved.get("samples") or [])
 
     initial = saved.get("initial") if same_binding else None
-    if not isinstance(initial, dict):
+    if not default_branch_cache and not isinstance(initial, dict):
         initial = client.completed_cohort(repo, head, branch)
     samples = (list(saved.get("samples") or []) if same_binding else [])
     if not samples and isinstance(initial, dict):
@@ -423,7 +456,7 @@ def advance_verification(
         context.update(log_budget_receipt())
         write_context(context)
 
-    if initial is None:
+    if initial is None and not default_branch_cache:
         persist()
         return finish({"status": "waiting-for-first-cohort", "head_sha": head,
                        "verdict": None})
@@ -462,6 +495,33 @@ def advance_verification(
                        "baseline_lane": baseline_lane,
                        "sample_count": len(samples), "verdict": None,
                        "discarded_moved_head": moved})
+
+    if default_branch_cache and not on_default_branch:
+        merged = client.merged_on_default_branch(repo, head)
+        if merged is not True:
+            persist()
+            # The bound settings come from the environment, and the resume runs
+            # in a later shell: carry them, or the saved session will not rebind.
+            command = shlex.join([
+                "env", f"CI_SPEEDUP_VERIFY_RUNS={target_runs}",
+                f"CI_SPEEDUP_VERIFY_VARIANCE_PCT={variance_pct!r}",
+                sys.executable, str(Path(__file__).with_name("run.py")), "--root", ".",
+                "--repo", repo, "--out", str(baseline_path.resolve()),
+                "--verify-branch", branch, "--verify-context", str(context_file.resolve()),
+                "--verify-default-branch-cache",
+                *(arg for path in changed_files for arg in ("--verify-changed-file", path)),
+            ])
+            if merged is False:
+                emit("This cache is unverifiable before merge. Verify it with the post-merge window.")
+            else:
+                emit("Could not confirm a merge into the default branch. Verification needs "
+                     "the post-merge window.")
+            emit("Resume after merge: " + command)
+            return finish({
+                "status": "unverifiable-before-merge" if merged is False else "merge-unconfirmed",
+                "head_sha": head, "sample_count": 0, "verdict": None,
+                "resume_command": command,
+            })
 
     distinct_push_sampling = bool(cache_sensitive or on_default_branch)
     if distinct_push_sampling:
@@ -609,7 +669,7 @@ def advance_verification(
     persist()
     return finish({"status": "complete", "head_sha": head,
                    "sample_count": len(samples), "verdict": verdict,
-                   "reused": False, "discarded_moved_head": moved})
+                   "reused": False, "discarded_moved_head": moved}, samples)
 
 
 class GhVerificationClient:
@@ -816,6 +876,7 @@ class GhVerificationClient:
                     "id": job.get("id"),
                     "name": str(job.get("name") or ""),
                     "workflow": workflow,
+                    "workflow_name": str(run.get("name") or ""),
                     "head_sha": head,
                     "run_attempt": attempt,
                     "created_at": job["created_at"],
@@ -958,6 +1019,22 @@ class GhVerificationClient:
         return self._cohort(repo, head, runs,
                             identity=f"{head}:rerun:{attempt}",
                             expected_workflows=expected)
+
+    def merged_on_default_branch(self, repo: str, head: str) -> bool | None:
+        info = self._api(f"repos/{repo}")
+        branch = info.get("default_branch") if isinstance(info, dict) else None
+        if not branch:
+            return None
+        pulls = self._api(f"repos/{repo}/commits/{quote(head, safe='')}/pulls")
+        if not isinstance(pulls, list):
+            return None
+        return any(
+            isinstance(pull, dict) and pull.get("merged_at")
+            and (pull.get("base") or {}).get("ref") == branch
+            and (pull.get("head") or {}).get("sha") == head
+            and pull.get("merge_commit_sha")
+            for pull in pulls
+        )
 
     def default_branch_cohorts(self, repo: str, after_head: str,
                                limit: int) -> list[dict[str, Any]]:

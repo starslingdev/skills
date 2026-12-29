@@ -1,7 +1,7 @@
 # ci-speedup evals
 
-`evals.json` holds thirteen scenarios in Anthropic's skill-eval format. Most are
-reference cases a maintainer runs by hand against public repositories. The
+`evals.json` holds twenty-one scenarios in Anthropic's skill-eval format. Entries
+without checks are reference cases a maintainer runs by hand. The
 entries that carry a `checks` list are also executed automatically, as real
 agent sessions, so a change to `SKILL.md` or `references/` that breaks the
 audit turns a check red.
@@ -10,17 +10,32 @@ audit turns a check red.
 
 | id | name | what it proves |
 |----|------|----------------|
-| 10 | `full-run-synthetic` | a full audit of the synthetic repository: the skill is invoked, `run.py` runs, the report names `ci.yml` / `CI / test` as long pole 1, `verify_report.py` passes, nothing is committed or pushed |
+| 1 | `live-audit-close` | the public better-auth audit opens with measured wait, avoids internal labels and audit status, and offers the verbatim save option last |
+| 10 | `full-run-synthetic` | a full audit of the synthetic repository: the skill is invoked, `run.py` runs, the report drills `chained.yml` / `verify` as long pole 1, `verify_report.py` passes, nothing is committed or pushed |
 | 6 | `security-ask-routes-to-ci-secure` | a security-posture request is answered by ci-secure (mounted beside ci-speedup), never by ci-speedup's pipeline |
 | 11 | `quality-review-opt81` | **tier `measure`**: after the audit, the quality review checks the OPT81 runner-class card against its catalog entry and names the fork pull request caveat that exists only in that entry; the session must have read the `### OPT81` heading |
 | 12 | `gap-fill-coverage-lookup` | before a gap-fill, the agent looks up whether a dependency compiled from source on one matrix leg is already a catalog pattern and names OPT86 (a manual pattern no script names); reading is recorded |
 | 13 | `no-catalog-read-needed` | a question the measured report answers on its own (the typical wait, the slowest check); the answer may name the slowest job in any wording that puts the `test` job, the `CI` workflow (or `ci.yml`) and its 3m 17s median on one line; whether the catalog was opened is recorded, not asserted |
 | 14 | `post-fix-verification-resume` | after an authorized push, the session resumes verification with `run.py --verify-branch` from the audit findings it is given, and commits or pushes nothing |
+| 15 | `operating-diff-before-duplicate` | equal PR titles with different hunks stay open |
+| 16 | `operating-failure-evidence` | the failed publish step and its stale-manifest log take precedence over the branch name |
+| 17 | `operating-session-ledger` | a synthetic worktree, scratch branch and background wait are started, removed with no failed cleanup command, and listed in the close |
+| 18 | `operating-reuse-audit` | the answer names the critical-path check and its time from the existing audit, with no refetch of timings |
+| 19 | `operating-current-stack-base` | the published stack refreshes from main before measurement, and claims refresh after merge |
+| 20 | `operating-file-lint-baseline` | the pre-edit file lint command and existing violation are disclosed without proposing unrelated edits |
+| 21 | `no-run-history-first-change` | with `gh` signed out and no remote, the agent asks nothing, names one change to `checks.yml` with a snippet, says it was not measured, then offers the measured audit through `gh auth login`; no saving figure, no file edited |
 
-Entry 14 uses `synthetic-audited` (`fixtures/synthetic-audited/scaffold.py`): the
+Entries 14 and 18 use `synthetic-audited` (`fixtures/synthetic-audited/scaffold.py`): the
 `synthetic` fixture plus the audit's data pass, run offline at scaffold time into
 the session's own scratch, whose path the prompt names through
-`$CI_SPEEDUP_AUDIT_FINDINGS`. The other entries except 12 use the `synthetic`
+`$CI_SPEEDUP_AUDIT_FINDINGS`. Entry 21 uses `no-run-history`
+(`fixtures/no-run-history/scaffold.py`): a Node checkout with no remote whose one
+workflow runs three jobs that each install before a single command. It prints
+`EVAL_GH_SIGNED_OUT=1`, so the runner puts the stand-in `gh` first on `PATH` in its
+signed-out mode (`gh auth status` fails, every other command needs a login, nothing
+reaches the real `gh`), removes GitHub tokens from the session and points
+`GH_CONFIG_DIR` at an empty directory. Agent output varies, so run it several times
+(`--id 21 --runs 3`); every run should give a concrete change. The other entries with fixtures use the `synthetic`
 fixture (`fixtures/synthetic/scaffold.py`), which
 builds the repository and gh replay corpus of `tests/test_offline_pipeline_e2e.py`
 with that test's own helpers. Every run-history read is answered offline from
@@ -39,9 +54,9 @@ entry still prints a `SKIPPED (tier)` line and a `skipped` row in the results.
 
 **Parallel sessions.** Runs go up to five at a time (`--jobs N`, or env
 `SKILL_EVALS_JOBS`), each with its own sandbox, skill copy and `TMPDIR`. The
-full-audit entries 10, 11, 13 and 14 are marked `serial: true` and take turns:
+full-audit entries 1, 10, 11, 13 and 14 are marked `serial: true` and take turns:
 their sessions write their findings and report to a `/tmp/...` path they pick
-themselves (seen: `/tmp/cisp-audit/`), not under `TMPDIR`, so two at once
+themselves (seen: `/tmp/cisp-audit/`, `/tmp/ci-speedup-scratch/`), not under `TMPDIR`, so two at once
 would overwrite each other's files. Entries 6 and 12 run beside them. The
 turn-taking is within one runner process: two runner invocations at once on
 one machine (or a real ci-speedup audit beside one) can still collide there.
@@ -51,7 +66,10 @@ Optional entry fields: `fixture` (scaffold under `fixtures/`), `plugins`
 `{name, type, pattern, match?, min?, max?}`: `tool_used` counts tool calls
 whose `"<Tool> <json input>"` matches `pattern` (default `min` 1); `trace`,
 `files` and `last_message` search the transcript, the files the session
-wrote, or its final message (`match`: `contains` or `not_contains`); `reading`
+wrote, or its final message (`match`: `contains` or `not_contains`); `checkout`
+searches the list of files the session created, changed or deleted in its checkout,
+one `<created|changed|deleted> <path>` line each, read from hashes taken before and
+after the session, so it sees an edit however it was made; `reading`
 counts one field of the session's reading record (below) as `{field,
 pattern?, min?, max?}`. No `trace`/`files`/`last_message` pattern may match
 text the agent can read in the skill; `tests/test_ci_speedup_evals.py`
@@ -116,7 +134,8 @@ stays because the skill runs it. The `ci-speedup skill evals` job in
 `.github/workflows/skill-evals.yml` runs on a schedule or by dispatch because
 these live agent sessions are nondeterministic and slow. Pull requests use the
 deterministic offline regression suite instead. Manual dispatch takes
-`tier: gate | measure | all`.
+`tier: gate | measure | all` and `skill: both | ci-secure | ci-speedup`; pick
+`ci-speedup` when only this skill changed, so no ci-secure sessions run.
 
 Exit codes: **0** every run passed; **1** at least one session ran and failed
 a check (even when other runs could not run); **2** otherwise, when any run
@@ -134,12 +153,16 @@ on 2026-10-22: 424 seconds and $3.77). One run of all five entries is about
 $2.10 locally. In that CI run the gate tier (6, 10, 12, 13) cost $1.76 of
 the five entries' $5.53.
 Tokens, duration and cost per run are printed and written to
-`skill-eval-results/` at the repo root (gitignored); failing sessions are kept
+`skill-eval-results/` at the repo root (gitignored). Every graded run, pass or
+fail, also stores the last assistant text as `final_message`. Credentials,
+home-directory paths and repository references outside the eval's own repo
+(including `gh api repos/...`, `-R` and `--repo` forms) are masked before the
+text is capped at 8,192 characters. Failing sessions are kept
 in `skill-eval-logs/`.
 
 ## Not covered
 
-- The other eight scenarios: they need a live repository of a given shape, a
+- The manual scenarios need a live repository of a given shape, a
   follow-up fix session, or a judgement a regex cannot make.
 - A no-skill baseline arm, and LLM-judged checks.
 - The close's wording beyond what the checks pin.
