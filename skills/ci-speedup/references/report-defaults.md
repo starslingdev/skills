@@ -749,7 +749,8 @@ attempts per workflow (`MAX_FAILURE_JOB_PROBES`) are fetched for timeout
 evidence;
 `vitest-jsdom-css-parse`: at least 100 full-line `Could not parse CSS
 stylesheet` errors in one tests-dominated vitest run whose wall is at least 15
-seconds.
+seconds. OPT122 requires at least five measured seconds in each step of
+a serial setup-I/O sequence and its adjacent independent install before showing an overlap ceiling.
 
 **Report statements:** whether each named pattern is promoted, withheld, or
 uncredited, plus its evidence and saving.

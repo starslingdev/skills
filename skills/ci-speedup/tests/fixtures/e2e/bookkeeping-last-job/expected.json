@@ -79,6 +79,7 @@
       "each rendered pole's drill belongs to its own job (no cross-job log leak)",
       "every rendered cache claim carries a cross-run cache distribution",
       "headline leads with the observed wall when the chain sum diverges from the makespan",
+      "job-split prompts preserve required checks",
       "minority slow tails on merge-blocking checks are re-derived",
       "no drilled pole measures a pre-change config era without the era disclosure",
       "no spine-demoted pole carries the typical-gate framing (prompt / Contents)",
