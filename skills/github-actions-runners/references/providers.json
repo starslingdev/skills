@@ -795,6 +795,25 @@
    "StarSling": 48,
    "Ubicloud": 49
   },
-  "not_compared": "The page also tests boat and AWS CodeBuild. Sengi and boat list low prices; this skill has not checked their terms."
+  "not_compared": "The page also tests boat and AWS CodeBuild. Sengi and boat list low prices; this skill has not checked their terms.",
+  "rust_plus_typescript_4_vcpu_x64": {
+   "Avrea": "2m 24s",
+   "Namespace": "2m 39s",
+   "StarSling": "2m 40s",
+   "Blacksmith": "3m 02s",
+   "GitHub-hosted": "6m 19s"
+  },
+  "slow_runs_p90_over_median_4_vcpu_x64_percent": {
+   "Namespace": 68,
+   "Ubicloud": 17,
+   "Blacksmith": 15,
+   "WarpBuild": 15,
+   "Sengi": 13,
+   "StarSling": 10,
+   "GitHub-hosted": 10,
+   "Avrea": 6,
+   "RunsOn": 4,
+   "RunsOn with RAM disk": 3
+  }
  }
 }

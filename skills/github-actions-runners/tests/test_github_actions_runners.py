@@ -221,6 +221,10 @@ def test_skill_tables_match_the_data():
     restore, text = DATA["benchmark"]["cache_restore_4_gib_seconds_4_vcpu_x64"], " ".join(TEXT.split())
     assert (f"{restore['GitHub-hosted']} seconds on GitHub, {restore['StarSling']} on StarSling, "
             f"{restore['Ubicloud']} on Ubicloud") in text
+    pair = DATA["benchmark"]["rust_plus_typescript_4_vcpu_x64"]
+    assert ", ".join(f"{k.replace('-hosted', '')} {v}" for k, v in pair.items()) in text
+    spread = sorted(DATA["benchmark"]["slow_runs_p90_over_median_4_vcpu_x64_percent"].values())
+    assert f"{spread[-1]}% over its median; the others stayed within {spread[-2]}%" in text
     slow = sorted(restore.values())[-4]
     assert f"{slow} or less on the others" in text
     day = dt.date.fromisoformat(DATA["checked_on"])

@@ -122,7 +122,9 @@ with required plan and license fees.
 
 Treat gaps under 5% as a tie. These are three builds, not the user's: never turn them into a promised
 speedup. Depot is not in the test. Sengi is, at low prices, but this skill has not checked its terms.
-Restoring a 4 GiB cache at 4 vCPU took 38 seconds on GitHub, 48 on StarSling, 49 on Ubicloud and
+Docker is most of each total. Without it, at 4 vCPU x64: Avrea 2m 24s, Namespace 2m 39s, StarSling
+2m 40s, Blacksmith 3m 02s, GitHub 6m 19s. Namespace's slow runs were 68% over its median; the others
+stayed within 17%. Restoring a 4 GiB cache at 4 vCPU took 38 seconds on GitHub, 48 on StarSling, 49 on Ubicloud and
 17 or less on the others above, so a job that mostly restores a cache may not get faster on those two.
 
 ## 4. Pick
