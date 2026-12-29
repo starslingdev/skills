@@ -108,3 +108,20 @@ def test_prescribe_rule_and_phase_6_name_this_path_as_the_exception():
     assert "no-run-history answer" in phase6
     never = _FLAT.split("## What this skill must NEVER do", 1)[1]
     assert "no-run-history first change" in never
+
+
+def test_a_named_repository_that_cannot_be_read_is_not_swapped_for_the_checkout():
+    """Trace of a session that names an `owner/repo` `gh` cannot read: the
+    current checkout is the target only when the user named none, so the agent
+    never scans an unrelated local repository in its place."""
+    section = _section()
+    assert "or the current checkout when they named none" in section
+    assert "a named repository that is neither checked out here nor readable" in section
+    assert "a named repository that is neither checked out here nor readable" in _REF
+
+
+def test_the_offer_names_the_real_cause_and_is_not_a_question():
+    offer = _section()[_section().find("(5) **The offer**"):]
+    assert "access to the repository or a missing remote" in offer
+    assert "a closing line, not a question" in offer
+    assert "The offer is a closing line, not a question" in _REF

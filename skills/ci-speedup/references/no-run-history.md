@@ -12,8 +12,9 @@ labelled as not measured, and then the offer of the measured audit.
 
 1. **Do not stop for permission.** Continue with the read-only static scan.
 2. **Do not ask to confirm an unambiguous target.** Use the repository the user
-   named, or the current checkout, and say which one you read. Ask only when there
-   is no usable target, for example no `.github/workflows/` directory.
+   named, or the current checkout when they named none, and say which one you read.
+   Ask only when there is no usable target: no `.github/workflows/` directory, or
+   a named repository that is neither checked out here nor readable.
 3. **Run `scan.py --root <ROOT> --audit-default-tip`.** It is the whole run: no gh
    step and none of phases 2–6. Act on its `Checkout:` line as phase 1 says. If the
    script cannot run (no shell, Python or PyYAML), read the workflow files against
