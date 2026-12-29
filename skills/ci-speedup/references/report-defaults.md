@@ -749,7 +749,8 @@ attempts per workflow (`MAX_FAILURE_JOB_PROBES`) are fetched for timeout
 evidence;
 `vitest-jsdom-css-parse`: at least 100 full-line `Could not parse CSS
 stylesheet` errors in one tests-dominated vitest run whose wall is at least 15
-seconds.
+seconds. OPT122 requires at least five measured seconds in each step of
+a serial setup-I/O sequence and its adjacent independent install before showing an overlap ceiling.
 
 **Report statements:** whether each named pattern is promoted, withheld, or
 uncredited, plus its evidence and saving.
@@ -899,6 +900,20 @@ first optimization.
 
 **Approval status:** awaiting owner approval.
 
+### `secondary-step-observations`
+
+**Current value:** Consider the three longest measured steps on each required
+check. Show a secondary step when its p50 is at least 5% of the measured job p50.
+
+**Report statements:** Unexplained-duration observations, with hypotheses and
+a measurement that can test each one.
+
+**Reason:** A required check can have substantial secondary work even when a different step dominates.
+
+**Proposed decision:** Keep the three-step limit and 5% floor from the issue.
+
+**Approval status:** awaiting owner approval.
+
 ## Machine-readable contract
 
 New numeric engine constants and named constants in detector modules must
@@ -924,6 +939,15 @@ implementation lands.
 
 ```json report-defaults-contract
 {
+  "secondary-step-observations": {
+    "decision": "secondary-step-observations",
+    "sources": {
+      "blocking_path.py:_SECONDARY_STEP_LIMIT": 3,
+      "blocking_path.py:_SECONDARY_STEP_MIN_SHARE": 0.05,
+      "verify_report.py:_VR_SECONDARY_STEP_LIMIT": 3,
+      "verify_report.py:_VR_SECONDARY_STEP_MIN_SHARE": 0.05
+    }
+  },
   "raw-log-prefetch-window": {
     "decision": "raw-log-prefetch-window",
     "sources": {

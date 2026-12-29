@@ -43,7 +43,7 @@ Checkout · 6. Conditional Execution · 7. Trigger and Scope · 8. Release Workf
 - **Category 4 — Parallelization**: needless `needs:` serialization, unsharded long jobs, a test worker count nobody measured (`OPT88`), the slowest platform compiling its own tests (`OPT89`).
 - **Category 5 — Actions and Checkout**: stale action pins, repeated setup, full-history checkout, submodule / Git LFS checkout payload, checkout stalls on the tail (`OPT80`).
 - **Category 6 — Conditional Execution**: merge_group step-vs-job conditions, draft-PR gating.
-- **Category 7 — Trigger and Scope**: missing path filters, no `--filter` on PR turbo, cron frequency, every PR paying for coverage that could run after merge (`OPT90`).
+- **Category 7 — Trigger and Scope**: missing path filters, no `--filter` on PR turbo, cron frequency, every PR paying for coverage that could run after merge (`OPT90`), the default branch repeating what the merge queue passed (`OPT125`).
 - **Category 8 — Release Workflow**: release-path caching + redundancy.
 - **Category 9 — Queue Times and Concurrency**: missing/!coarse concurrency groups; measured one-at-a-time capacity waits (`OPT97`) and repeated merge validation (`OPT98`).
 - **Category 10 — Timing Anomalies**: failure-rate / bimodal duration signals (advisory), and the same job measured faster on another runner class (`OPT81`), and infrastructure faults that fail whole runs (`OPT100`).
@@ -117,7 +117,8 @@ title_template: "Uncached Large Downloads"
 **Detection heuristic**:
 
 - Look for `npx playwright install` without a preceding `actions/cache` step keyed on the Playwright version
-- Look for SDK/toolchain download steps without caching
+- Recognize a literal `rustup target add` or `rustup toolchain install` without an earlier cache restore or presence guard.
+- A literal `apt-get update && apt-get install` of `jq`, `unzip`, or `ca-certificates` is a lead when no check for the requested package is present. Multi-package and computed requests stay unclassified.
 
 ```bash
 # Check if playwright install is preceded by a cache restore
@@ -125,6 +126,14 @@ title_template: "Uncached Large Downloads"
 ```
 
 **Fix**: Add `actions/cache` with a version-pinned key before the install step, or use the tool's built-in cache mechanism (e.g., Playwright's `PLAYWRIGHT_BROWSERS_PATH`).
+Verify that a restored toolchain contains the requested target and fall back
+to the download on a miss. Check whether the requested APT package is
+already installed before updating the lists; retain version constraints
+and security-update policy. Command forms checked against the Rustup
+[1.28.2 user guide](https://rust-lang.github.io/rustup/cross-compilation.html)
+and Debian [APT 3.0.3](https://manpages.debian.org/trixie/apt/apt-get.8.en.html).
+A static match carries no timing estimate. OPT122 covers measured overlap
+of independent steps.
 
 ---
 
@@ -2685,7 +2694,7 @@ title_template: "Long Test Job Without Sharding"
 
 Go has no native suite-shard flag. For one dominant package, first list its test names with `go test -list`, using the same build tags and flags (`-race`, `-tags`) as the run, then partition that exact list exhaustively and disjointly and give each matrix leg an anchored `-run` expression applied to that package only. Every other package the step tests runs unfiltered in exactly one leg, so every test still runs exactly once. Keep the old required check name on an `always()` aggregate job that fails unless every leg succeeded. A coverage gate additionally needs one atomic profile per shard, artifact upload from every leg, profile merging only after all legs succeed, and the unchanged threshold applied to the merged profile. Public examples split a race suite into four legs in [openclaw/crabbox#2455](https://github.com/openclaw/crabbox/pull/2455), split a normal CLI test run into four partitions in [openclaw/crabbox#2875](https://github.com/openclaw/crabbox/pull/2875), and cut a coverage gate from 20m06s to 10m13s while increasing summed coverage runner time about 46.5% in [openclaw/crabbox#2810](https://github.com/openclaw/crabbox/pull/2810).
 
-**Required-checks caveat**: if the job you're sharding is a **required status check** (a merge gate — which the long pole usually is), the new shard jobs must be added to branch protection as required checks (or the ruleset equivalent), or the sharded-out test work silently stops gating merges — everything stays green while the gate no longer actually runs it. The split isn't complete until the new jobs gate the merge, and re-establishing that gating is usually an admin-only step. If the split routes the old check's work behind a `needs:` edge and an aggregator, see OPT75's [dependency-failure skip caveat](#opt75--long-pole-optimize-or-relocate-the-dominant-step) — a dependent skipped by a failed dependency reports skipped, not failed, so the aggregator must run with `always()` (not `!cancelled()`, which a cancelled run skips) and propagate every `needs.<job>.result`, and keeping the required check name on that aggregator re-gates the merge without an admin.
+**Required-checks caveat**: if the job you're sharding is a **required status check** (a merge gate — which the long pole usually is), the new shard jobs must be added to branch protection as required checks (or the ruleset equivalent), or the sharded-out test work silently stops gating merges — everything stays green while the gate no longer actually runs it. The split isn't complete until the new jobs gate the merge, and re-establishing that gating is usually an admin-only step. If the split routes the old check's work behind a `needs:` edge and an aggregator, see OPT75's [dependency-failure skip caveat](#opt75--long-pole-optimize-or-relocate-the-dominant-step) — a dependent skipped by a failed dependency reports skipped, not failed, so the aggregator must run with `always()` (not `!cancelled()`, which a cancelled run skips) and propagate every `needs.<job>.result`, and keep the aggregator's required check name and update its `needs:` for every new shard. Have an admin update the required set in the ruleset or branch protection. Size each new job for its own workload and measure the added setup floor. See "Checklist for a job split" in `references/structural-track.md`.
 
 **Wall-clock vs runner-minutes**: Sharding splits only the measured test execution across **PARALLEL** jobs. First subtract compilation and other pre-test work that every shard repeats. A compiled-language step with no measurable compile/test split is a measure-first opportunity with no credited saving. For `N` shards, repeated pre-test work adds roughly **(N−1) × the pre-test floor** in runner-minutes. Sharding can still lower **wall-clock** when enough test payload remains, but the bill axis must include that repeated floor. Note diminishing returns: sharding floors at the per-job fixed overhead, so it must be **stacked** with cache fixes that attack that overhead (warm build cache, dependency cache, browser-binary cache) — past a certain shard count the setup tax dominates and adding shards stops moving wall-clock. See `wall-clock-methodology.md` §7.
 
@@ -4476,7 +4485,7 @@ title_template: "Every pull request pays for coverage that could run after merge
 3. Keep one required status check on the PR path so branch protection stays simple, and do not leave a moved job listed as required, or PRs will wait on a check that never runs.
 4. Make a red post-merge run impossible to miss: it notifies an owner, and it blocks a release.
 
-**Guardrail**: moving coverage after merge means a regression can land on the default branch before it is caught. Keep that window short and owned: every merged commit must be covered (a post-merge or merge-queue run starts on every merge; a scheduled run tests the latest merged tree, so it must run often enough to keep the window short), its failures must reach someone, and a release must not ship a commit the full matrix has not passed. Never move a leg whose failures are often unique to it.
+**Guardrail**: moving coverage after merge means a regression can land on the default branch before it is caught. Keep that window short and owned: every merged commit must be covered (a post-merge or merge-queue run starts on every merge; a scheduled run tests the latest merged tree, so it must run often enough to keep the window short), its failures must reach someone, and a release must not ship a commit the full matrix has not passed. A full merge-queue run that every change must pass counts as this safety net and catches the regression before it lands; otherwise keep the post-merge or scheduled run. Never move a leg whose failures are often unique to it.
 
 **Measurable safety bar (REQUIRED)**: Evaluate at least the last N merged PRs and report the selectable share: how often the proposed PR subset would have preserved the full matrix's decision. Deliberately plant a defect aimed at a proposed post-merge-only leg and replay known red commits; the retained PR checks must catch every failure the team says must block a merge. Include changed tests, data-file edges and test neighbours when choosing the subset. If the evidence does not justify removing a leg from the merge gate, it is not a speedup.
 
@@ -4611,6 +4620,91 @@ the same SHA. Compare runner-minutes separately from merge wait.
       "detectors/opt117_run_polling_waiter.py:DOMINANT_WAIT_SHARE": 0.5,
       "detectors/opt117_run_polling_waiter.py:MIN_MEASURED_RUNS": 3,
       "detectors/opt117_run_polling_waiter.py:MAX_FAILURE_JOB_PROBES": 4
+    }
+  }
+}
+```
+
+---
+
+### OPT125 — Default branch re-runs what the merge queue already passed
+
+<!-- METADATA
+pattern: OPT125
+impact: MEDIUM
+class: data-driven
+detector: queue-tested-default-branch-runs
+affected_files: ".github/workflows/*.yml,.github/workflows/*.yaml"
+fix_strategy: drop-queue-tested-main-rerun
+title_template: "Default branch re-runs what the merge queue already passed"
+-->
+
+**TL;DR**: A merge queue tests the exact commit that lands on the default
+branch. When the same workflow also runs on `push` to that branch, it tests the
+same commit a second time, after the merge, and pays for it twice.
+
+**Detection heuristic**: The workflow runs on both `merge_group` and `push`.
+Pair each finished default-branch run with a passing queue run of the same
+workflow and the same commit. At least five runs must pair up
+(`MIN_REPEATED_RUNS`), and every default-branch run in the window must have its
+pair. One commit that landed without a passing queue run means the
+default-branch run may be the only test of that commit, so nothing is reported.
+Only pairs that ran the workflow file as it is now count: runs from before its
+last change are left out, and nothing is reported when the audit cannot tell.
+A queue with a readable, non-empty bypass list and release-like workflows are
+also left alone.
+
+Then compare the jobs of up to eight pairs (`MAX_COMPARED_RUNS`). A job counts
+as repeated only when the queue run passed it and ran every step the
+default-branch run executed. Deployment, release and publish jobs stay, and so
+does every job they wait on.
+
+**Reported without a saving**: The finding still appears, says what to confirm
+and claims no runner minutes for:
+
+- a queue whose bypass list could not be read (GitHub shows it only to people
+  who can edit the ruleset);
+- a job that may save a cache. A cache saved in the queue sits on a temporary
+  branch that pull requests cannot restore, so the default-branch run may be what
+  fills it ([OPT96](#opt96--cache-never-saved-on-the-default-branch));
+- a job that uses an action or reusable workflow the audit did not read;
+- a job whose steps read the event or branch name, in a command or in an `if`
+  condition (two steps with one name can run different tests per event);
+- a job that an unconfirmed job waits on, since it stays if that job stays;
+- a workflow that another workflow waits for through `workflow_run`.
+
+**Fix recipe (safest first)**:
+
+1. Confirm the merge queue is required and nobody can bypass it.
+2. Look for anything that reads the default-branch run: deployments, releases,
+   status badges, commit status checks, coverage baselines and artifacts.
+3. If the run fills a cache, keep a small job on `push` that only installs and
+   saves that cache.
+4. Remove the `push` trigger for the default branch, or skip only the repeated
+   jobs on that event when other jobs in the workflow must stay.
+5. Leave the queue run complete.
+
+**Guardrail**: The queue run becomes the only full test of what lands. Never
+narrow it to changed files while the default-branch run is gone. If the queue is
+turned off or made optional, restore the default-branch run in the same change.
+Suites that find flaky tests by running often lose one run per merge.
+
+**Sizing**: The merge wait does not change, because these runs start after the
+merge. The saving is the repeated jobs' own mean runner minutes per
+default-branch run, multiplied by the workflow's default-branch push runs in the
+last 30 days. An unreadable count leaves the saving unsized. When this pattern
+credits a saving, [OPT107](#opt107--default-branch-full-ci-runs-too-often-to-stay-current)
+(batching the same runs) is not reported for that workflow.
+
+**Risk**: **LOW** when the queue is required and the queue run is complete.
+
+```json report-defaults-contract
+{
+  "queue-tested-main-rerun": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt125_queue_tested_main_rerun.py:MIN_REPEATED_RUNS": 5,
+      "detectors/opt125_queue_tested_main_rerun.py:MAX_COMPARED_RUNS": 8
     }
   }
 }
@@ -5237,7 +5331,11 @@ or repeat identical work when assembled into the merged result.
 **Guardrail**: Keep every required check on the merged result. Scoping work
 is allowed; dropping required checks is not. A changed-set resolution error
 must run the full suite. Shared inputs must bypass scoping. Compare scoped and
-full results in parallel before rollout and preserve the full post-merge safety net.
+full results in parallel before rollout and preserve one full run as the safety
+net. A full merge-queue run that every change must pass counts as this safety net.
+Otherwise, and always when the queue run itself is scoped, keep a full run on the
+default branch. Never scope both: [OPT125](#opt125--default-branch-re-runs-what-the-merge-queue-already-passed)
+covers dropping the default-branch run when the queue run stays full.
 
 **Sizing**: Neither case receives wall-clock or runner-minute credit. Rebase
 churn is observed, and the queue and PR medians are measured; the affected-only
@@ -7401,7 +7499,7 @@ Use that same base for `turbo run build test --filter="...[$base]"`, `nx affecte
 
 For Vitest, include these repository-specific paths and globs in [`forceRerunTriggers`](https://vitest.dev/config/forcereruntriggers). Setting the option replaces Vitest's defaults (the `package.json` and Vitest/Vite config triggers), so keep them by spreading `configDefaults.forceRerunTriggers` from `vitest/config`, along with any triggers already configured. For other runners, use a path check before the selected run to decide whether to run everything. Treat an unreadable diff or an unclassifiable shared input as requiring the full run.
 
-**A full run after merge:** run the unscoped full suite on every push to the default branch, or at least on a schedule. Follow [OPT90's post-merge guardrail](#opt90--every-pull-request-pays-for-coverage-that-could-run-after-merge): every merged commit must be covered, failures must reach an owner, and a release must not ship a commit the full suite has not passed.
+**A full run after merge:** A full merge-queue run that every change must pass counts as this safety net, because it tests the exact commit that lands. Otherwise (no queue, a queue some people can bypass, or a queue run that is itself scoped), run the unscoped full suite on every push to the default branch, or at least on a schedule. Follow [OPT90's post-merge guardrail](#opt90--every-pull-request-pays-for-coverage-that-could-run-after-merge): every merged commit must be covered, failures must reach an owner, and a release must not ship a commit the full suite has not passed.
 
 **Test the skip logic once:**
 
@@ -7434,9 +7532,9 @@ five changes. Measure any saving for this recipe on the audited repository.
 2. **Distinguish a build error from a test failure.** A non-zero exit from graph resolution / compilation must fail the gate, separately from "the scoped tests ran and failed". Don't collapse both into one exit code the scoper can zero out.
 3. **Output-diff before adoption.** Before cutting over, run scoped and full in parallel and diff the artifact/coverage set; adopt only when they match on the dimensions that matter (built outputs, covered files).
 4. **Bypass scoping for shared inputs.** Every trigger in "Run everything when the ground shifts" must run the full set, even when the scoper reports no affected targets.
-5. **Keep an unscoped safety net after merge.** The full suite must run on every push to the default branch or at least on a schedule, with OPT90's post-merge guardrail enforced. Test the skip logic above before relying on it.
+5. **Keep an unscoped safety net.** The full suite must run in a merge queue every change must pass, or otherwise on every push to the default branch or at least on a schedule, with OPT90's post-merge guardrail enforced. Test the skip logic above before relying on it.
 
-**Conservative rollout (REQUIRED)**: Run the scoped job **in parallel with** the existing full job for **N runs** (≥1–2 weeks of PR traffic), comparing pass/fail and coverage on every PR. Cut over only after the scoped job has matched the full job across the diff distribution — including at least one PR that touches a shared/base package. Keep the unscoped full job on every push to the default branch or at least on a schedule even after cutover, under the post-merge guardrail above.
+**Conservative rollout (REQUIRED)**: Run the scoped job **in parallel with** the existing full job for **N runs** (≥1–2 weeks of PR traffic), comparing pass/fail and coverage on every PR. Cut over only after the scoped job has matched the full job across the diff distribution — including at least one PR that touches a shared/base package. Even after cutover, keep the unscoped full job in a merge queue every change must pass, or otherwise on every push to the default branch or at least on a schedule, under the guardrail above.
 
 **Measurable safety bar (REQUIRED)**: Evaluate at least the last N merged PRs and report the selectable share: how often the scoped set was smaller while still matching the full run. Deliberately plant a defect in a supposedly unaffected dependency and replay known red commits; the scoped gate must still turn red. Audit changed tests, data-file edges and test neighbours that may sit outside the declared dependency graph. If the scoped run cannot preserve these failures and the full result set, it is not a speedup.
 
@@ -7868,6 +7966,12 @@ steps:
 
 **Separate-job extension for Go tests that cannot share one runner**: move one candidate unchanged into a sibling job that runs beside the remaining work. Duplicate the measured setup it needs. Add one final aggregator with `if: always()` and `needs:` on every sibling; it succeeds only when every upstream `result` is `success`, and it keeps the required check name branch protection already expects. A local container or background service is not this recipe because it is not reachable from the sibling runner; that shape remains held back. The split is also held back, with its reason, when a later step or a job output may read what the moved step writes (a coverage gate or report upload would lose its input), when a step before the candidates is not setup, checkout or install (the sibling's duplicated work is then unmeasured), and when the job is a matrix (setup repeats in every cell).
 
+When the original job gates merges, have an admin add the new check names
+to the required set in the branch's ruleset or branch protection. Update the
+aggregator's `needs:` and retain its failure behavior. Measure the new job's
+CPU and memory needs on its own workload and include its new setup floor in
+the runner-minute cost. See "Checklist for a job split" in `references/structural-track.md`.
+
 The extension sizes merge wait, re-derived from measured step p50s, as up to the serial candidate sum minus the slower of (a) the remaining candidates in the original job and (b) the moved candidate plus measured setup; the aggregator job's own pickup comes off it. Its runner-minute effect is an **added cost** stated as a floor, at least +(duplicated setup) runner-min per run, since the aggregator job and per-job minute rounding add more, and it states that the workflow uses one additional concurrent runner. Public evidence: openclaw/crabbox#2645 split a Windows gate; openclaw/crabbox#1722 moved an all-module pass beside the race job; openclaw/crabbox#1639 moved coverage out of the serial Go job.
 
 **Database startup extension**: when a measured dependency install immediately
@@ -8259,5 +8363,72 @@ title_template: "Tests wait on a slow external dependency they do not verify"
 - openai/evals commit [feed6c75](https://github.com/openai/evals/commit/feed6c75d47bdfb9ec0c8eea3ce9932934d47324) (2023-03-18), "Change CI to use a dummy model call": the workflow that smoke-tests each new eval stopped passing an API key and ran every new eval against `dummy-chat` and `dummy-completion` models with `--max_samples 10`, instead of a live model. No timing was published, and the 2023 run history is no longer retrievable.
 
 **Risk**: **HIGH**. A stub can hide a real integration failure. Never list as a quick win.
+
+---
+
+### OPT122 — Setup I/O runs before an independent install
+
+<!-- METADATA
+pattern: OPT122
+impact: MEDIUM
+class: structural
+detector: setup-io-overlap
+risk: MEDIUM
+affected_files: ".github/workflows/*.yml,.github/workflows/*.yaml"
+fix_strategy: overlap-setup-io
+title_template: "Setup I/O runs before an independent install"
+-->
+
+**Detection:** Look at the drilled job's actual completed step spans for a
+contiguous sequence of unconditional setup steps followed by dependency
+installation. Each takes at least five seconds and runs in order. The workflow and captured runner command groups
+must agree on a literal Docker image pull, Rustup target or toolchain
+download, or a supported APT refresh and small-package install, followed by
+a separate `npm ci --ignore-scripts`. Lifecycle scripts can read or change
+other setup state, so a general dependency install is insufficient. Withhold
+when the steps, commands or spans cannot be matched uniquely, when the
+workflow has environment or shell overrides, when steps already overlap,
+when changing certificate trust could affect registry access, or when a
+container startup is combined with the pull. OPT83 separately
+handles moving a recognized database startup alongside an install.
+
+**Sizing:** The shorter of the total measured setup time and the measured
+install time is an upper bound on potential overlap in this capture, not a credited saving. Parallel I/O can compete
+for bandwidth or CPU. Runner-minute and merge-wait effects stay unsized
+until a same-runner comparison isolates them (#603).
+
+**Fix recipe:**
+
+1. Keep every prerequisite before the background operation. Measure
+   whether the download can overlap with the independent install on the
+   same runner. Keep database startup and readiness checks in the foreground.
+2. Capture each background process's PID and wait for its exit status
+   before use. A background failure must fail the job. Preserve failures
+   from the other steps and clean up background work if a prerequisite fails.
+3. Before reusing a Rust toolchain, check that the exact requested toolchain
+   and target are available. Download on a cache miss or invalid restore.
+   For APT, check the requested package is installed before refreshing
+   package lists. Leave any security updates or version requirements intact.
+4. Compare step intervals and total job time for the same workload and runner.
+   Keep the required checks and tests unchanged.
+
+**Command references:** [Docker image pull](https://docs.docker.com/reference/cli/docker/image/pull/)
+(CLI 28.5.2), [Rustup cross-compilation](https://rust-lang.github.io/rustup/cross-compilation.html)
+and [toolchains](https://rust-lang.github.io/rustup/concepts/toolchains.html)
+(1.28.2), [apt-get](https://manpages.debian.org/trixie/apt/apt-get.8.en.html)
+(3.0.3), and [npm ci](https://docs.npmjs.com/cli/v11/commands/npm-ci/)
+(11.6.2). These sources document the command behavior, without quantifying
+the saving on a given repository.
+
+```json report-defaults-contract
+{
+  "setup-io-overlap-step-floor": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt122_overlap_setup_io.py:MIN_IO_STEP_S": 5
+    }
+  }
+}
+```
 
 ---

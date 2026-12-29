@@ -571,7 +571,7 @@ def test_a_crash_in_one_run_leaves_the_others_graded(parallel, tmp_path, monkeyp
     _fake_entry(monkeypatch, sleep=0.1, crash_ids=(10,))
     assert runner.main(["--skill", "ci-speedup"]) == 2
     res = {r["id"]: r for r in _results(tmp_path) if "skipped" not in r}
-    assert set(res) == {1, 6, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20}
+    assert set(res) == {1, 6, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21}
     assert "RuntimeError" in res[10]["harness_error"]
     assert all(result["passed"] for entry_id, result in res.items() if entry_id != 10)
     assert "NOT RUN  ci-speedup #10" in capsys.readouterr().out
@@ -604,7 +604,7 @@ def test_a_measure_entry_is_skipped_by_default_and_listed_as_skipped(parallel, t
     assert {"id": 11, "skipped": "tier measure"} in _results(tmp_path)
 
 
-@pytest.mark.parametrize("argv,ids", [(["--all"], [1, 6, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]),
+@pytest.mark.parametrize("argv,ids", [(["--all"], [1, 6, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]),
                                       (["--tier", "measure"], [11]),
                                       (["--all", "--id", "11"], [11])])
 def test_all_or_the_measure_tier_runs_the_measurement_entry(parallel, monkeypatch, argv, ids):
@@ -769,3 +769,65 @@ def test_entry_one_rejects_a_status_preamble_ahead_of_the_measured_wait():
     """A hosted eval run opened 'Your CI audit is done.' before the wait."""
     assert _entry_one_failures("Your CI audit is done. Here's what's making merges slow.\n\n"
                                + _CLOSE) == ["close-opens-with-measured-wait"]
+
+
+def test_a_signed_out_fixture_gets_a_signed_out_gh_and_no_credentials(monkeypatch, tmp_path):
+    """#644: the no-run-history eval needs a `gh` that is installed but signed
+    out. No real `gh` is needed, no GitHub token reaches the session, and gh's
+    own config dir is an empty one, so even a real `gh` found by absolute path
+    has no stored sign-in."""
+    monkeypatch.setenv("GH_TOKEN", "token-that-must-not-reach-the-session")
+    monkeypatch.setenv("GITHUB_TOKEN", "other-token-that-must-not-reach-it")
+    monkeypatch.setattr(runner, "scaffold", lambda *a: {"EVAL_GH_SIGNED_OUT": "1"})
+    monkeypatch.setattr(runner.shutil, "which", lambda *a, **k: None)
+    seen = {}
+
+    def fake(prompt, cwd, plugins, env, max_turns, timeout, model):
+        seen.update(env)
+        gh = Path(env["PATH"].split(runner.os.pathsep)[0]) / "gh"
+        seen["status"] = subprocess.run([str(gh), "auth", "status"], env=env,
+                                        capture_output=True, text=True)
+        return _stream("ci-speedup"), runner.events(_stream("ci-speedup"))
+    monkeypatch.setattr(runner, "run_session", fake)
+    monkeypatch.setattr(runner, "_LOGS", tmp_path / "logs")
+    args = runner.argparse.Namespace(max_turns=80, timeout=1500, model=None, keep=False)
+    entry = {"id": 1, "prompt": "p",
+             "checks": [{"name": "s", "type": "tool_used", "pattern": "Skill"}]}
+    assert runner.run_entry(_REPO / "skills" / "ci-speedup", entry, 1, args)["passed"]
+    assert "GH_TOKEN" not in seen and "GITHUB_TOKEN" not in seen
+    assert Path(seen["GH_CONFIG_DIR"]).name == "gh-config"
+    assert seen["status"].returncode == 1
+    assert "gh auth login" in seen["status"].stderr
+
+
+def test_checkout_changes_sees_an_edit_made_any_way_and_a_delete(tmp_path):
+    """The no-run-history eval must see an edit to the checkout however it was
+    made: a Python `write_text`, `tee`, `cp` or a delete matches no command
+    pattern, so the record is read from before/after hashes of the checkout."""
+    root = tmp_path / "repo"
+    (root / ".github" / "workflows").mkdir(parents=True)
+    (root / ".git").mkdir()
+    (root / ".github" / "workflows" / "checks.yml").write_text("a")
+    (root / "package.json").write_text("{}")
+    (root / "same.txt").write_text("same")
+    before = runner.snapshot([root, tmp_path / "scratch"])
+    (root / ".github" / "workflows" / "checks.yml").write_text("b")
+    (root / "package.json").unlink()
+    (root / "notes.md").write_text("n")
+    (root / ".git" / "index").write_text("git's own")
+    assert runner.checkout_changes(root, before).splitlines() == [
+        "changed .github/workflows/checks.yml", "created notes.md", "deleted package.json"]
+
+
+def test_an_untouched_checkout_has_an_empty_checkout_record(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "a.txt").write_text("a")
+    assert runner.checkout_changes(root, runner.snapshot([root])) == ""
+
+
+def test_a_checkout_check_reads_the_checkout_record():
+    check = [{"name": "c", "type": "checkout", "match": "not_contains",
+              "pattern": "(?m)^(?:changed|deleted) "}]
+    assert runner.apply_checks(check, {"checkout": ""}) == [("c", True, "absent")]
+    assert runner.apply_checks(check, {"checkout": "changed a.yml"}) == [("c", False, "PRESENT")]

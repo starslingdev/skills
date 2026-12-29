@@ -59,7 +59,13 @@ def test_scoping_recipe_keeps_full_run_safety_nets_and_exercises_skip_logic():
         assert phrase in text
     guardrail = text.split("**Mandatory guardrail", 1)[1].split("**Conservative rollout", 1)[0]
     assert 'Every trigger in "Run everything when the ground shifts" must run the full set' in guardrail
-    assert "The full suite must run on every push to the default branch or at least on a schedule" in guardrail
+    # A full queue run every change must pass replaces the post-merge run; nothing weaker does.
+    assert ("The full suite must run in a merge queue every change must pass, or otherwise "
+            "on every push to the default branch or at least on a schedule") in guardrail
+    recipe = text.split("**A full run after merge:**", 1)[1].split("\n", 1)[0]
+    assert "A full merge-queue run that every change must pass counts as this safety net" in recipe
+    assert ("Otherwise (no queue, a queue some people can bypass, or a queue run that is "
+            "itself scoped), run the unscoped full suite") in recipe
 
 
 def test_opt70_import_graph_overselection_keeps_coverage_guardrails():
@@ -240,3 +246,32 @@ def test_catalog_growth_does_not_rewrite_prose(tmp_path):
     assert "### OPT999" in (skill / "references" / "optimization-patterns.md").read_text()
     assert {p: p.read_bytes() for p in docs} == before
     assert _check(root).returncode == 0
+
+
+_FILE_LINK = re.compile(r"\]\((?![a-z][a-z0-9+.-]*:|#)([^)\s#]+)(?:#[^)\s]*)?\)")
+
+
+def _links_missing_from(text: str, base: Path) -> list[str]:
+    """Relative file links in `text` that do not resolve from `base`."""
+    return [m.group(1) for m in _FILE_LINK.finditer(text)
+            if not (base / m.group(1)).exists()]
+
+
+def test_link_resolver_flags_a_link_that_only_one_folder_resolves(tmp_path):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "doc.md").write_text("x", encoding="utf-8")
+    text = "See [it](../doc.md#a), [web](https://example.invalid/x) and [here](#b)."
+    assert _links_missing_from(text, tmp_path / "sub") == []
+    assert _links_missing_from(text, tmp_path) == ["../doc.md"]
+
+
+def test_pattern_file_links_resolve_in_the_pattern_folder_and_the_compiled_catalog():
+    # Each pattern file is copied verbatim into references/optimization-patterns.md,
+    # one folder up, so a relative file link must land from both places.
+    broken = []
+    for path in sorted(bc.PATTERNS.glob("opt*.md")):
+        text = path.read_text(encoding="utf-8")
+        for base in (bc.PATTERNS, bc.COMPILED.parent):
+            broken += [f"{path.name}: {link} (from {base.name}/)"
+                       for link in _links_missing_from(text, base)]
+    assert not broken, broken

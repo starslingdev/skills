@@ -7758,6 +7758,15 @@ def _size_finding(f: dict[str, Any], crit: dict[str, Any],
     Every branch that leaves `runner_min_saving` at None (unsized) also stamps
     a literally true `runner_min_unsized_reason`; a branch that sizes the
     effect to zero sets 0.0 (`tests/test_unsized_reason_guard.py`)."""
+    if f.get("opt2_setup_io_static") or f.get("setup_io_overlap"):
+        # Neither a source-only command match nor the sum of two serial step
+        # timings measures the net effect of changing the setup.
+        reason = f.get("runner_min_unsized_reason") or "the proposed setup change has not been measured"
+        f.update(wall_clock_p50_s=None, runner_min_saving=None, tier=2, realization="none",
+                 sizing_basis="uncredited", wall_clock_unsized_reason=reason,
+                 size_note=f"runner-minute effect: unsized ({reason})")
+        _unsized_runner_min(f, reason)
+        return
     registered_sizer = _REGISTERED_SIZERS.get(f.get("pattern"))
     if registered_sizer is not None:
         registered_sizer(f, crit, monthly_volume)
@@ -8296,7 +8305,7 @@ def _resolve_job_runner(job_key: str, job_runner: dict[str, str],
 def _stamp_sizing_basis(f: dict[str, Any]) -> None:
     """Stamp `sizing_basis` in place (never touches the pre-existing
     `measured_signal` — see _sizing_basis)."""
-    if f.get("sizing_basis") in {"measured", "modeled"}:
+    if f.get("opt2_setup_io_static") or f.get("sizing_basis") in {"measured", "modeled"}:
         return
     basis = _sizing_basis(f.get("pattern", ""))
     if basis is not None:
@@ -10643,6 +10652,35 @@ def _fetch_required_checks(
         frozenset(names), complete, classic_read, rulesets_read)
 
 
+def _merge_queue_bypass(client: "GhClient", repo: str, branch: str | None) -> bool | None:
+    """Whether anyone may merge to `branch` around its merge queue (OPT125).
+
+    GitHub returns a ruleset's `bypass_actors` only to callers who can edit it, so
+    an absent list is None (unknown), never "nobody". One enforced queue rule with
+    an empty list is enough: no other ruleset can loosen it."""
+    if not branch:
+        return None
+    rulesets = client.json(f"repos/{repo}/rulesets?includes_parents=true", allow_missing=True)
+    answers: list[bool | None] = []
+    for row in rulesets if isinstance(rulesets, list) else []:
+        rid = row.get("id") if isinstance(row, dict) else None
+        detail = (client.json(f"repos/{repo}/rulesets/{rid}", allow_missing=True)
+                  if rid is not None else None)
+        if not isinstance(detail, dict):
+            answers.append(None)
+            continue
+        if ((detail.get("enforcement") or "active") != "active"
+                or not _ruleset_ref_in_scope(detail, branch)
+                or not any(isinstance(rule, dict) and rule.get("type") == "merge_queue"
+                           for rule in detail.get("rules") or [])):
+            continue
+        actors = detail.get("bypass_actors")
+        answers.append(bool(actors) if isinstance(actors, list) else None)
+    if False in answers:
+        return False
+    return True if answers and None not in answers else None
+
+
 _OPT98_MIN_MERGES_PER_DAY = 30      # C1: below this the up-to-date rule is cheap
 _OPT98_MIN_RUNS = 15                # C2: successful first-attempt runs per event (as OPT97)
 _OPT98_REPROVE_RATIO = .8           # C2: queue median at least this share of the PR median
@@ -11244,8 +11282,9 @@ _STRUCTURAL_META: dict[str, dict[str, Any]] = {
             "test-failure exit; output-diff scoped vs full before adoption"),
         "rollout": (
             "run scoped + full in parallel for N runs (>=1-2 weeks of PRs) and "
-            "compare pass/fail + coverage before adoption; keep the full job on "
-            "the default branch and merge queue after adoption"),
+            "compare pass/fail + coverage before adoption; after adoption keep the "
+            "full job in a merge queue every change must pass, or otherwise on the "
+            "default branch or a schedule"),
     },
     "OPT71": {
         "severity": "HIGH", "risk": "MEDIUM",
@@ -20451,7 +20490,8 @@ def _opt107_side_effect_job_names(wf_doc: dict[str, Any]) -> set[str]:
             run, uses = step.get("run"), step.get("uses")
             if ((isinstance(run, str) and _OPT107_SIDE_EFFECT_STEP_RE.search(run))
                     or (isinstance(uses, str)
-                        and _OPT107_SIDE_EFFECT_USES_RE.search(uses))):
+                        # The action, never its ref: `@release/v1` is a version.
+                        and _OPT107_SIDE_EFFECT_USES_RE.search(uses.split("@", 1)[0]))):
                 side_effect = True
         if side_effect:
             names.update(label.strip().lower() for label in labels if label.strip())
@@ -29622,8 +29662,8 @@ def _attach_cache_log_evidence(client: "GhClient", repo: str,
         logs get fetched."""
         sel = []
         for f in findings:
-            if f.get("bun_install_cache_missing"):
-                # Existing logs cannot measure the proposed cache's warm install.
+            if f.get("bun_install_cache_missing") or f.get("opt2_setup_io_static"):
+                # These leads need a measurement of the proposed setup change.
                 continue
             pat = f.get("pattern")
             if pat not in _CACHE_FAMILY and not f.get("static_cache_lint"):
@@ -40710,6 +40750,14 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         jobs_fetch_failures += failures
         return [jobs for _, jobs in kept]
 
+    def _default_branch_push_volume(wf_path: str) -> int | None:
+        wf_id = (wf_by_path.get(wf_path) or {}).get("id")
+        if wf_id is None or not default_branch:
+            return None
+        doc = client.json(_push_volume_endpoint(repo, wf_id, default_branch, created_before))
+        total = doc.get("total_count") if isinstance(doc, dict) else None
+        return total if isinstance(total, int) and not isinstance(total, bool) else None
+
     append_collected_findings(findings, CollectedRuns(
         root=root, workflows=_wf_docs, runs=sampled_runs_by_wf,
         jobs=jobs_per_run_by_wf, volumes=vol_by_wf,
@@ -40722,8 +40770,15 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         config_eras={wf: (config_era_boundary_by_wf.get(wf), content_era_by_wf.get(wf))
                      for wf in config_era_boundary_checked},
         all_status_runs=all_status_runs_by_wf, cached_jobs=_cached_run_jobs,
-        sample_jobs=_sample_detector_jobs,
+        sample_jobs=_sample_detector_jobs, default_branch=default_branch,
+        queue_bypass=lambda: _merge_queue_bypass(client, repo, default_branch),
+        push_volume=_default_branch_push_volume,
     ))
+    # Removing the repeated runs already covers batching them: credit one, not both.
+    _queue_repeats = {f["workflow_file"] for f in findings
+                      if f.get("pattern") == "OPT125" and f.get("runner_min_saving")}
+    findings[:] = [f for f in findings if not (
+        f.get("pattern") == "OPT107" and f.get("workflow_file") in _queue_repeats)]
     _opt96_check_default_branch(findings_doc, default_branch)
     _ground_opt96(findings, drill_poles or poles, _wf_docs,
                   fetch_gaps={str(g.get("workflow_file")) for g in _sample_gaps()})
