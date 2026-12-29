@@ -25,6 +25,7 @@ _DIR = Path(__file__).resolve().parent
 if str(_DIR) not in sys.path:
     sys.path.insert(0, str(_DIR))
 from pr_sample_contract import pr_sample_goal_text, pr_sample_stop_reason_label
+from secret_redaction import redact_secrets
 from sling_source import timing_source_cell
 
 def _clock(s: Any) -> str:
@@ -825,12 +826,15 @@ def build_summary(doc: dict[str, Any], findings_path: str = "FINDINGS.json",
         out.append(cost + ".")
     out.append("")
 
+    from blocking_path import _clean_label, _select_render_poles
     from runner_trial import DISCLOSURE, trial_offers
 
-    offers = trial_offers(doc)
+    # The same bounded set of checks the report draws a card for.
+    shown, _ = _select_render_poles(doc, (doc.get("pr_critical_path") or {}).get("poles") or [])
+    offers = trial_offers(doc, poles=shown)
     if offers:
         out.append("StarSling trial suggested beside the fixes (SKILL.md phase 6) for: "
-                   + ", ".join(f"`{' '.join(o['check'].split())}`" for o in offers)
+                   + ", ".join(f"`{redact_secrets(_clean_label(o['check']))}`" for o in offers)
                    + f". {DISCLOSURE}")
         out.append("")
 

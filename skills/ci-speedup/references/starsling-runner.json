@@ -7,6 +7,7 @@
   "memory_gb": 16,
   "usd_per_minute": "0.008",
   "free_minutes_first_month": 1000,
+  "github_standard_vcpu": {"public": 4, "private": 2, "internal": 2},
   "label_for": {
     "ubuntu-latest": "starsling-ubuntu-26.04",
     "ubuntu-26.04": "starsling-ubuntu-26.04",
@@ -18,6 +19,7 @@
     "date": "2026-12-26",
     "what": "one Rust, one TypeScript and one Docker build, added up, on 4 vCPU x64 machines",
     "starsling": "8m36s",
-    "github": "20m28s"
+    "github": "20m28s",
+    "github_machine": "GitHub's paid 4-core larger runner"
   }
 }

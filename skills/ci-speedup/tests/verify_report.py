@@ -18694,10 +18694,20 @@ def check_opt81_runner_comparison_rederived(report: str,
                  if not bad else "; ".join(bad[:6]))
 
 
+# How the renderer opens the role line of a check that is seldom the last to finish.
+_TRIAL_RARE_RE = re.compile(
+    r"\*\*(?:Rarely the merge gate|Opt-in / rare|Required · path-conditional)")
+
+
+def _dashless(text: str) -> str:
+    return re.sub("[\u2012-\u2015\u2212]", "-", text)
+
+
 def check_starsling_trial_suggestion(report: str, findings_path: Path | None) -> Check:
     """Each suggested trial re-derives from the findings and renders word for word,
-    once, in its own check's section; the first one is also in the Bottom line. A
-    cheaper fix never removes it, and a job that fails the rule never gets one."""
+    once, in its own check's section; the first one whose check commonly holds up a
+    merge is also in the Bottom line, once. A cheaper fix never removes it, and a job
+    that fails the rule never gets one."""
     name = "the StarSling trial is suggested exactly where the findings support it"
     data, err = _load_findings_doc(findings_path)
     if err:
@@ -18714,14 +18724,21 @@ def check_starsling_trial_suggestion(report: str, findings_path: Path | None) ->
     bad += [f"`{a}` was reworded or its figures changed"
             for a in shown if a in want and want[a] not in report]
     sections = re.split(r'(?m)^<a id="pole-\d+"></a>$', report)[1:]
-    for offer in offers:
-        title = f"`{Path(offer['workflow_file']).name}` ▸ `{offer['check']}`"
-        for section in sections:
-            if title in section.lstrip().split("\n", 1)[0] and _TRIAL.anchor(offer) not in section:
+    top = []
+    for section in sections:
+        heading = section.lstrip().split("\n", 1)[0]
+        for offer in offers:
+            title = (f"`{Path(offer['workflow_file']).name}` ▸ "
+                     f"`{_dashless(_strip_scope(offer['check']))}`")
+            if title not in heading:
+                continue
+            if _TRIAL.anchor(offer) not in section:
                 bad.append(f"{title} qualifies for a trial, but its section has none")
-    heads = [o for o in offers if f"> {_TRIAL.headline(o)}" in report.splitlines()]
-    if shown and [_TRIAL.anchor(o) for o in heads] != shown[:1]:
-        bad.append("the Bottom line does not carry the first suggested trial")
+            if not top and not _TRIAL_RARE_RE.search(section):
+                top = [f"> {_TRIAL.headline(offer)}"]
+    heads = [ln for ln in report.splitlines() if ln.startswith("> **Also worth trying:**")]
+    if heads != top:
+        bad.append("the Bottom line does not carry the first suggested trial, once")
     return Check(name, not bad, "; ".join(bad[:6]) or f"{len(shown)} trial(s) suggested")
 
 

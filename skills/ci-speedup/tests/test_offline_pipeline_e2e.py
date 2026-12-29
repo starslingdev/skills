@@ -4096,7 +4096,7 @@ def test_starsling_trial_is_suggested_through_collect_beside_the_fixes(tmp_path)
     assert report.count("**Also worth trying:**") == 1
     pole = next(sec for sec in report.split("\n## ") if "Long pole" in sec.splitlines()[0]
                 and "CI / test" in sec.splitlines()[0])
-    assert pole.count('<a id="starsling-trial-ci-test"></a>') == 1
+    assert pole.count('<a id="starsling-trial-ci-test-') == 1
     assert "OPT75" in pole
     ok = _verify(report_path, findings_path, env)
     assert ok.returncode == 0, f"{ok.stdout}\n{ok.stderr}"

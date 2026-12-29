@@ -9324,6 +9324,7 @@ def _append_runner_minute_spine_rows(
                 "completed_billable_min": 0,
                 "completed_occurrences": 0,
                 "github_hosted": True,
+                "other_runner_group": False,
                 "excluded_billable_min": 0,
                 "excluded_occurrences": 0,
                 "excluded_by_reason": {r: 0 for r in _SPINE_UNFINISHED_REASONS},
@@ -9342,6 +9343,10 @@ def _append_runner_minute_spine_rows(
                 bucket["completed_billable_min"] += int(billed_min)
                 bucket["completed_occurrences"] += 1
                 bucket["github_hosted"] &= hosted_job(job)
+                # A group the job API names and that is not GitHub's own: a self-hosted
+                # runner can carry a label such as `ubuntu-latest`.
+                bucket["other_runner_group"] |= bool(
+                    job.get("runner_group_name") and not hosted_job(job))
             else:
                 bucket["excluded_billable_min"] += int(billed_min)
                 bucket["excluded_occurrences"] += 1
@@ -9399,7 +9404,8 @@ def _append_runner_minute_spine_rows(
             # row and verify_report re-derives both from the row alone.
             "completed_occurrence_count": bucket["completed_occurrences"],
             **({"github_hosted": True} if bucket["github_hosted"]
-               and bucket["completed_occurrences"] else {}),
+               and bucket["completed_occurrences"] else
+               {"github_hosted": False} if bucket["other_runner_group"] else {}),
             "completed_sampled_billable_min": bucket["completed_billable_min"],
             "completed_billable_equiv_min_per_month": completed_min,
             "excluded_unfinished_occurrence_count": bucket["excluded_occurrences"],
@@ -16932,7 +16938,7 @@ def _post_failure_waste_s(legs: list[dict[str, Any]]) -> tuple[float, str, list[
 #
 # The publisher of this skill sells CI runners. That is why the disclosure below is
 # stamped onto every OPT81 finding and rendered on every OPT81 surface, why the
-# advisory names exactly two options (a larger GitHub-hosted size, or StarSling
+# advisory names at most two options (a larger GitHub-hosted size, or StarSling
 # runners) and nothing else, and why no OPT81 text ever prices a runner.
 #
 # The constants the verifier re-derives with have a `_VR_OPT81_*` twin in

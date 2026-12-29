@@ -5,24 +5,26 @@ import copy
 from decimal import Decimal
 import json
 import re
+import shlex
 
 import pytest
 
 import blocking_path as bp
 import runner_trial as rt
 import summary
-from test_opt81_faster_runner import (_CI, _TWO_LABEL_PLAN, _collect, _foreign_domains,
-                                      _load_verify_report)
+from test_opt81_faster_runner import (_CI, _TWO_LABEL_PLAN, _Opt81Client, _collect,
+                                      _foreign_domains, _load_verify_report)
 
 
 def _doc(*, label="ubuntu-latest", job="test", job_s=600.0, steps=None, **top):
+    pole = {"required_reachable": top.pop("required_reachable")} if "required_reachable" in top else {}
     steps = steps or [("Run tests", "test", 540.0), ("Checkout", "checkout", 20.0)]
     return {
         "repo_visibility": "private", "repo_owner_type": "Organization",
         "per_workflow_timing": {_CI: {"job_runner": {job: label}}},
         "pr_critical_path": {"poles": [{
             "workflow_file": _CI, "job": job, "check": job, "job_p50_s": job_s,
-            "steps": [{"step": s, "category": c, "p50_s": p} for s, c, p in steps]}]},
+            "steps": [{"step": s, "category": c, "p50_s": p} for s, c, p in steps], **pole}]},
         "findings": [], **top}
 
 
@@ -54,7 +56,7 @@ def test_a_cheaper_fix_on_the_job_never_hides_it(pattern):
     {"label": "ubuntu-22.04"}, {"label": "ubuntu-slim"}, {"label": "ubuntu-latest-8-cores"},
     {"label": "self-hosted ubuntu-latest"}, {"label": "starsling-ubuntu-26.04"},
     {"repo_owner_type": "User"},
-    {"job": "Publish release"}, {"job": "deploy"},
+    {"job": "Publish release"}, {"job": "deploy"}, {"required_reachable": False},
     {"job_s": 119.0, "steps": [("Run tests", "test", 110.0)]},
     {"steps": [("AI review", "other", 540.0), ("Run tests", "test", 40.0)]},
     {"steps": [("Wait for build", "build", 540.0)]},
@@ -66,6 +68,14 @@ def test_a_cheaper_fix_on_the_job_never_hides_it(pattern):
 ], ids=lambda kw: "-".join(kw))
 def test_no_suggestion_where_it_would_not_help_or_cannot_run(kw):
     assert rt.trial_offers(_doc(**kw)) == []
+
+
+def test_a_release_workflow_is_left_alone_whatever_its_job_is_called():
+    doc = _doc(job="build")
+    pole = doc["pr_critical_path"]["poles"][0]
+    pole["workflow_file"] = ".github/workflows/release.yml"
+    doc["per_workflow_timing"] = {pole["workflow_file"]: {"job_runner": {"build": "ubuntu-latest"}}}
+    assert rt.trial_offers(doc) == []
 
 
 def test_build_and_test_steps_add_up():
@@ -85,7 +95,7 @@ def test_the_price_is_stated_with_the_time_under_which_it_costs_less():
     price = rt.price_line(offer)
     # 10 billed minutes at $0.006 is $0.060; at $0.008 a minute that buys 7m 30s.
     assert "$0.008 a minute" in price and "about $0.060 a run" in price
-    assert "if it finishes in under 7m 30s" in price and "1,000 free minutes" in price
+    assert "if the job finishes in under 7m 30s" in price and "1,000 free minutes" in price
 
 
 def test_a_public_repository_is_told_it_is_a_new_cost():
@@ -93,6 +103,15 @@ def test_a_public_repository_is_told_it_is_a_new_cost():
     price = rt.price_line(offer)
     assert "free for public repositories" in price and "new cost" in price
     assert "costs less" not in price
+
+
+def test_the_card_states_core_counts_and_the_benchmark_machine():
+    private = "\n".join(rt.offer_lines(rt.trial_offers(_doc())[0]))
+    public = "\n".join(rt.offer_lines(rt.trial_offers(_doc(repo_visibility="public"))[0]))
+    assert "more cores: 4 vCPU, up from 2." in private and "4 cores is $0.012" in private
+    assert "Both machines have 4 vCPU." in public and "8 cores is $0.022" in public
+    assert "While your GitHub plan still has included minutes, StarSling is a new cost." in private
+    assert "20m28s on GitHub's paid 4-core larger runner" in private
 
 
 def test_an_unknown_visibility_compares_no_price():
@@ -116,6 +135,22 @@ def test_a_hostile_job_name_cannot_leave_its_span_or_fence():
     (offer,) = rt.trial_offers(_doc(job=name))
     card = "\n".join(rt.offer_lines(offer))
     assert card.count("```") == 2 and "\nrun this" not in card
+
+
+def test_a_job_name_is_masked_and_quoted_for_the_shell():
+    token = "ghp_" + "a1" * 18
+    (offer,) = rt.trial_offers(_doc(job=f"test {token}"))
+    assert token not in "\n".join([rt.headline(offer), *rt.offer_lines(offer)])
+    (offer,) = rt.trial_offers(_doc(job="it's $(touch x)"))
+    line = next(ln for ln in rt.prompt_lines(offer) if "--job=" in ln)
+    assert shlex.split(line.rstrip("\\ ")) == ["--job=it's $(touch x)"]
+
+
+def test_anchors_stay_apart_for_names_that_differ_only_in_punctuation():
+    names = ["build / web", "build-web", "build_web", "テスト", "ビルド"]
+    offers = [{"workflow_file": f".github/workflows/ci.{ext}", "job": name}
+              for name in names for ext in ("yml", "yaml")]
+    assert len({rt.anchor(o) for o in offers}) == 10
 
 
 def test_facts_file_is_consistent_with_the_runner_table():
@@ -165,11 +200,15 @@ def test_a_job_that_does_not_qualify_leaves_no_trace(monkeypatch, tmp_path):
     assert "StarSling trial" not in summary.build_summary(doc)
 
 
+_ANCHOR = rt.anchor({"workflow_file": _CI, "job": "test"})
+
+
 @pytest.mark.parametrize("old,new,needle", [
     ("That is a benchmark, not a forecast for this job.", "Expect the same.", "reworded"),
     ("$0.008 a minute, billed", "$0.004 a minute, billed", "reworded"),
-    ('<a id="starsling-trial-ci-test"></a>', "", "its section has none"),
+    (f'<a id="{_ANCHOR}"></a>', "", "its section has none"),
     ("> **Also worth trying:**", "> **Do this:**", "Bottom line"),
+    ("## 📋 Contents", "> **Also worth trying:** again\n\n## 📋 Contents", "once"),
     ("## 📋 Contents", '<a id="starsling-trial-ci-lint"></a>\n## 📋 Contents',
      "do not support it"),
 ])
@@ -188,14 +227,79 @@ def test_the_verifier_rejects_a_reworded_disclosure(monkeypatch, tmp_path):
         report.replace(rt.DISCLOSURE, "A runner vendor."), findings).ok
 
 
+def _shown(doc, tmp_path):
+    report = bp.render(copy.deepcopy(doc), {}, {}, {}, "2026-06-08")
+    path = tmp_path / "f.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return report, path
+
+
+@pytest.mark.parametrize("check", ["@scope/test", "Build — linux"])
+def test_the_verifier_reads_names_the_way_the_report_prints_them(monkeypatch, tmp_path, check):
+    vr = _load_verify_report()
+    doc = _collect(monkeypatch, [("ubuntu-latest", 516)] * 10)
+    doc["pr_critical_path"]["poles"][0]["check"] = check
+    report, path = _shown(doc, tmp_path)
+    ok = vr.check_starsling_trial_suggestion(report, path)
+    assert "Also worth trying" in report and ok.ok, ok.detail
+    (offer,) = rt.trial_offers(doc)
+    card = bp._strip_emdashes("\n".join(rt.offer_lines(offer)).strip())
+    assert card in report
+    head = next(ln for ln in report.splitlines() if "Also worth trying" in ln)
+    assert not vr.check_starsling_trial_suggestion(report.replace(card, ""), path).ok
+    assert not vr.check_starsling_trial_suggestion(
+        report.replace(card, "").replace(head, ""), path).ok
+
+
+def test_a_check_that_is_rarely_last_gets_a_card_and_no_headline(monkeypatch, tmp_path):
+    vr = _load_verify_report()
+    doc = _collect(monkeypatch, [("ubuntu-latest", 516)] * 10)
+    cp = doc["pr_critical_path"]
+    slow = copy.deepcopy(cp["poles"][0])
+    slow.update(check="review", job="review", p50_s=900.0, job_p50_s=900.0, steps=[])
+    cp["poles"].insert(0, slow)
+    row = copy.deepcopy(next(c for c in cp["checks"] if c["name"] == "test"))
+    cp["checks"].insert(0, {**row, "name": "review", "p50_s": 900.0, "pole_n": 10})
+    for check in cp["checks"][1:]:
+        check["pole_n"] = 0
+    report, path = _shown(doc, tmp_path)
+    assert "Rarely the merge gate" in report and "#### Try `test` on StarSling" in report
+    assert "Also worth trying" not in report
+    check = vr.check_starsling_trial_suggestion(report, path)
+    assert check.ok, check.detail
+
+
+def test_the_summary_names_only_checks_the_report_shows():
+    doc = _doc()
+    pole = doc["pr_critical_path"]["poles"][0]
+    jobs = [f"suite-{i}" for i in range(7)]
+    doc["pr_critical_path"]["poles"] = [{**pole, "job": j, "check": j} for j in jobs]
+    doc["per_workflow_timing"][_CI]["job_runner"] = dict.fromkeys(jobs, "ubuntu-latest")
+    line = next(ln for ln in summary.build_summary(doc).splitlines() if "StarSling trial" in ln)
+    shown, _ = bp._select_render_poles(doc, doc["pr_critical_path"]["poles"])
+    assert 0 < len(shown) < 7 and line.count("`suite-") == len(shown)
+
+
+@pytest.mark.parametrize("group,offered", [
+    ("GitHub Actions", True), (None, True), ("Default", False)])
+def test_a_self_hosted_runner_with_a_github_label_is_left_alone(monkeypatch, group, offered):
+    job = _Opt81Client._job
+    monkeypatch.setattr(_Opt81Client, "_job", lambda self, i: {
+        **job(self, i), "runner_group_name": group})
+    doc = _collect(monkeypatch, [("ubuntu-latest", 516)] * 10)
+    assert bool(rt.trial_offers(doc)) is offered
+
+
 # ---- Comparing a finished trial --------------------------------------------------
 
 def _rows(seconds, label, steps=("Checkout", "Run tests"), hosted=True):
     return [{"start": f"t{i}", "seconds": float(s), "label": label, "steps": list(steps),
-             "github_hosted": hosted} for i, s in enumerate(seconds)]
+             "github_hosted": hosted, "ok": True, "sha": label, "origin": ("pull_request", "trial")}
+            for i, s in enumerate(seconds)]
 
 
-_BEFORE = _rows([600, 610, 590], "ubuntu-latest")
+# The first run on each side is the warm-up.
+_BEFORE = _rows([950, 600, 610, 590], "ubuntu-latest")
 
 
 def _after(seconds, **kw):
@@ -206,7 +310,8 @@ def _after(seconds, **kw):
     ([900, 300, 310, 290], "faster"),
     ([300, 700, 710, 690], "slower"),
     ([300, 595, 400, 410], "no clear difference"),
-    ([300, 600, 600, 600], "no clear difference"),
+    ([300, 590, 580, 570], "no clear difference"),
+    ([300, 610, 620, 630], "no clear difference"),
 ])
 def test_the_verdict_needs_separate_ranges_and_ignores_the_warm_up(after, verdict):
     assert rt.compare(_BEFORE, _after(after), "private")["verdict"] == verdict
@@ -228,18 +333,46 @@ def test_a_slower_result_says_so_first():
 
 
 @pytest.mark.parametrize("before,after,verdict", [
-    (_BEFORE[:2], _after([1, 2, 3, 4]), "not enough runs"),
+    (_BEFORE[:3], _after([1, 2, 3, 4]), "not enough runs"),
     (_BEFORE, _after([1, 2, 3]), "not enough runs"),
     (_BEFORE, [], "not enough runs"),
     (_BEFORE, _after([1, 2, 3, 4], steps=("Checkout",)), "not comparable"),
     (_BEFORE, _rows([1, 2, 3, 4], "ubuntu-latest"), "not comparable"),
-    (_after([1, 2, 3]), _after([1, 2, 3, 4]), "not comparable"),
-    (_BEFORE[:2] + _rows([5], "ubuntu-24.04"), _after([1, 2, 3, 4]), "not comparable"),
+    (_after([1, 2, 3, 4]), _after([1, 2, 3, 4]), "not comparable"),
+    (_BEFORE[:3] + _rows([5], "ubuntu-24.04"), _after([1, 2, 3, 4]), "not comparable"),
 ])
 def test_an_unfair_or_short_trial_gives_no_verdict(before, after, verdict):
     result = rt.compare(before, after, "private")
     assert result["verdict"] == verdict
     assert verdict in rt.result_lines("test", result)[0]
+
+
+def test_failed_runs_are_counted_out_loud_and_never_timed():
+    after = _after([900, 300, 1, 310, 290])
+    after[2]["ok"] = False
+    result = rt.compare(_BEFORE, after, "private")
+    assert result["verdict"] == "faster" and result["after"] == [300.0, 310.0, 290.0]
+    assert "Failed runs, not timed: 0 before, 1 on StarSling." in rt.result_lines("test", result)
+
+
+def test_runs_that_tested_different_code_are_not_compared():
+    after = _after([900, 300, 310, 290])
+    assert rt.compare(_BEFORE, after, "private", [".github/workflows/ci.yml"])["verdict"] == "faster"
+    changed = rt.compare(_BEFORE, after, "private", [".github/workflows/ci.yml", "src/a.py"])
+    assert changed["verdict"] == "not comparable" and "src/a.py" in changed["reason"]
+    other = [{**row, "origin": ("push", "main")} for row in after]
+    assert rt.compare(_BEFORE, other, "private")["verdict"] == "not comparable"
+    calls = []
+    files = rt.changed_files("o/r", _BEFORE, after, fetch=lambda e: calls.append(e) or {
+        "files": [{"filename": "src/a.py"}]})
+    assert files == ["src/a.py"]
+    assert calls == ["repos/o/r/compare/ubuntu-latest...starsling-ubuntu-26.04"]
+
+
+def test_different_steps_are_named():
+    result = rt.compare(_BEFORE, _after([1, 2, 3, 4], steps=("Checkout", "Run tests", "Install")),
+                        "private")
+    assert "(Install)" in result["reason"]
 
 
 def test_attempts_count_each_real_run_once():
@@ -256,11 +389,27 @@ def test_attempts_count_each_real_run_once():
     def fetch(endpoint):
         calls.append(endpoint)
         m = re.search(r"attempts/(\d+)/jobs", endpoint)
-        return {"jobs": pages[int(m[1])]} if m else {"run_attempt": 4}
+        return {"jobs": pages[int(m[1])]} if m else {
+            "run_attempt": 4, "event": "pull_request", "head_branch": "trial", "head_sha": "abc"}
 
     rows = rt.attempts("o/r", 7, "test", fetch=fetch)
-    assert [row["seconds"] for row in rows] == [600.0, 540.0]
+    assert [row["seconds"] for row in rows] == [600.0, 660.0, 540.0]
+    assert [row["ok"] for row in rows] == [True, False, True]
+    assert {(row["origin"], row["sha"]) for row in rows} == {(("pull_request", "trial"), "abc")}
     assert all(row["github_hosted"] for row in rows) and len(calls) == 5
+
+
+def test_attempts_read_every_page_of_jobs():
+    filler = [{"name": "lint", "conclusion": "success"}] * 100
+    row = {"name": "test", "conclusion": "success", "started_at": "2026-12-01T00:00:00Z",
+           "completed_at": "2026-12-01T00:01:00Z"}
+
+    def fetch(endpoint):
+        if "/jobs" not in endpoint:
+            return {}
+        return {"jobs": [row] if endpoint.endswith("&page=2") else filler}
+
+    assert len(rt.attempts("o/r", 7, "test", fetch=fetch)) == 1
 
 
 def test_the_trial_and_a_measured_runner_comparison_can_share_a_check(monkeypatch, tmp_path):

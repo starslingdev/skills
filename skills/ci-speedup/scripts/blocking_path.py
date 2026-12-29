@@ -13479,7 +13479,7 @@ _OPT81_DOWNSIZE_COST_EFFECT = (
 _OPT81_RUNNER_MIN_UNKNOWN = (
     "unknown: a different runner class bills differently and this audit carries no "
     "rate table")
-# The advisory's recipe: exactly two options, and nothing else. A StarSling number
+# The advisory's recipe: at most two options, and nothing else. A StarSling number
 # cannot be measured before the app is installed, and the recipe says so.
 # GitHub defines no larger-runner label for Linux or Windows: an organisation
 # admin creates the runner and its name is the label (only macOS larger sizes are
@@ -18222,10 +18222,13 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
             "headroom on the pole's dependency path. This is a ceiling before "
             "competing checks and the replacement work are benchmarked."]
     _trial_by_job = {(o["workflow_file"], o["job"]): o
-                     for o in runner_trial.trial_offers(doc)}
+                     for o in runner_trial.trial_offers(doc, poles=pole_wfs)}
+    # The Bottom line takes the first one whose role line does not open with "rarely".
     _top_trial = next((_trial_by_job[key] for p in pole_wfs
-                       if (key := (str(p.get("workflow_file") or ""),
-                                   str(p.get("job") or ""))) in _trial_by_job), None)
+                       if (p is blocker or not npop or _pole_typical(p)
+                           or (chain_active and str(p.get("check", "")) in _chain_modal))
+                       and (key := (str(p.get("workflow_file") or ""),
+                                    str(p.get("job") or ""))) in _trial_by_job), None)
     _fold_bottom_line(
         out,
         _lead_block,

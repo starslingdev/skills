@@ -2399,7 +2399,8 @@ sample (A1 reports on those), and when no cheaper lever addresses the pole: no
 OPT70-74 or OPT78 on it (the uncredited OPT75, OPT83 and OPT84 are the three
 exceptions: present, they render first and do not hold it back), no finding
 (OPT75 included) crediting at least half its p50 (A2's own rule, not the structural router's suppression), no OPT24, no OPT79
-of 30s or more (credited or uncredited).
+of 30s or more (credited or uncredited). It also steps aside where the report suggests
+a StarSling trial (§5.5), counted as `a2_starsling_trial_is_suggested`.
 The facts the gate examined are stamped as `cheaper_levers_checked` and rendered.
 It is `advisory: true`, carries no `wall_clock_p50_s` and no `runner_min_saving`,
 has no `_SIZING` key, and is stamped `risk` / `guardrail` / `rollout`; the
@@ -2425,10 +2426,11 @@ a domain other than github.com / starsling.dev.
 
 `runner_trial.trial_offers(doc)` is a pure function of the finished findings
 document: for each check in `pr_critical_path.poles` it reads the stamped step
-split, the job's dominant runner label, the repository's owner type and its
-visibility. A build or test job on a standard x64 Ubuntu label gets a card in its
-own section, right after the check's prompt, and the first one gets a sentence in
-the Bottom line. No other finding on the check can remove it. It is not a finding:
+split, the job's dominant runner label, its runner group, the repository's owner type and
+its visibility. A build or test job on a standard x64 Ubuntu label gets a card in its
+own section, right after the check's prompt. The first one whose check commonly holds
+up a merge gets a sentence in the Bottom line. A check that could not be tied to a
+required one gets neither. No other finding on the check can remove it. It is not a finding:
 it has no pattern id, no saving, and no place in any total or in the runner-minute
 budget.
 

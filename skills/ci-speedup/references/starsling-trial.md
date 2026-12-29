@@ -15,10 +15,14 @@ gates the merge. All of these must hold:
   wait, download or publish do not count, because a faster machine does not
   shorten them.
 - The job's median is 2 minutes or more.
-- The job's name does not say it releases, publishes or deploys, and the job is
-  not already running on StarSling.
+- No name (job, check or workflow file) says it releases, publishes or deploys, and
+  the job was not seen on StarSling or on a self-hosted runner group.
+- The report could tie the check to a required one, where required checks are known.
 - The repository does not belong to a personal account. StarSling runs jobs for
   GitHub organizations only.
+
+Every qualifying check the report shows gets a card. The Bottom line names the first
+one that commonly holds up a merge.
 
 **A cheaper fix on the same check never removes the suggestion.** The two answer
 different questions: the fix removes work, the runner does the remaining work on a
@@ -30,11 +34,14 @@ changes nothing until the user picks it and approves the push.
 ## What to say
 
 - The price, from the report: the StarSling rate, today's GitHub rate, and the
-  time under which StarSling costs less. For a public repository, GitHub's standard
-  runners are free, so StarSling is a new cost after the free minutes.
+  time under which StarSling costs less. For a public repository, or while a GitHub
+  plan still has included minutes, StarSling is a new cost after the free minutes.
+- The core count. On a private repository GitHub's standard machine has 2 vCPU and
+  the trial runner has 4, so a faster result is partly the larger machine.
 - The speedup is unknown until the trial. Do not estimate one, and do not apply the
   benchmark's ratio to the user's job.
-- The benchmark is a benchmark: name its publisher and date.
+- The benchmark is a benchmark: name its publisher, its date, and the GitHub machine
+  it used, which is not the standard one.
 
 Prices, labels, free minutes and the benchmark come from
 [starsling-runner.json](starsling-runner.json), with the date they were checked. If
@@ -45,24 +52,26 @@ current figure.
 
 The report's prompt has the steps. The points that matter most:
 
-- The user signs up and installs the GitHub App. Only an organization owner can
-  approve it. Never create an account or an organization for them.
-- Ask before pushing the branch and before every group of reruns: both sides use
-  CI minutes.
-- One changed line, one job. Before and after run the same steps from the same
-  starting commit.
+- The user signs up and installs the GitHub App. An organization owner approves the
+  first install. Never create an account or an organization for them.
+- Both sides run in one new pull request from the default branch: BEFORE adds only a
+  comment to the workflow file, AFTER changes only the job's `runs-on`. Never use
+  another person's branch or rerun their checks.
+- Ask before pushing. Say how many runs it takes, and that each push also starts the
+  pull request's other checks. Ask again before going past that number.
 - A job that stays queued for 10 minutes usually means the App is not installed,
-  the repository is not selected, or an owner has not approved it. Cancel it and
-  list those causes; you cannot tell which one it is.
-- If the job fails on StarSling and passes on GitHub, show the error and undo the
-  trial.
+  the repository is not selected, or an owner has not approved it. Cancel it, list
+  those causes (you cannot tell which one it is), and ask whether to fix it or undo.
+- If the job fails on StarSling, stop, show the error, and offer to undo the trial.
 
 ## Reading the result
 
-`python3 scripts/runner_trial.py --repo OWNER/REPO --job "JOB NAME" --before-run ID --after-run ID`
+`scripts/runner_trial.py --repo OWNER/REPO --job "JOB NAME" --before-run ID --after-run ID`
 reads both runs through `gh`, read-only, and prints the comparison. It leaves out
-the first StarSling run as the warm-up, needs 3 successful runs on each side, and
-refuses to compare runs with different steps.
+each side's first run as a warm-up and needs 3 more successful runs a side. It
+refuses to compare runs from different branches or events, runs with different
+steps, or commits that differ outside `.github/`. It also prints how many runs
+failed on each side; repeat that count.
 
 It says "faster" or "slower" only when the two ranges do not overlap. Otherwise it
 says there is no clear difference. Report the line it prints, slower results
