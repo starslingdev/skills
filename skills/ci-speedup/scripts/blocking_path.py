@@ -5130,7 +5130,9 @@ def _registered_log_guard(lines: list[str], text: str | None = None) -> dict[str
 # on the rest.
 _OPT70_HISTORY_GUIDANCE = (
     "- For a changed-only selector, start with blobless history (`filter: blob:none`). "
-    "Fetch the PR head and target branch, then resolve their `git merge-base`. "
+    "Fetch the PR head and target branch into comparison refs and resolve their `git merge-base`. "
+    "Keep the existing checkout for tests, including GitHub's synthetic merge commit. "
+    "Never switch the tested ref to get comparison history. "
     "The blob filter does not undo a shallow checkout. "
     "Alternatively, fetch both refs shallowly and use `git fetch --deepen=<n>` in steps. "
     "Use unfiltered `fetch-depth: 0` only as the full-history fallback. "

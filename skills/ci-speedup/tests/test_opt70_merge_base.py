@@ -17,6 +17,8 @@ def _assert_history_guidance(text):
     assert 0 <= blobless < deepen < full, "lead with blobless history, then deepen, then fall back"
     assert "PR head" in text and "target branch" in text
     assert "git merge-base" in text
+    assert "Keep the existing checkout" in text
+    assert "Never switch the tested ref" in text
     assert "fetch-depth: 1" in text
     assert "fail the job or run the full suite" in text
     assert "never select nothing" in text
