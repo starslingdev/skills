@@ -157,6 +157,7 @@ TRIAGE_ALLOWLIST = {
     "OPT80 slowest-job sentence pairs with its withheld reason": AUTO_SEED,                      # check_opt80_tail_withheld_reasons
     "minority slow tails on merge-blocking checks are re-derived": AUTO_SEED,                    # check_minority_gate_tails
     "OPT81 runner-class comparisons re-derive and carry the publisher disclosure": AUTO_SEED,  # check_opt81_runner_comparison_rederived
+    "the StarSling trial is suggested exactly where the findings support it": AUTO_SEED,  # check_starsling_trial_suggestion
     "Tier-2 section-lead totals match de-overlapped findings": AUTO_SEED,                         # check_tier2_total_deoverlapped
     "no claim or prose cites the closing-down /timing endpoints": AUTO_SEED,                     # check_no_timing_endpoint_citation
     "Tier-2 claims carry the jobs-API derivation-basis field": AUTO_SEED,                        # check_tier2_claims_derivation_basis
@@ -303,6 +304,7 @@ CHECK_CLASS = {
     "OPT80 slowest-job sentence pairs with its withheld reason": "fabricated-or-unsupported-finding",  # a merge-wait claim, or a no-tail-line reason, the stamped facts do not support
     "minority slow tails on merge-blocking checks are re-derived": "fabricated-or-unsupported-finding",  # a minority wait whose p90/share/example does not match its stamped observations
     "OPT81 runner-class comparisons re-derive and carry the publisher disclosure": "fabricated-or-unsupported-finding",  # a runner-class gap the stamped runs do not support, an advisory carrying a number, or a card without the publisher disclosure
+    "the StarSling trial is suggested exactly where the findings support it": "fabricated-or-unsupported-finding",  # a trial suggested, missing or worded in a way the findings do not support
     "Tier-2 section-lead totals match de-overlapped findings": "fabricated-or-unsupported-finding",  # rendered totals not backed by findings
     "no claim or prose cites the closing-down /timing endpoints": "fabricated-or-unsupported-finding",  # cites a data source the pipeline does not use
     "Tier-2 claims carry the jobs-API derivation-basis field": "fabricated-or-unsupported-finding",  # a Tier-2 claim without its machine-readable data-source field

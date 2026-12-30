@@ -917,6 +917,24 @@ a measurement that can test each one.
 
 **Approval status:** awaiting owner approval.
 
+### `starsling-trial-floors`
+
+**Current value:** a StarSling trial is suggested for a merge-gating job of 120
+seconds or more (`MIN_JOB_S`) whose build and test steps are at least half of its
+time (`MIN_COMPUTE_SHARE`). A finished trial is compared after 3 successful runs
+on each side (`MIN_TRIAL_RUNS`).
+
+**Report statements:** "Also worth trying" in the Bottom line, and the trial card
+on the check it names.
+
+**Reason:** a job under two minutes has little time to give back, and a faster
+machine does not shorten waiting, downloading or deploying. Three runs a side is
+the fewest that give a median and a range.
+
+**Proposed decision:** **Keep 120 seconds, half the job, and 3 runs a side.**
+
+**Approval status:** awaiting owner approval.
+
 ## Machine-readable contract
 
 New numeric engine constants and named constants in detector modules must
@@ -1401,6 +1419,14 @@ implementation lands.
     "sources": {
       "blocking_path.py:_SEV_HIGH_S": 300.0,
       "blocking_path.py:_SEV_MED_S": 120.0
+    }
+  },
+  "starsling-trial-floors": {
+    "decision": "starsling-trial-floors",
+    "sources": {
+      "runner_trial.py:MIN_COMPUTE_SHARE": 0.5,
+      "runner_trial.py:MIN_JOB_S": 120.0,
+      "runner_trial.py:MIN_TRIAL_RUNS": 3
     }
   },
   "success-only-caveat": {

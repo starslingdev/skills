@@ -9324,6 +9324,7 @@ def _append_runner_minute_spine_rows(
                 "completed_billable_min": 0,
                 "completed_occurrences": 0,
                 "github_hosted": True,
+                "other_runner_group": False,
                 "excluded_billable_min": 0,
                 "excluded_occurrences": 0,
                 "excluded_by_reason": {r: 0 for r in _SPINE_UNFINISHED_REASONS},
@@ -9342,6 +9343,10 @@ def _append_runner_minute_spine_rows(
                 bucket["completed_billable_min"] += int(billed_min)
                 bucket["completed_occurrences"] += 1
                 bucket["github_hosted"] &= hosted_job(job)
+                # A group the job API names and that is not GitHub's own: a self-hosted
+                # runner can carry a label such as `ubuntu-latest`.
+                bucket["other_runner_group"] |= bool(
+                    job.get("runner_group_name") and not hosted_job(job))
             else:
                 bucket["excluded_billable_min"] += int(billed_min)
                 bucket["excluded_occurrences"] += 1
@@ -9399,7 +9404,8 @@ def _append_runner_minute_spine_rows(
             # row and verify_report re-derives both from the row alone.
             "completed_occurrence_count": bucket["completed_occurrences"],
             **({"github_hosted": True} if bucket["github_hosted"]
-               and bucket["completed_occurrences"] else {}),
+               and bucket["completed_occurrences"] else
+               {"github_hosted": False} if bucket["other_runner_group"] else {}),
             "completed_sampled_billable_min": bucket["completed_billable_min"],
             "completed_billable_equiv_min_per_month": completed_min,
             "excluded_unfinished_occurrence_count": bucket["excluded_occurrences"],
@@ -16932,7 +16938,7 @@ def _post_failure_waste_s(legs: list[dict[str, Any]]) -> tuple[float, str, list[
 #
 # The publisher of this skill sells CI runners. That is why the disclosure below is
 # stamped onto every OPT81 finding and rendered on every OPT81 surface, why the
-# advisory names exactly two options (a larger GitHub-hosted size, or StarSling
+# advisory names at most two options (a larger GitHub-hosted size, or StarSling
 # runners) and nothing else, and why no OPT81 text ever prices a runner.
 #
 # The constants the verifier re-derives with have a `_VR_OPT81_*` twin in
@@ -16981,9 +16987,8 @@ _OPT81_DOWNSIZE_PINNED_ROUTE_RE = _re.compile(
 _OPT81_COMPUTE_CATEGORIES = frozenset({"build", "test"})
 # A2: a dominant step whose NAME says it is waiting, sleeping or moving bytes is not
 # compute, whatever category the name also matched — more cores do not shorten it.
-_OPT81_NON_COMPUTE_STEP_RE = _re.compile(
-    r"\b(sleep|wait|waits|waiting|poll|polling|download|upload|fetch|pull|push|"
-    r"deploy|publish|curl|wget)\b", _re.I)
+# Shared with the StarSling trial suggestion.
+from runner_trial import NON_COMPUTE_STEP_RE as _OPT81_NON_COMPUTE_STEP_RE  # noqa: E402
 # A2 (d): any credited wall-clock saving on the pole (pre-start patterns and other
 # advisories aside) at or above this share of the job's p50 is a cheaper lever.
 # This is A2's own rule, not the structural router's suppression (which reads
@@ -17046,6 +17051,9 @@ _OPT81_VERDICT_GATES = frozenset({
     "a2_credited_lever_covers_the_pole",
     "a2_sharding_lever_on_the_pole",
     "a2_cache_lever_on_the_pole",
+    # The report suggests a trial on this job by itself (`runner_trial.trial_offers`),
+    # with no "last resort" condition.
+    "a2_starsling_trial_is_suggested",
 })
 
 # The runner-class taxonomy. Each row: (label regex, class, operating system).
@@ -37379,6 +37387,9 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     from runner_pricing import hosted_job
 
     findings_doc["repo_visibility"] = _derive_repo_visibility(repo_info)
+    # "Organization" / "User": StarSling runs jobs for organizations only.
+    _owner = (repo_info or {}).get("owner")
+    findings_doc["repo_owner_type"] = _owner.get("type") if isinstance(_owner, dict) else None
     findings_doc["runner_pricing_version"] = 1
     _opt98_rules: dict[str, Any] = {}
     required_checks = _fetch_required_checks(client, repo, default_branch, branch_rules=_opt98_rules)
@@ -41310,6 +41321,9 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     _o81_next = max((int(f["id"][1:]) for f in findings
                      if f.get("id", "").startswith("f") and f["id"][1:].isdigit()),
                     default=0)
+    from runner_trial import starsling_can_run, trial_offers
+
+    _trial_jobs = {(o["workflow_file"], o["job"]) for o in trial_offers(findings_doc)}
     for wf_path, jobs_per_run in jobs_per_run_by_wf.items():
         if not jobs_per_run:
             continue
@@ -41319,7 +41333,14 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             _opt81_multi_label_jobs, _o81_next,
             withheld=findings_doc.setdefault("opt81_withheld_by_gate", {}),
             withheld_candidates=findings_doc.setdefault(_OPT81_WITHHELD_DOC_KEY, []))
+        if any((wf_path, f["faster_runner"]["job"]) in _trial_jobs for f in new):
+            _o81_gates = findings_doc["opt81_withheld_by_gate"]
+            _o81_gates["a2_starsling_trial_is_suggested"] = (
+                _o81_gates.get("a2_starsling_trial_is_suggested", 0) + 1)
+            new = []
         for f in new:
+            f["faster_runner"]["starsling_can_run"] = starsling_can_run(
+                f["faster_runner"]["runner_label"], findings_doc)
             act = activity_by_wf.get(wf_path)
             if act is not None:
                 f["workflow_activity"] = act

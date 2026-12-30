@@ -1576,7 +1576,7 @@ class _Opt81Client:
                 return None
             return {"content": base64.b64encode(self.yaml.encode()).decode()}
         if endpoint == "repos/o/r":
-            return {"default_branch": "main"}
+            return {"default_branch": "main", "owner": {"type": "Organization"}}
         return None
 
     def text(self, endpoint, allow_missing=False):
@@ -1667,10 +1667,21 @@ def test_opt81_downsize_runs_through_collect_and_full_report_verifier(
 
 
 def test_opt81_a2_fires_through_collect_on_a_pull_request_pole(monkeypatch):
-    doc = _collect(monkeypatch, _ONE_LABEL_PLAN)
+    """A Windows job: StarSling has no runner for it, so the recipe leaves it out."""
+    doc = _collect(monkeypatch, [("windows-latest", 197)] * 10)
     a2s = _o81(doc, "A2")
     assert len(a2s) == 1, doc.get("opt81_withheld_by_gate")
     assert a2s[0]["affected_jobs"] == ["test"] and a2s[0]["advisory"] is True
+    assert a2s[0]["faster_runner"]["starsling_can_run"] is False
+    card = "\n".join(bp._opt81_card(a2s[0], "https://github.com/o/r"))
+    assert "Option 1, a larger GitHub-hosted runner" in card
+    assert "Option 2" not in card and "installing the StarSling GitHub app" not in card
+
+
+def test_opt81_a2_steps_aside_where_a_starsling_trial_is_suggested(monkeypatch):
+    doc = _collect(monkeypatch, _ONE_LABEL_PLAN)
+    assert _o81(doc, "A2") == []
+    assert doc["opt81_withheld_by_gate"].get("a2_starsling_trial_is_suggested") == 1
 
 
 def test_opt81_a2_reads_the_uncredited_cache_list_through_collect(monkeypatch):

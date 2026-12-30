@@ -558,6 +558,9 @@ def test_collector_dispatch_reaches_report(monkeypatch):
     assert 'branch rule not readable' in report
     assert report.count('## Repeated merge validation') == 1
     assert report.count('### OPT98:') == 1
+    import verify_report as vr
+    checked = vr.check_rca_hands_off_never_prescribes(report)
+    assert checked.ok, checked.detail
     assert result['data_sources']['merge_queue']['status'] == 'partial'
 
 

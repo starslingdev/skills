@@ -845,14 +845,22 @@ def _monthly_volume_endpoints_bracket() -> list[str]:
     return out
 
 
-def _replay_dir(tmp_path: Path) -> Path:
+def _replay_dir(tmp_path: Path, owner_type: str | None = None) -> Path:
     """A ready-to-replay fixture dir: the committed corpus PLUS the one
     time-dependent `_monthly_volume` fixture (bracketed over a small second band,
     see `_monthly_volume_endpoints_bracket`), so the offline collection reports
     ZERO gh errors (no missed endpoint) and the clean-run assertion in the e2e
-    can be an exact `== 0`."""
+    can be an exact `== 0`.
+
+    `owner_type="User"` makes a personal account own the repo. StarSling cannot
+    run its jobs, so no trial is suggested and OPT81's A2 advisory speaks."""
     dst = tmp_path / "gh_replay"
     shutil.copytree(_FIXTURES_DIR, dst)
+    if owner_type:
+        repo_file = dst / cr._fixture_name(f"repos/{_REPO}", "json")
+        repo_info = json.loads(repo_file.read_text(encoding="utf-8"))
+        repo_file.write_text(json.dumps({**repo_info, "owner": {"type": owner_type}}),
+                             encoding="utf-8")
     for endpoint in _monthly_volume_endpoints_bracket():
         (dst / cr._fixture_name(endpoint, "json")).write_text(
             json.dumps({"total_count": 42}), encoding="utf-8")
@@ -876,7 +884,7 @@ def test_offline_pipeline_scan_collect_render_verify(tmp_path):
     _init_repo(repo_root)
     findings_path = tmp_path / "findings.json"
     report_path = tmp_path / "report.md"
-    env = _replay_env(_replay_dir(tmp_path))
+    env = _replay_env(_replay_dir(tmp_path, owner_type="User"))
     access_log = tmp_path / "replay_access.log"
     env["CI_SPEEDUP_GH_FIXTURES_LOG"] = str(access_log)
 
@@ -1851,7 +1859,8 @@ def test_offline_pipeline_scan_collect_render_verify(tmp_path):
     _ci_pole_logged = next(sec for sec in _logged.split("\n## ")
                            if "Long pole" in sec.splitlines()[0]
                            and "CI / test" in sec.splitlines()[0])
-    assert "installing the StarSling GitHub app" in _ci_pole_logged
+    # A personal account owns this repo, so the card never names StarSling's option.
+    assert "installing the StarSling GitHub app" not in _ci_pole_logged
     assert bp._OPT81_A2_LOG_CHECKED in _ci_pole_logged
     _v = subprocess.run(
         [sys.executable, str(_SKILL_DIR / "tests" / "verify_report.py"),
@@ -4017,7 +4026,7 @@ def test_opt83_detector_crash_skips_and_discloses_through_collect(tmp_path, monk
     call-site guard and this test fails with the RuntimeError itself."""
     repo_root = tmp_path / "repo"
     _init_repo(repo_root)
-    fixtures = _replay_dir(tmp_path)
+    fixtures = _replay_dir(tmp_path, owner_type="User")
     env = _replay_env(fixtures)
     findings_path = tmp_path / "findings.json"
     report_path = tmp_path / "report.md"
@@ -4059,6 +4068,40 @@ def test_opt83_detector_crash_skips_and_discloses_through_collect(tmp_path, monk
     assert ok.returncode == 0, f"{ok.stdout}\n{ok.stderr}"
 
 
+def test_starsling_trial_is_suggested_through_collect_beside_the_fixes(tmp_path):
+    """The same corpus under an organization: the `ci.yml` pole gets the trial,
+    in the default report, beside its other fixes, and A2 steps aside for it."""
+    repo_root = tmp_path / "repo"
+    _init_repo(repo_root)
+    env = _replay_env(_replay_dir(tmp_path, owner_type="Organization"))
+    findings_path, report_path = tmp_path / "findings.json", tmp_path / "report.md"
+    scanned = subprocess.run(
+        [sys.executable, str(_SCRIPTS / "scan.py"), "--root", str(repo_root),
+         "--repo", _REPO, "--skill-commit-sha", _run_py._git_short_sha(_SCRIPTS)],
+        capture_output=True, text=True, env=env, timeout=60)
+    assert scanned.returncode == 0, scanned.stderr
+    findings_path.write_text(scanned.stdout, encoding="utf-8")
+    collected = subprocess.run(
+        [sys.executable, str(_SCRIPTS / "collect_runs.py"), "--in", str(findings_path),
+         "--out", str(findings_path), "--root", str(repo_root), "--repo", _REPO],
+        capture_output=True, text=True, env=env, timeout=120)
+    assert collected.returncode == 0, collected.stderr
+
+    data = json.loads(findings_path.read_text(encoding="utf-8"))
+    assert data["repo_owner_type"] == "Organization"
+    assert data["opt81_withheld_by_gate"]["a2_starsling_trial_is_suggested"] == 1
+    assert not [f for f in data["findings"] if f.get("pattern") == "OPT81"
+                and f["faster_runner"]["half"] == "A2"]
+    report = _render(_SCRIPTS, findings_path, report_path, env)
+    assert report.count("**Also worth trying:**") == 1
+    pole = next(sec for sec in report.split("\n## ") if "Long pole" in sec.splitlines()[0]
+                and "CI / test" in sec.splitlines()[0])
+    assert pole.count('<a id="starsling-trial-ci-test-') == 1
+    assert "OPT75" in pole
+    ok = _verify(report_path, findings_path, env)
+    assert ok.returncode == 0, f"{ok.stdout}\n{ok.stderr}"
+
+
 def test_opt83_two_findings_and_its_order_before_opt81_a2_through_collect(tmp_path, monkeypatch):
     """Two OPT83 findings through the real collector, and OPT83 running before
     OPT81's runner-size advisory.
@@ -4078,7 +4121,7 @@ def test_opt83_two_findings_and_its_order_before_opt81_a2_through_collect(tmp_pa
     import test_opt83_parallel_steps as t83
     repo_root = tmp_path / "repo"
     _init_repo(repo_root)
-    fixtures = _replay_dir(tmp_path)
+    fixtures = _replay_dir(tmp_path, owner_type="User")
     env = _replay_env(fixtures)
     findings_path = tmp_path / "findings.json"
     report_path = tmp_path / "report.md"
@@ -4156,7 +4199,7 @@ def test_opt84_detector_crash_skips_and_discloses_through_collect(tmp_path, monk
     with the RuntimeError itself."""
     repo_root = tmp_path / "repo"
     _init_repo(repo_root)
-    fixtures = _replay_dir(tmp_path)
+    fixtures = _replay_dir(tmp_path, owner_type="User")
     env = _replay_env(fixtures)
     findings_path = tmp_path / "findings.json"
     report_path = tmp_path / "report.md"

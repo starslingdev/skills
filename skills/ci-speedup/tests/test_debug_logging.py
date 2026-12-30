@@ -27,7 +27,7 @@ _FIXTURES = Path(__file__).resolve().parent / "fixtures" / "gh_replay"
 
 # Every script SKILL.md / run.py launches as a program.
 _ENTRY_POINTS = ("run.py", "scan.py", "collect_runs.py", "blocking_path.py",
-                 "summary.py", "record_timing.py")
+                 "summary.py", "record_timing.py", "runner_trial.py")
 _ISOLATED_ENTRY_POINTS = tuple(_SCRIPTS / script for script in _ENTRY_POINTS) + (
     Path(__file__).resolve().parent / "verify_report.py",
 )

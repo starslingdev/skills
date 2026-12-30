@@ -166,6 +166,32 @@ def _load_pricing_contract():
 _PRICING = _load_pricing_contract()
 
 
+def _load_trial_contract():
+    """Load the StarSling trial module, whose text and offer rule are re-run here."""
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    path = scripts / "runner_trial.py"
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location(
+        "ci_speedup_runner_trial_for_verify", path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    sys.path.insert(0, str(scripts))
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        sys.modules.pop(spec.name, None)
+        return None
+    finally:
+        sys.path.remove(str(scripts))
+    return mod
+
+
+_TRIAL = _load_trial_contract()
+
+
 @dataclass(frozen=True)
 class Check:
     name: str
@@ -18651,7 +18677,11 @@ def check_opt81_runner_comparison_rederived(report: str,
                            f"{'runner-cost' if downsize else 'runner-minute'} line must say only "
                            f"\"{want_effect}\" ({rm_lines!r})")
         elif not held:
-            if _VR_OPT81_INSTALL_SENTENCE not in block:
+            can_run = _as_dict(f.get("faster_runner")).get("starsling_can_run") is not False
+            if not can_run and _VR_OPT81_INSTALL_SENTENCE in block:
+                bad.append(f"OPT81 {fid}: the A2 recipe names StarSling for a job it "
+                           "has no runner for")
+            if can_run and _VR_OPT81_INSTALL_SENTENCE not in block:
                 bad.append(f"OPT81 {fid}: the A2 recipe omits the app-install prerequisite")
             if _VR_OPT81_LOG_CHECKED not in block:
                 bad.append(f"OPT81 {fid}: the A2 card renders without its log-level "
@@ -18662,6 +18692,54 @@ def check_opt81_runner_comparison_rederived(report: str,
     return Check(name, not bad,
                  f"{len(found)} OPT81 finding(s) re-derived and paired with the disclosure"
                  if not bad else "; ".join(bad[:6]))
+
+
+# How the renderer opens the role line of a check that is seldom the last to finish.
+_TRIAL_RARE_RE = re.compile(
+    r"\*\*(?:Rarely the merge gate|Opt-in / rare|Required · path-conditional)")
+
+
+def _dashless(text: str) -> str:
+    return re.sub("[\u2012-\u2015\u2212]", "-", text)
+
+
+def check_starsling_trial_suggestion(report: str, findings_path: Path | None) -> Check:
+    """Each suggested trial re-derives from the findings and renders word for word,
+    once, in its own check's section; the first one whose check commonly holds up a
+    merge is also in the Bottom line, once. A cheaper fix never removes it, and a job
+    that fails the rule never gets one."""
+    name = "the StarSling trial is suggested exactly where the findings support it"
+    data, err = _load_findings_doc(findings_path)
+    if err:
+        return Check(name, True, err, skipped=True)
+    if _TRIAL is None:
+        return Check(name, True, "the trial module is unavailable", skipped=True)
+    offers = _TRIAL.trial_offers(data, classify=_vr_opt81_runner_class)
+    want = {_TRIAL.anchor(o): "\n".join(
+        _TRIAL.offer_lines(o, classify=_vr_opt81_runner_class)).strip() for o in offers}
+    shown = re.findall(r'<a id="(starsling-trial-[^"]*)"></a>', report)
+    bad = [f"`{a}` is suggested, but the findings do not support it"
+           for a in shown if a not in want]
+    bad += [f"`{a}` renders {shown.count(a)} times" for a in set(shown) if shown.count(a) > 1]
+    bad += [f"`{a}` was reworded or its figures changed"
+            for a in shown if a in want and want[a] not in report]
+    sections = re.split(r'(?m)^<a id="pole-\d+"></a>$', report)[1:]
+    top = []
+    for section in sections:
+        heading = section.lstrip().split("\n", 1)[0]
+        for offer in offers:
+            title = (f"`{Path(offer['workflow_file']).name}` ▸ "
+                     f"`{_dashless(_strip_scope(offer['check']))}`")
+            if title not in heading:
+                continue
+            if _TRIAL.anchor(offer) not in section:
+                bad.append(f"{title} qualifies for a trial, but its section has none")
+            if not top and not _TRIAL_RARE_RE.search(section):
+                top = [f"> {_TRIAL.headline(offer)}"]
+    heads = [ln for ln in report.splitlines() if ln.startswith("> **Also worth trying:**")]
+    if heads != top:
+        bad.append("the Bottom line does not carry the first suggested trial, once")
+    return Check(name, not bad, "; ".join(bad[:6]) or f"{len(shown)} trial(s) suggested")
 
 
 def check_no_rate_derived_dollars(report: str, findings_path: Path | None = None) -> Check:
@@ -18694,6 +18772,11 @@ def check_no_rate_derived_dollars(report: str, findings_path: Path | None = None
                 quote = _PRICING.quote_runner_move(finding, data, classify=_vr_opt81_runner_class)
                 if quote is not None:
                     allowed.update("- " + line for line in _PRICING.move_cost_lines(quote))
+    if not err and _TRIAL is not None:
+        # The StarSling trial quotes published prices, in lines re-rendered exactly.
+        for offer in _TRIAL.trial_offers(data, classify=_vr_opt81_runner_class):
+            allowed.update(_TRIAL.offer_lines(offer, classify=_vr_opt81_runner_class))
+            allowed.add(f"> {_TRIAL.headline(offer)}")
     hits: list[str] = []
     for line in _nonfence_markdown_lines(report):
         if line in allowed:
@@ -20470,6 +20553,7 @@ def run_checks(report, report_path, findings_path, skill_repo, clone=None):
         check_opt84_tool_swap(report, findings_path),
         check_opt79_findings_rederived(report, findings_path),
         check_opt81_runner_comparison_rederived(report, findings_path),
+        check_starsling_trial_suggestion(report, findings_path),
         check_tier2_total_deoverlapped(report, findings_path, report_path),
         check_no_timing_endpoint_citation(report, report_path),
         check_tier2_claims_derivation_basis(report, findings_path, report_path),
@@ -20540,6 +20624,10 @@ def main(argv: list[str] | None = None) -> int:
     print()
     if failed:
         print(f"❌ {failed} check(s) failed")
+        claims = args.report.name + ".claims.json"
+        if not args.report.with_name(claims).exists():
+            print(f"{claims} is not beside the report, and some checks fail without it. If "
+                  "this is a saved copy, check the original in the session folder instead.")
         return 1
     print("✅ all checks passed")
     return 0

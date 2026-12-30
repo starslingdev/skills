@@ -143,6 +143,20 @@ def test_hygiene_prompt_carries_the_rail() -> None:
     _assert_rail(out, "hygiene prompt")
 
 
+def test_repeated_merge_validation_prompt_carries_the_rail_and_disclaimer() -> None:
+    """It has its own body, so it once shipped with neither: every repository with a
+    merge queue then failed the report's own check."""
+    for case in ("strict", "reproof"):
+        out = "\n".join(bp._hygiene_prompt(
+            "OPT98", "The merge queue re-proves the full suite",
+            [{"workflow_file": ".github/workflows/ci.yml", "affected_jobs": ["test"],
+              "evidence": "same jobs```\nin the queue", "merge_queue": {"case": case}}],
+            "https://example.invalid/catalog#opt98"))
+        _assert_rail(out, "repeated merge validation prompt")
+        assert out.count("does NOT prescribe the fix") == 1
+        assert out.count("```") == 2, "repository text closed the prompt's fence"
+
+
 def test_rail_does_not_disturb_the_one_disclaimer_per_prompt_invariant() -> None:
     """verify_report counts `does NOT prescribe the fix` once per prompt — the
     rail must not add a second copy of that load-bearing substring."""

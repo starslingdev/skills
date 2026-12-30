@@ -42,6 +42,7 @@ if str(_DIR) not in sys.path:
     sys.path.insert(0, str(_DIR))
 
 import pr_lifecycle
+import runner_trial
 from detectors import PATTERNS as _REGISTERED_PATTERNS, registered_mapping
 from installed_skill import release_suffix
 from pattern_companies import add_team_lines as _add_team_lines  # same-skill module; teams behind each pattern
@@ -12695,14 +12696,18 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
         locs += f"; +{len(members) - 8} more (see findings JSON)"
     if pat == "OPT98":
         evidence = "\n".join(str(m.get("evidence", "")) for m in members)
-        return ["#### 🤖 Prompt for your coding agent", "", "```text",
+        body = ["ci-speedup measured the pattern below but does NOT prescribe the fix -",
+                "investigate it in the repo and apply a safe change.", "",
                 "ci-speedup measured repeated merge validation:", evidence,
                 "No wall-clock or runner-minute saving is credited.",
                 "Read git log and the workflow's history and intent before changing policy;",
                 "an intent-contradicting change requires owner sign-off.",
                 *_opt98_task(members),
                 "Keep every required check on the merged result; never drop checks.",
-                f"Catalog context: {url}", "```", ""]
+                f"Catalog context: {url}", "",
+                *_NO_WEAKENING_LINES, "", *_VERIFICATION_BAR_LINES]
+        return ["#### 🤖 Prompt for your coding agent", "", "```text",
+                *[_fence_safe(line) for line in body], "```", ""]
     if pat == "OPT82":
         # Numberless by design: the generic bill / off-path saving line would
         # describe it falsely (it may sit ON the critical path, and it claims
@@ -13478,7 +13483,7 @@ _OPT81_DOWNSIZE_COST_EFFECT = (
 _OPT81_RUNNER_MIN_UNKNOWN = (
     "unknown: a different runner class bills differently and this audit carries no "
     "rate table")
-# The advisory's recipe: exactly two options, and nothing else. A StarSling number
+# The advisory's recipe: at most two options, and nothing else. A StarSling number
 # cannot be measured before the app is installed, and the recipe says so.
 # GitHub defines no larger-runner label for Linux or Windows: an organisation
 # admin creates the runner and its name is the label (only macOS larger sizes are
@@ -13587,6 +13592,12 @@ def _opt81_levers_checked(fr: dict[str, Any]) -> list[tuple[str, str]]:
     return out
 
 
+def _opt81_starsling_can_run(fr: dict[str, Any]) -> bool:
+    """False when the collector stamped that StarSling has no runner for this job
+    (Windows, macOS, ARM, or a personal account). Older documents carry no stamp."""
+    return fr.get("starsling_can_run") is not False
+
+
 def _opt81_prompt(f: dict[str, Any], url: str,
                   held_back_by: str | None = None) -> list[str]:
     if held_back_by in {"test-loop-serial", "pytest-no-xdist"}:
@@ -13631,7 +13642,8 @@ def _opt81_prompt(f: dict[str, Any], url: str,
                  f"the cheaper levers it checks for fired here ({names}). Before "
                  "benchmarking a different or larger runner class, check whether the dominant step can be "
                  "cached or split; this audit did not prove it cannot.",
-                 _OPT81_A2_OPTION_LARGER, _OPT81_A2_OPTION_STARSLING,
+                 _OPT81_A2_OPTION_LARGER,
+                 *([_OPT81_A2_OPTION_STARSLING] if _opt81_starsling_can_run(fr) else []),
                  _OPT81_A2_BENCHMARK]
     priced = f.get("_runner_move_quote")
     disclosure = _OPT81_DISCLOSURE
@@ -13745,7 +13757,7 @@ def _opt81_card(f: dict[str, Any], catalog_url: str,
         lead1, rest1 = _OPT81_A2_OPTION_LARGER_PARTS
         lead2, rest2 = _OPT81_A2_OPTION_STARSLING_PARTS
         out += [f"- **{lead1}** {rest1}",
-                f"- **{lead2}** {rest2}",
+                *([f"- **{lead2}** {rest2}"] if _opt81_starsling_can_run(fr) else []),
                 f"- {_OPT81_A2_BENCHMARK}"]
         if f.get("guardrail"):
             out.append(f"- **Guardrail:** {_flatten_cell(str(f['guardrail']))}")
@@ -13931,6 +13943,8 @@ def _opt83_card(f: dict[str, Any], catalog_url: str) -> list[str]:
                        "wait for health immediately before tests."),
         }.get(st.get("source"), "")
         prompt = [
+            "ci-speedup measured the pattern below but does NOT prescribe the fix -",
+            "investigate it in the repo and apply a safe change.", "",
             "Re-check that dependency installation and database startup are independent.",
             "Read the workflow and install lifecycle hooks for outputs, files or mounts "
             "used by the database, and for install hooks that use the database.",
@@ -18213,9 +18227,18 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
             f"has {_clock(seconds)} of measured "
             "headroom on the pole's dependency path. This is a ceiling before "
             "competing checks and the replacement work are benchmarked."]
+    _trial_by_job = {(o["workflow_file"], o["job"]): o
+                     for o in runner_trial.trial_offers(doc, poles=pole_wfs)}
+    # The Bottom line takes the first one whose role line does not open with "rarely".
+    _top_trial = next((_trial_by_job[key] for p in pole_wfs
+                       if (p is blocker or not npop or _pole_typical(p)
+                           or (chain_active and str(p.get("check", "")) in _chain_modal))
+                       and (key := (str(p.get("workflow_file") or ""),
+                                    str(p.get("job") or ""))) in _trial_by_job), None)
     _fold_bottom_line(
         out,
         _lead_block,
+        [f"> {runner_trial.headline(_top_trial)}"] if _top_trial else [],
         _upstream_block,
         _model_check,
         _commit_wall_block,
@@ -19489,6 +19512,12 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                           + " Keep the file set and enabled rules. Remeasure the step before "
                           "claiming a saving." + fence + after_end)
         out += [prompt, ""]
+        # The StarSling trial sits right after the check's own fix, whatever that
+        # fix is: a cheaper lever never hides it.
+        _trial = _trial_by_job.pop((str(p.get("workflow_file") or ""),
+                                    str(p.get("job") or "")), None)
+        if _trial is not None:
+            out += runner_trial.offer_lines(_trial)
         # A leaf demoted off-category (issue #16) is kept as a labelled secondary
         # observation below the prompt — never a silent drop of a real (if minority) finding.
         if offcat_leaf is not None:
