@@ -4166,8 +4166,10 @@ _FRAMING_LINT_TEMPLATES = (
     "slowest check a PR waits on",
     "slowest a PR waits on",
     "wall-clock-neutral runner spend",
+    "wall-clock-neutral runner capacity",
     "machine-derived proof",
     "modeled bill opportunities remain",
+    "modeled runner-minute opportunities remain",
 )
 
 
@@ -7944,6 +7946,35 @@ def test_tier2_rounding_waste_rederives_below_floor_certificate(tmp_path: Path):
     assert chk.ok and not chk.skipped, chk
 
 
+@pytest.mark.parametrize(("public", "mixed"), [(False, False), (True, False), (False, True)])
+def test_rounded_minutes_are_kept_separate_from_runner_time(tmp_path: Path, public, mixed):
+    vr = _load_verify_report()
+    bp = _load_blocking_path()
+    doc = _tier2_doc_for_verify()
+    doc.update(runner_pricing_version=1, repo_visibility="public" if public else "private")
+    rounding = _tier2_promoted_finding("f-round", 20.0, proof="below_cluster_floor_opt65")
+    doc["findings"] = [*doc["findings"], rounding] if mixed else [rounding]
+    _ensure_tier2_source_rows(doc)
+    doc["_preserve_runner_minute_spine"] = True
+    for row in doc["runner_minute_spine"]["rows"]:
+        row.update(github_hosted=True, runner_label="ubuntu-latest")
+    report, _, findings_path = _tier2_artifacts(tmp_path, doc)
+    rounded = vr._tier2_body_for_marker(report, "f-round")
+    priced = "free on this public repository" if public else "~$0.12/mo at list price"
+    expected = f"- **Rounded minutes:** 20 min/mo ({priced})."
+    assert expected in rounded
+    assert "Job runtime stays the same." in rounded
+    assert "**Runner capacity:**" not in rounded
+    assert (("including 20 min/mo from job-by-job rounding" in report) if mixed
+            else ("20 min/mo from job-by-job rounding" in report))
+    assert vr.check_tier2_savings_rows_backed_by_cost_spine(report, findings_path).ok
+    assert vr.check_no_rate_derived_dollars(report, findings_path).ok
+    assert not vr.check_tier2_savings_rows_backed_by_cost_spine(
+        report.replace("**Rounded minutes:**", "**Runner capacity:**"), findings_path).ok
+    import summary
+    assert "20 min/mo from job-by-job rounding" in summary._tier2_summary_line(doc)
+
+
 def test_tier2_rounding_waste_requires_rederivable_floor_margin(tmp_path: Path):
     vr = _load_verify_report()
     doc = _tier2_doc_for_verify()
@@ -8146,9 +8177,9 @@ def test_tier2_modeled_fallback_headline_must_be_bound(tmp_path: Path):
     f["billing_class"] = "unpriced"
     f["usd_saving_per_month"] = None
     report, report_path, findings_path = _tier2_artifacts(tmp_path, doc)
-    assert "modeled bill opportunities remain" in report
+    assert "modeled runner-minute opportunities remain" in report
     tampered = report.replace(
-        "> **After the gate.** modeled bill opportunities remain in Also noticed - not promoted: unmeasured.\n\n",
+        "> **After the gate.** modeled runner-minute opportunities remain in Also noticed - not promoted: unmeasured.\n\n",
         "",
         1)
     chk = vr.check_tier2_headline_matches_stamp(tampered, findings_path, report_path)

@@ -21,9 +21,9 @@ Runner-minute budget: +0 of +26.137 runner-min/mo used (5% of 522.741 measured r
 >
 > **34s until all checks finish** - `Windows` is the slowest check a typical PR waits on. 
 >
-> **`.github/workflows/tests.yaml` changed ~230 days ago - narrowed to the current configuration.** This audit measures only the 9 runs since that change; the 11 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
+> **`.github/workflows/tests.yaml` changed ~269 days ago - narrowed to the current configuration.** This audit measures only the 9 runs since that change; the 11 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
 >
-> **`.github/workflows/zizmor.yaml` changed ~231 days ago - narrowed to the current configuration.** This audit measures only the 6 runs since that change; the 4 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
+> **`.github/workflows/zizmor.yaml` changed ~270 days ago - narrowed to the current configuration.** This audit measures only the 6 runs since that change; the 4 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
 >
 > **What gates next:** After this fix, CI is gated by `tests.yaml / PyPy` at ~26 s.
 > This projection assumes the full headline saving is realized; a smaller fix may leave the current gate in place.
@@ -536,8 +536,8 @@ All figures are runner-minutes; multiply by your runner's per-minute rate to get
 
 Rounded-up min/mo rounds each job up to a whole minute, the way per-minute runner billing counts it. All 522.741 min/mo ran on GitHub-hosted runner labels.
 
-> These findings cut wall-clock-neutral runner spend without touching your merge gate; each R-numbered finding carries a machine-derived proof it cannot slow a PR.
-> **3 min/mo credited after de-overlap** (naive sum 3 min/mo; 1 neutral finding). All figures are runner-minutes; multiply by your runner's per-minute rate to get dollars.
+> These findings free wall-clock-neutral runner capacity without touching your merge gate; each R-numbered finding carries a machine-derived proof it cannot slow a PR.
+> **3 min/mo credited after de-overlap** (naive sum 3 min/mo; 1 neutral finding). Prices use published rates. Included plan minutes and account discounts are not subtracted.
 
 <!-- ci-speedup:tier2-finding id=f4 pattern=OPT36 -->
 <a id="r-1"></a>
@@ -552,11 +552,12 @@ Rounded-up min/mo rounds each job up to a whole minute, the way per-minute runne
 
 _Schedule burn is counted only on event=schedule runs whose head_sha repeats consecutively, so the detector proves the workflow ran again without a code change. Basis: the count is from the all-status schedule slice; the per-run price is the mean of 20 successful schedule-event timed run(s). GUARDRAIL: confirm the current cadence is not an operational SLA before increasing the cron interval._
 
-**💸 Bill root-cause - OPT36 · Cron Schedule Too Frequent** - risk **LOW**
+**⚙️ Runner capacity - OPT36 · Cron Schedule Too Frequent** - risk **LOW**
 
 - **What ci-speedup measured:** 95 scheduled run(s) in 5 consecutive same-head_sha group(s) re-ran without a code change in the sampled schedule slice (95% of 100 schedule run(s)); ~3 runner-min/mo of schedule-event compute (mean over 20 timed run(s); ×0.30 to the 30d volume (30 runs); 100-run recent slice (not a full 30d census)).
 - **Why this can't slow your merge:** machine-derived proof: `non_pr_event` - `schedule` runs do not gate a PR merge (event=schedule subset only; consecutive same-head_sha schedule runs; schedule is not a developer PR/merge event).
 - **Source block:** `runner_minute_spine` matched 1 row for `.github/workflows/lock.yaml`; current measured cost spine for those rows is 3.200 raw min/mo, 30.000 rounded-up min/mo. The saving is credited in raw minutes; the rounded-up figure rounds each job up to a whole minute.
+- **Runner capacity:** 3 min/mo (price unknown).
 - **Guardrail:** Confirm the cron cadence is not an operational SLA; prefer widening the interval only for cleanup/triage/build jobs where delayed execution is acceptable.
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt36--cron-schedule-too-frequent
 - **Teams that made this fix:** [OpenClaw](https://starsling.dev/ci-playbooks/openclaw).
@@ -570,7 +571,7 @@ investigate it in the repo and apply a safe change.
 Pattern: OPT36 - Cron Schedule Too Frequent.
 Where: lock.yaml.
 What ci-speedup saw: 95 scheduled run(s) in 5 consecutive same-head_sha group(s) re-ran without a code change in the sampled schedule slice (95% of 100 schedule run(s)); ~3 runner-min/mo of schedule-event compute (mean over 20 timed run(s); ×0.30 to the 30d volume (30 runs); 100-run recent slice (not a full 30d census)).
-Saving: 3 min/mo of runner capacity - a bill/capacity reduction, not a merge-wait cut. Neutrality certificate: `non_pr_event` - `schedule` runs do not gate a PR merge (event=schedule subset only; consecutive same-head_sha schedule runs; schedule is not a developer PR/merge event). GUARDRAIL: confirm the current cadence is not an operational SLA before increasing the cron interval.
+Saving: 3 min/mo of runner capacity reclaimed without changing merge wait. Neutrality certificate: `non_pr_event` - `schedule` runs do not gate a PR merge (event=schedule subset only; consecutive same-head_sha schedule runs; schedule is not a developer PR/merge event). GUARDRAIL: confirm the current cadence is not an operational SLA before increasing the cron interval.
 
 Read the catalog entry (background, fix recipe, and guardrail):
   https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt36--cron-schedule-too-frequent
@@ -632,7 +633,7 @@ investigate it in the repo and apply a safe change.
 Pattern: OPT32 - Missing `paths`/`paths-ignore` on Expensive Workflows.
 Where: publish.yaml:2 (build).
 What ci-speedup saw: workflow triggers on push but declares no `paths:`/`paths-ignore:` filter (the `on:` block below has no `paths:` key).
-Saving: no measured runner-min saving - off the merge-gating critical path, so ~0 developer wall-clock (a cloud-bill cut, not a merge-wait cut).
+Saving: no measured runner-min saving - off the merge-gating critical path, so ~0 developer wall-clock.
 
 Read the catalog entry (background, fix recipe, and guardrail):
   https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt32--missing-pathspaths-ignore-on-expensive-workflows
@@ -699,7 +700,7 @@ investigate it in the repo and apply a safe change.
 Pattern: OPT33 - No Draft PR Gating on Expensive Jobs.
 Where: tests.yaml:13 (tests).
 What ci-speedup saw: expensive job `tests` (matrix) runs on every PR that changes the workflow's filtered `paths:` including drafts - no `if: github.event.pull_request.draft == false` gate
-Saving: no measured runner-min saving - off the merge-gating critical path, so ~0 developer wall-clock (a cloud-bill cut, not a merge-wait cut).
+Saving: no measured runner-min saving - off the merge-gating critical path, so ~0 developer wall-clock.
 
 Read the catalog entry (background, fix recipe, and guardrail):
   https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt33--no-draft-pr-gating-on-expensive-jobs
@@ -758,7 +759,7 @@ failure mode and how you have guarded it before shipping.
 
 | Source | Coverage | Used for |
 | --- | --- | --- |
-| ci-speedup static scan (skill commit `2f048be`, scripts tree `559eb52d-dirty`) | All `.github/workflows/*.yml` under the analyzed tree (36e4a82) | Static pattern detection (full OPT catalog) |
+| ci-speedup static scan (skill commit `2f048be`, scripts tree `c5f5102c`) | All `.github/workflows/*.yml` under the analyzed tree (36e4a82) | Static pattern detection (full OPT catalog) |
 | gh runs/jobs API (timestamps) | 47 runs / 152 jobs sampled | Critical-path + per-step P50 |
 | job logs | 1 job log(s) sampled | Step internals + cross-run magnitude (deeper levels) |
 | workflow YAML | 5 from the analyzed checkout | `on:` triggers, matrix/shard axes, job timeouts (detector inputs) |

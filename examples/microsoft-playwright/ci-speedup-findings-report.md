@@ -23,15 +23,15 @@ Runner-minute budget: +0 of +50,656.225 runner-min/mo used (5% of 1,013,124.508 
 >
 > **41m 12s until all checks finish** - `Windows (firefox)` is the slowest check a typical PR waits on (~72m 57s), but it ran on only 4/20 sampled PRs, so a typical PR finishes in 41m 12s. 
 >
-> **⚠️ `.github/workflows/tests_webview_simulator.yml` changed ~137 days ago - this audit measures ONLY the new configuration on a thin sample.** Only 1 sampled run have run on the new configuration (the gate-bearing PRs are all post-change, so there is no pre-change gate run to measure the old config) - treat these numbers as provisional; re-run as post-change history accumulates for stable numbers.
+> **⚠️ `.github/workflows/tests_webview_simulator.yml` changed ~176 days ago - this audit measures ONLY the new configuration on a thin sample.** Only 1 sampled run have run on the new configuration (the gate-bearing PRs are all post-change, so there is no pre-change gate run to measure the old config) - treat these numbers as provisional; re-run as post-change history accumulates for stable numbers.
 >
-> **`.github/workflows/fix-flakes.yml` changed ~127 days ago - narrowed to the current configuration.** This audit measures only the 11 runs since that change; the 8 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
+> **`.github/workflows/fix-flakes.yml` changed ~166 days ago - narrowed to the current configuration.** This audit measures only the 11 runs since that change; the 8 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
 >
-> **`.github/workflows/publish_release.yml` changed ~129 days ago - narrowed to the current configuration.** This audit measures only the 14 runs since that change; the 6 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
+> **`.github/workflows/publish_release.yml` changed ~168 days ago - narrowed to the current configuration.** This audit measures only the 14 runs since that change; the 6 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
 >
-> **`.github/workflows/tests_bidi.yml` changed ~133 days ago - narrowed to the current configuration.** This audit measures only the 8 runs since that change; the 12 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
+> **`.github/workflows/tests_bidi.yml` changed ~173 days ago - narrowed to the current configuration.** This audit measures only the 8 runs since that change; the 12 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
 >
-> **`.github/workflows/tests_secondary.yml` changed ~141 days ago - narrowed to the current configuration.** This audit measures only the 18 runs since that change; the 2 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
+> **`.github/workflows/tests_secondary.yml` changed ~180 days ago - narrowed to the current configuration.** This audit measures only the 18 runs since that change; the 2 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
 >
 > **What gates next:** After this fix, CI is gated by `tests_secondary.yml / Test chrome on macos-latest` at ~3573 s.
 > This projection assumes the full headline saving is realized; a smaller fix may leave the current gate in place.
@@ -624,8 +624,8 @@ All figures are runner-minutes; multiply by your runner's per-minute rate to get
 
 Rounded-up min/mo rounds each job up to a whole minute, the way per-minute runner billing counts it. 998471.212 of the 1013124.508 min/mo ran on GitHub-hosted runner labels and 14653.296 on labels not recognised as GitHub-hosted (`playwright-x64-ubuntu24-64-core`). A GitHub larger runner with a custom name is not recognised and counts here too. GitHub bills only the runners it hosts, so minutes on a self-hosted or third-party runner are not on the GitHub bill.
 
-> These findings cut wall-clock-neutral runner spend without touching your merge gate; each R-numbered finding carries a machine-derived proof it cannot slow a PR.
-> **73,029 min/mo credited after de-overlap** (naive sum 73,029 min/mo; 5 neutral findings; not promoted: 2 measured item(s) (2 without source rows) · 8 modeled item(s) · 6 structural shared-step item(s); see Also noticed). All figures are runner-minutes; multiply by your runner's per-minute rate to get dollars.
+> These findings free wall-clock-neutral runner capacity without touching your merge gate; each R-numbered finding carries a machine-derived proof it cannot slow a PR.
+> **73,029 min/mo credited after de-overlap** (naive sum 73,029 min/mo; 5 neutral findings; not promoted: 2 measured item(s) (2 without source rows) · 8 modeled item(s) · 6 structural shared-step item(s); see Also noticed). Prices use published rates. Included plan minutes and account discounts are not subtracted.
 
 <!-- ci-speedup:tier2-finding id=f114 pattern=OPT46 -->
 <a id="r-1"></a>
@@ -640,11 +640,12 @@ Rounded-up min/mo rounds each job up to a whole minute, the way per-minute runne
 
 _Superseded = a run a NEWER run started before it finished - measured by timestamp overlap, so sequential (non-racing) commits are NOT charged. Cancellation cause is unknowable from the API, so the attribution is INFERENCE. REMAINDER BASIS: cancel-in-progress cancels a superseded run the moment its successor starts, so only the compute AFTER that moment is reclaimable - the credited (lower) figure prices the MEAN per-run compute pro-rated by each superseded run's wall-clock remainder fraction (mean 67%; Σremainder/Σduration 68%), NOT the whole run; exact per-second compute is unknowable because a run's jobs run in parallel, so the pro-rata of the mean is the honest estimate. The whole-run figure is now only the loose UPPER bound (naive runs-1). Basis: the superseded COUNT and the remainder ratio are from the all-status slice (100 runs, from each run's own timestamps); the per-run PRICE is the mean of 4 PR-success timed runs (superseded runs' own jobs aren't fetched) - different populations. GUARDRAIL: verify this is NOT a deploy/release/publish workflow (a mid-flight run may be uploading artifacts / pushing a tag) before enabling cancellation - and take the predicate from the catalog recipe, which scopes cancellation with an expression; never a bare `cancel-in-progress: true`, which also kills in-flight runs on the default branch and on release tags. ROUTING: this workflow triggers on `pull_request`/`push` - with a `pull_request` trigger use the catalog's DEFAULT (PR-scoped) predicate; without one, the PR-scoped predicate is never true and saves nothing, so use the catalog's WIDENED predicate._
 
-**💸 Bill root-cause - OPT46 · Superseded Runs Not Cancelled (Missing Concurrency or `cancel-in-progress: false`)** - risk **MEDIUM**
+**⚙️ Runner capacity - OPT46 · Superseded Runs Not Cancelled (Missing Concurrency or `cancel-in-progress: false`)** - risk **MEDIUM**
 
 - **What ci-speedup measured:** 54 run(s) across 5 branch(es) were superseded (a newer run started before they finished) in the sampled window; ~71644-167291 runner-min/mo of cancellable-remainder compute - the lower figure credits only the 67% mean remainder each superseded run would have burned AFTER its successor started, not the whole run (mean over 4 timed run(s); ×3.36 to the 30d volume (336 runs); 100-run recent slice (not a full 30d census)). Superseded attribution is INFERENCE - the API marks no run 'cancelled-by-concurrency'. (sensitivity range: 71,644 min/mo to 167,291 min/mo)
 - **Why this can't slow your merge:** machine-derived proof: `post_completion_waste` - compute burned after the run signal is already decided (superseded runs: same head_branch, a newer run started before this one finished (timestamp overlap); cancellation cause is inference).
 - **Source block:** `runner_minute_spine` matched 29 rows for `.github/workflows/tests_secondary.yml`; current measured cost spine for those rows is 263103.875 raw min/mo, 267586.928 rounded-up min/mo. The saving is credited in raw minutes; the rounded-up figure rounds each job up to a whole minute.
+- **Runner capacity:** 71,644 min/mo (price unknown).
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt46--superseded-runs-not-cancelled-missing-concurrency-or-cancel-in-progress-false
 - **Teams that made this fix:** [Anthropic](https://starsling.dev/ci-playbooks/anthropic), [Mastra](https://starsling.dev/ci-playbooks/mastra), [OpenClaw](https://starsling.dev/ci-playbooks/openclaw), [Shopify](https://starsling.dev/ci-playbooks/shopify), [Stripe](https://starsling.dev/ci-playbooks/stripe), 1 more.
 
@@ -657,7 +658,7 @@ investigate it in the repo and apply a safe change.
 Pattern: OPT46 - Superseded Runs Not Cancelled (Missing Concurrency or `cancel-in-progress: false`).
 Where: tests_secondary.yml.
 What ci-speedup saw: 54 run(s) across 5 branch(es) were superseded (a newer run started before they finished) in the sampled window; ~71644-167291 runner-min/mo of cancellable-remainder compute - the lower figure credits only the 67% mean remainder each superseded run would have burned AFTER its successor started, not the whole run (mean over 4 timed run(s); ×3.36 to the 30d volume (336 runs); 100-run recent slice (not a full 30d census)). Superseded attribution is INFERENCE - the API marks no run 'cancelled-by-concurrency'.
-Saving: 71,644 min/mo of runner capacity - a bill/capacity reduction, not a merge-wait cut. Neutrality certificate: `post_completion_waste` - compute burned after the run signal is already decided (superseded runs: same head_branch, a newer run started before this one finished (timestamp overlap); cancellation cause is inference). GUARDRAIL: verify this is NOT a deploy/release/publish workflow (a mid-flight run may be uploading artifacts / pushing a tag) before enabling cancellation - and take the predicate from the catalog recipe, which scopes cancellation with an expression; never a bare `cancel-in-progress: true`, which also kills in-flight runs on the default branch and on release tags. ROUTING: this workflow triggers on `pull_request`/`push` - with a `pull_request` trigger use the catalog's DEFAULT (PR-scoped) predicate; without one, the PR-scoped predicate is never true and saves nothing, so use the catalog's WIDENED predicate.
+Saving: 71,644 min/mo of runner capacity reclaimed without changing merge wait. Neutrality certificate: `post_completion_waste` - compute burned after the run signal is already decided (superseded runs: same head_branch, a newer run started before this one finished (timestamp overlap); cancellation cause is inference). GUARDRAIL: verify this is NOT a deploy/release/publish workflow (a mid-flight run may be uploading artifacts / pushing a tag) before enabling cancellation - and take the predicate from the catalog recipe, which scopes cancellation with an expression; never a bare `cancel-in-progress: true`, which also kills in-flight runs on the default branch and on release tags. ROUTING: this workflow triggers on `pull_request`/`push` - with a `pull_request` trigger use the catalog's DEFAULT (PR-scoped) predicate; without one, the PR-scoped predicate is never true and saves nothing, so use the catalog's WIDENED predicate.
 
 Read the catalog entry (background, fix recipe, and guardrail):
   https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt46--superseded-runs-not-cancelled-missing-concurrency-or-cancel-in-progress-false
@@ -703,11 +704,12 @@ failure mode and how you have guarded it before shipping.
 
 _Superseded = a run a NEWER run started before it finished - measured by timestamp overlap, so sequential (non-racing) commits are NOT charged. Cancellation cause is unknowable from the API, so the attribution is INFERENCE. REMAINDER BASIS: cancel-in-progress cancels a superseded run the moment its successor starts, so only the compute AFTER that moment is reclaimable - the credited (lower) figure prices the MEAN per-run compute pro-rated by each superseded run's wall-clock remainder fraction (mean 73%; Σremainder/Σduration 69%), NOT the whole run; exact per-second compute is unknowable because a run's jobs run in parallel, so the pro-rata of the mean is the honest estimate. The whole-run figure is now only the loose UPPER bound (naive runs-1). Basis: the superseded COUNT and the remainder ratio are from the all-status slice (100 runs, from each run's own timestamps); the per-run PRICE is the mean of 4 PR-success timed runs (superseded runs' own jobs aren't fetched) - different populations. GUARDRAIL: verify this is NOT a deploy/release/publish workflow (a mid-flight run may be uploading artifacts / pushing a tag) before enabling cancellation - and take the predicate from the catalog recipe, which scopes cancellation with an expression; never a bare `cancel-in-progress: true`, which also kills in-flight runs on the default branch and on release tags. ROUTING: this workflow triggers on `pull_request`/`push` - with a `pull_request` trigger use the catalog's DEFAULT (PR-scoped) predicate; without one, the PR-scoped predicate is never true and saves nothing, so use the catalog's WIDENED predicate._
 
-**💸 Bill root-cause - OPT46 · Superseded Runs Not Cancelled (Missing Concurrency or `cancel-in-progress: false`)** - risk **MEDIUM**
+**⚙️ Runner capacity - OPT46 · Superseded Runs Not Cancelled (Missing Concurrency or `cancel-in-progress: false`)** - risk **MEDIUM**
 
 - **What ci-speedup measured:** 7 run(s) across 3 branch(es) were superseded (a newer run started before they finished) in the sampled window; ~1072-11922 runner-min/mo of cancellable-remainder compute - the lower figure credits only the 73% mean remainder each superseded run would have burned AFTER its successor started, not the whole run (mean over 4 timed run(s); ×7.78 to the 30d volume (778 runs); 100-run recent slice (not a full 30d census)). Superseded attribution is INFERENCE - the API marks no run 'cancelled-by-concurrency'. (sensitivity range: 1,072 min/mo to 11,922 min/mo)
 - **Why this can't slow your merge:** machine-derived proof: `post_completion_waste` - compute burned after the run signal is already decided (superseded runs: same head_branch, a newer run started before this one finished (timestamp overlap); cancellation cause is inference).
 - **Source block:** `runner_minute_spine` matched 5 rows for `.github/workflows/tests_components.yml`; current measured cost spine for those rows is 21636.828 raw min/mo, 23534.500 rounded-up min/mo. The saving is credited in raw minutes; the rounded-up figure rounds each job up to a whole minute.
+- **Runner capacity:** 1,072 min/mo (price unknown).
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt46--superseded-runs-not-cancelled-missing-concurrency-or-cancel-in-progress-false
 - **Teams that made this fix:** [Anthropic](https://starsling.dev/ci-playbooks/anthropic), [Mastra](https://starsling.dev/ci-playbooks/mastra), [OpenClaw](https://starsling.dev/ci-playbooks/openclaw), [Shopify](https://starsling.dev/ci-playbooks/shopify), [Stripe](https://starsling.dev/ci-playbooks/stripe), 1 more.
 
@@ -720,7 +722,7 @@ investigate it in the repo and apply a safe change.
 Pattern: OPT46 - Superseded Runs Not Cancelled (Missing Concurrency or `cancel-in-progress: false`).
 Where: tests_components.yml.
 What ci-speedup saw: 7 run(s) across 3 branch(es) were superseded (a newer run started before they finished) in the sampled window; ~1072-11922 runner-min/mo of cancellable-remainder compute - the lower figure credits only the 73% mean remainder each superseded run would have burned AFTER its successor started, not the whole run (mean over 4 timed run(s); ×7.78 to the 30d volume (778 runs); 100-run recent slice (not a full 30d census)). Superseded attribution is INFERENCE - the API marks no run 'cancelled-by-concurrency'.
-Saving: 1,072 min/mo of runner capacity - a bill/capacity reduction, not a merge-wait cut. Neutrality certificate: `post_completion_waste` - compute burned after the run signal is already decided (superseded runs: same head_branch, a newer run started before this one finished (timestamp overlap); cancellation cause is inference). GUARDRAIL: verify this is NOT a deploy/release/publish workflow (a mid-flight run may be uploading artifacts / pushing a tag) before enabling cancellation - and take the predicate from the catalog recipe, which scopes cancellation with an expression; never a bare `cancel-in-progress: true`, which also kills in-flight runs on the default branch and on release tags. ROUTING: this workflow triggers on `pull_request`/`push` - with a `pull_request` trigger use the catalog's DEFAULT (PR-scoped) predicate; without one, the PR-scoped predicate is never true and saves nothing, so use the catalog's WIDENED predicate.
+Saving: 1,072 min/mo of runner capacity reclaimed without changing merge wait. Neutrality certificate: `post_completion_waste` - compute burned after the run signal is already decided (superseded runs: same head_branch, a newer run started before this one finished (timestamp overlap); cancellation cause is inference). GUARDRAIL: verify this is NOT a deploy/release/publish workflow (a mid-flight run may be uploading artifacts / pushing a tag) before enabling cancellation - and take the predicate from the catalog recipe, which scopes cancellation with an expression; never a bare `cancel-in-progress: true`, which also kills in-flight runs on the default branch and on release tags. ROUTING: this workflow triggers on `pull_request`/`push` - with a `pull_request` trigger use the catalog's DEFAULT (PR-scoped) predicate; without one, the PR-scoped predicate is never true and saves nothing, so use the catalog's WIDENED predicate.
 
 Read the catalog entry (background, fix recipe, and guardrail):
   https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt46--superseded-runs-not-cancelled-missing-concurrency-or-cancel-in-progress-false
@@ -766,11 +768,12 @@ failure mode and how you have guarded it before shipping.
 
 _Superseded = a run a NEWER run started before it finished - measured by timestamp overlap, so sequential (non-racing) commits are NOT charged. Cancellation cause is unknowable from the API, so the attribution is INFERENCE. REMAINDER BASIS: cancel-in-progress cancels a superseded run the moment its successor starts, so only the compute AFTER that moment is reclaimable - the credited (lower) figure prices the MEAN per-run compute pro-rated by each superseded run's wall-clock remainder fraction (mean 56%; Σremainder/Σduration 56%), NOT the whole run; exact per-second compute is unknowable because a run's jobs run in parallel, so the pro-rata of the mean is the honest estimate. The whole-run figure is now only the loose UPPER bound (naive runs-1). Basis: the superseded COUNT and the remainder ratio are from the all-status slice (100 runs, from each run's own timestamps); the per-run PRICE is the mean of 6 PR-success timed runs (superseded runs' own jobs aren't fetched) - different populations. GUARDRAIL: verify this is NOT a deploy/release/publish workflow (a mid-flight run may be uploading artifacts / pushing a tag) before enabling cancellation - and take the predicate from the catalog recipe, which scopes cancellation with an expression; never a bare `cancel-in-progress: true`, which also kills in-flight runs on the default branch and on release tags. ROUTING: this workflow triggers on `pull_request`/`push` - with a `pull_request` trigger use the catalog's DEFAULT (PR-scoped) predicate; without one, the PR-scoped predicate is never true and saves nothing, so use the catalog's WIDENED predicate._
 
-**💸 Bill root-cause - OPT46 · Superseded Runs Not Cancelled (Missing Concurrency or `cancel-in-progress: false`)** - risk **MEDIUM**
+**⚙️ Runner capacity - OPT46 · Superseded Runs Not Cancelled (Missing Concurrency or `cancel-in-progress: false`)** - risk **MEDIUM**
 
 - **What ci-speedup measured:** 7 run(s) across 5 branch(es) were superseded (a newer run started before they finished) in the sampled window; ~159-2378 runner-min/mo of cancellable-remainder compute - the lower figure credits only the 56% mean remainder each superseded run would have burned AFTER its successor started, not the whole run (mean over 6 timed run(s); ×8.75 to the 30d volume (875 runs); 100-run recent slice (not a full 30d census)). Superseded attribution is INFERENCE - the API marks no run 'cancelled-by-concurrency'. (sensitivity range: 159 min/mo to 2,378 min/mo)
 - **Why this can't slow your merge:** machine-derived proof: `post_completion_waste` - compute burned after the run signal is already decided (superseded runs: same head_branch, a newer run started before this one finished (timestamp overlap); cancellation cause is inference).
 - **Source block:** `runner_minute_spine` matched 2 rows for `.github/workflows/infra.yml`; current measured cost spine for those rows is 4086.979 raw min/mo, 5250.000 rounded-up min/mo. The saving is credited in raw minutes; the rounded-up figure rounds each job up to a whole minute.
+- **Runner capacity:** 159 min/mo (price unknown).
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt46--superseded-runs-not-cancelled-missing-concurrency-or-cancel-in-progress-false
 - **Teams that made this fix:** [Anthropic](https://starsling.dev/ci-playbooks/anthropic), [Mastra](https://starsling.dev/ci-playbooks/mastra), [OpenClaw](https://starsling.dev/ci-playbooks/openclaw), [Shopify](https://starsling.dev/ci-playbooks/shopify), [Stripe](https://starsling.dev/ci-playbooks/stripe), 1 more.
 
@@ -783,7 +786,7 @@ investigate it in the repo and apply a safe change.
 Pattern: OPT46 - Superseded Runs Not Cancelled (Missing Concurrency or `cancel-in-progress: false`).
 Where: infra.yml.
 What ci-speedup saw: 7 run(s) across 5 branch(es) were superseded (a newer run started before they finished) in the sampled window; ~159-2378 runner-min/mo of cancellable-remainder compute - the lower figure credits only the 56% mean remainder each superseded run would have burned AFTER its successor started, not the whole run (mean over 6 timed run(s); ×8.75 to the 30d volume (875 runs); 100-run recent slice (not a full 30d census)). Superseded attribution is INFERENCE - the API marks no run 'cancelled-by-concurrency'.
-Saving: 159 min/mo of runner capacity - a bill/capacity reduction, not a merge-wait cut. Neutrality certificate: `post_completion_waste` - compute burned after the run signal is already decided (superseded runs: same head_branch, a newer run started before this one finished (timestamp overlap); cancellation cause is inference). GUARDRAIL: verify this is NOT a deploy/release/publish workflow (a mid-flight run may be uploading artifacts / pushing a tag) before enabling cancellation - and take the predicate from the catalog recipe, which scopes cancellation with an expression; never a bare `cancel-in-progress: true`, which also kills in-flight runs on the default branch and on release tags. ROUTING: this workflow triggers on `pull_request`/`push` - with a `pull_request` trigger use the catalog's DEFAULT (PR-scoped) predicate; without one, the PR-scoped predicate is never true and saves nothing, so use the catalog's WIDENED predicate.
+Saving: 159 min/mo of runner capacity reclaimed without changing merge wait. Neutrality certificate: `post_completion_waste` - compute burned after the run signal is already decided (superseded runs: same head_branch, a newer run started before this one finished (timestamp overlap); cancellation cause is inference). GUARDRAIL: verify this is NOT a deploy/release/publish workflow (a mid-flight run may be uploading artifacts / pushing a tag) before enabling cancellation - and take the predicate from the catalog recipe, which scopes cancellation with an expression; never a bare `cancel-in-progress: true`, which also kills in-flight runs on the default branch and on release tags. ROUTING: this workflow triggers on `pull_request`/`push` - with a `pull_request` trigger use the catalog's DEFAULT (PR-scoped) predicate; without one, the PR-scoped predicate is never true and saves nothing, so use the catalog's WIDENED predicate.
 
 Read the catalog entry (background, fix recipe, and guardrail):
   https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt46--superseded-runs-not-cancelled-missing-concurrency-or-cancel-in-progress-false
@@ -829,11 +832,12 @@ failure mode and how you have guarded it before shipping.
 
 _Superseded = a run a NEWER run started before it finished - measured by timestamp overlap, so sequential (non-racing) commits are NOT charged. Cancellation cause is unknowable from the API, so the attribution is INFERENCE. REMAINDER BASIS: cancel-in-progress cancels a superseded run the moment its successor starts, so only the compute AFTER that moment is reclaimable - the credited (lower) figure prices the MEAN per-run compute pro-rated by each superseded run's wall-clock remainder fraction (mean 64%; Σremainder/Σduration 64%), NOT the whole run; exact per-second compute is unknowable because a run's jobs run in parallel, so the pro-rata of the mean is the honest estimate. The whole-run figure is now only the loose UPPER bound (naive runs-1). Basis: the superseded COUNT and the remainder ratio are from the all-status slice (100 runs, from each run's own timestamps); the per-run PRICE is the mean of 8 PR-success timed runs (superseded runs' own jobs aren't fetched) - different populations. GUARDRAIL: verify this is NOT a deploy/release/publish workflow (a mid-flight run may be uploading artifacts / pushing a tag) before enabling cancellation - and take the predicate from the catalog recipe, which scopes cancellation with an expression; never a bare `cancel-in-progress: true`, which also kills in-flight runs on the default branch and on release tags. ROUTING: this workflow triggers on `pull_request` - with a `pull_request` trigger use the catalog's DEFAULT (PR-scoped) predicate; without one, the PR-scoped predicate is never true and saves nothing, so use the catalog's WIDENED predicate._
 
-**💸 Bill root-cause - OPT46 · Superseded Runs Not Cancelled (Missing Concurrency or `cancel-in-progress: false`)** - risk **MEDIUM**
+**⚙️ Runner capacity - OPT46 · Superseded Runs Not Cancelled (Missing Concurrency or `cancel-in-progress: false`)** - risk **MEDIUM**
 
 - **What ci-speedup measured:** 9 run(s) across 4 branch(es) were superseded (a newer run started before they finished) in the sampled window; ~141-1821 runner-min/mo of cancellable-remainder compute - the lower figure credits only the 64% mean remainder each superseded run would have burned AFTER its successor started, not the whole run (mean over 8 timed run(s); ×0.68 to the 30d volume (68 runs); 100-run recent slice (not a full 30d census)). Superseded attribution is INFERENCE - the API marks no run 'cancelled-by-concurrency'. (sensitivity range: 141 min/mo to 1,821 min/mo)
 - **Why this can't slow your merge:** machine-derived proof: `post_completion_waste` - compute burned after the run signal is already decided (superseded runs: same head_branch, a newer run started before this one finished (timestamp overlap); cancellation cause is inference).
 - **Source block:** `runner_minute_spine` matched 1 row for `.github/workflows/tests_bidi.yml`; current measured cost spine for those rows is 2354.941 raw min/mo, 2391.356 rounded-up min/mo. The saving is credited in raw minutes; the rounded-up figure rounds each job up to a whole minute.
+- **Runner capacity:** 141 min/mo (price unknown).
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt46--superseded-runs-not-cancelled-missing-concurrency-or-cancel-in-progress-false
 - **Teams that made this fix:** [Anthropic](https://starsling.dev/ci-playbooks/anthropic), [Mastra](https://starsling.dev/ci-playbooks/mastra), [OpenClaw](https://starsling.dev/ci-playbooks/openclaw), [Shopify](https://starsling.dev/ci-playbooks/shopify), [Stripe](https://starsling.dev/ci-playbooks/stripe), 1 more.
 
@@ -846,7 +850,7 @@ investigate it in the repo and apply a safe change.
 Pattern: OPT46 - Superseded Runs Not Cancelled (Missing Concurrency or `cancel-in-progress: false`).
 Where: tests_bidi.yml.
 What ci-speedup saw: 9 run(s) across 4 branch(es) were superseded (a newer run started before they finished) in the sampled window; ~141-1821 runner-min/mo of cancellable-remainder compute - the lower figure credits only the 64% mean remainder each superseded run would have burned AFTER its successor started, not the whole run (mean over 8 timed run(s); ×0.68 to the 30d volume (68 runs); 100-run recent slice (not a full 30d census)). Superseded attribution is INFERENCE - the API marks no run 'cancelled-by-concurrency'.
-Saving: 141 min/mo of runner capacity - a bill/capacity reduction, not a merge-wait cut. Neutrality certificate: `post_completion_waste` - compute burned after the run signal is already decided (superseded runs: same head_branch, a newer run started before this one finished (timestamp overlap); cancellation cause is inference). GUARDRAIL: verify this is NOT a deploy/release/publish workflow (a mid-flight run may be uploading artifacts / pushing a tag) before enabling cancellation - and take the predicate from the catalog recipe, which scopes cancellation with an expression; never a bare `cancel-in-progress: true`, which also kills in-flight runs on the default branch and on release tags. ROUTING: this workflow triggers on `pull_request` - with a `pull_request` trigger use the catalog's DEFAULT (PR-scoped) predicate; without one, the PR-scoped predicate is never true and saves nothing, so use the catalog's WIDENED predicate.
+Saving: 141 min/mo of runner capacity reclaimed without changing merge wait. Neutrality certificate: `post_completion_waste` - compute burned after the run signal is already decided (superseded runs: same head_branch, a newer run started before this one finished (timestamp overlap); cancellation cause is inference). GUARDRAIL: verify this is NOT a deploy/release/publish workflow (a mid-flight run may be uploading artifacts / pushing a tag) before enabling cancellation - and take the predicate from the catalog recipe, which scopes cancellation with an expression; never a bare `cancel-in-progress: true`, which also kills in-flight runs on the default branch and on release tags. ROUTING: this workflow triggers on `pull_request` - with a `pull_request` trigger use the catalog's DEFAULT (PR-scoped) predicate; without one, the PR-scoped predicate is never true and saves nothing, so use the catalog's WIDENED predicate.
 
 Read the catalog entry (background, fix recipe, and guardrail):
   https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt46--superseded-runs-not-cancelled-missing-concurrency-or-cancel-in-progress-false
@@ -892,11 +896,12 @@ failure mode and how you have guarded it before shipping.
 
 _Schedule burn is counted only on event=schedule runs whose head_sha repeats consecutively, so the detector proves the workflow ran again without a code change. Basis: the count is from the all-status schedule slice; the per-run price is the mean of 20 successful schedule-event timed run(s). GUARDRAIL: confirm the current cadence is not an operational SLA before increasing the cron interval._
 
-**💸 Bill root-cause - OPT36 · Cron Schedule Too Frequent** - risk **LOW**
+**⚙️ Runner capacity - OPT36 · Cron Schedule Too Frequent** - risk **LOW**
 
 - **What ci-speedup measured:** 18 scheduled run(s) in 12 consecutive same-head_sha group(s) re-ran without a code change in the sampled schedule slice (18% of 100 schedule run(s)); ~13 runner-min/mo of schedule-event compute (mean over 20 timed run(s); ×0.30 to the 30d volume (30 runs); 100-run recent slice (not a full 30d census)).
 - **Why this can't slow your merge:** machine-derived proof: `non_pr_event` - `schedule` runs do not gate a PR merge (event=schedule subset only; consecutive same-head_sha schedule runs; schedule is not a developer PR/merge event).
 - **Source block:** `runner_minute_spine` matched 2 rows for `.github/workflows/publish_release.yml`; current measured cost spine for those rows is 104.943 raw min/mo, 140.600 rounded-up min/mo. The saving is credited in raw minutes; the rounded-up figure rounds each job up to a whole minute.
+- **Runner capacity:** 13 min/mo (price unknown).
 - **Guardrail:** Confirm the cron cadence is not an operational SLA; prefer widening the interval only for cleanup/triage/build jobs where delayed execution is acceptable.
 - **Catalog (background + fix recipe):** https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt36--cron-schedule-too-frequent
 - **Teams that made this fix:** [OpenClaw](https://starsling.dev/ci-playbooks/openclaw).
@@ -910,7 +915,7 @@ investigate it in the repo and apply a safe change.
 Pattern: OPT36 - Cron Schedule Too Frequent.
 Where: publish_release.yml.
 What ci-speedup saw: 18 scheduled run(s) in 12 consecutive same-head_sha group(s) re-ran without a code change in the sampled schedule slice (18% of 100 schedule run(s)); ~13 runner-min/mo of schedule-event compute (mean over 20 timed run(s); ×0.30 to the 30d volume (30 runs); 100-run recent slice (not a full 30d census)).
-Saving: 13 min/mo of runner capacity - a bill/capacity reduction, not a merge-wait cut. Neutrality certificate: `non_pr_event` - `schedule` runs do not gate a PR merge (event=schedule subset only; consecutive same-head_sha schedule runs; schedule is not a developer PR/merge event). GUARDRAIL: confirm the current cadence is not an operational SLA before increasing the cron interval.
+Saving: 13 min/mo of runner capacity reclaimed without changing merge wait. Neutrality certificate: `non_pr_event` - `schedule` runs do not gate a PR merge (event=schedule subset only; consecutive same-head_sha schedule runs; schedule is not a developer PR/merge event). GUARDRAIL: confirm the current cadence is not an operational SLA before increasing the cron interval.
 
 Read the catalog entry (background, fix recipe, and guardrail):
   https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt36--cron-schedule-too-frequent
@@ -972,7 +977,7 @@ investigate it in the repo and apply a safe change.
 Pattern: OPT73 - Shared step recurs across the cluster - fix once, lower the floor.
 Where: tests_primary.yml (ubuntu-22.04 (webkit - Node.js 20)).
 What ci-speedup saw: the `Run ./.github/actions/run-test` step is 100% of the slowest cluster job `ubuntu-22.04 (webkit - Node.js 20)` (2480s) and recurs across 5 concurrent jobs of `.github/workflows/tests_primary.yml` (~1693-2474s per job) - a cluster-floor lever
-Saving: ~109,114 runner-min/mo - off the merge-gating critical path, so ~0 developer wall-clock (a cloud-bill cut, not a merge-wait cut).
+Saving: ~109,114 runner-min/mo - off the merge-gating critical path, so ~0 developer wall-clock.
 
 Read the catalog entry (background, fix recipe, and guardrail):
   https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt73--shared-sub-step-across-critical-path-jobs-cluster-floor-lever
@@ -1026,7 +1031,7 @@ investigate it in the repo and apply a safe change.
 Pattern: OPT73 - Shared step recurs across the cluster - fix once, lower the floor.
 Where: tests_mcp.yml (windows-latest - firefox).
 What ci-speedup saw: the `Run ./.github/actions/run-test` step is 100% of the slowest cluster job `windows-latest - firefox` (2413s) and recurs across 5 concurrent jobs of `.github/workflows/tests_mcp.yml` (~1463-2404s per job) - a cluster-floor lever
-Saving: ~101,710 runner-min/mo - off the merge-gating critical path, so ~0 developer wall-clock (a cloud-bill cut, not a merge-wait cut).
+Saving: ~101,710 runner-min/mo - off the merge-gating critical path, so ~0 developer wall-clock.
 
 Read the catalog entry (background, fix recipe, and guardrail):
   https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt73--shared-sub-step-across-critical-path-jobs-cluster-floor-lever
@@ -1080,7 +1085,7 @@ investigate it in the repo and apply a safe change.
 Pattern: OPT73 - Shared step recurs across the cluster - fix once, lower the floor.
 Where: tests_secondary.yml (Windows (firefox)).
 What ci-speedup saw: the `Run ./.github/actions/run-test` step is 100% of the slowest cluster job `Windows (firefox)` (4375s) and recurs across 4 concurrent jobs of `.github/workflows/tests_secondary.yml` (~2654-4366s per job) - a cluster-floor lever
-Saving: ~59,226 runner-min/mo - off the merge-gating critical path, so ~0 developer wall-clock (a cloud-bill cut, not a merge-wait cut).
+Saving: ~59,226 runner-min/mo - off the merge-gating critical path, so ~0 developer wall-clock.
 
 Read the catalog entry (background, fix recipe, and guardrail):
   https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt73--shared-sub-step-across-critical-path-jobs-cluster-floor-lever
@@ -1133,7 +1138,7 @@ investigate it in the repo and apply a safe change.
 Pattern: OPT35 - Missing `fail-fast` on Non-Diagnostic Matrix Dimensions.
 Where: tests_primary.yml (test_test_runner); tests_webview_simulator.yml (test_webview_simulator).
 What ci-speedup saw: 11 sampled failed matrix occurrence(s) left shard sibling jobs running after the first failed shard; ~5015 runner-min/mo of post-failure matrix compute (778/30d ÷ 100 sampled all-status run(s)).; 43 sampled failed matrix occurrence(s) left shard sibling jobs running after the first failed shard; ~215 runner-min/mo of post-failure matrix compute (43/30d ÷ 100 sampled all-status run(s)).
-Saving: ~5,230 runner-min/mo - off the merge-gating critical path, so ~0 developer wall-clock (a cloud-bill cut, not a merge-wait cut).
+Saving: ~5,230 runner-min/mo - off the merge-gating critical path, so ~0 developer wall-clock.
 
 Read the catalog entry (background, fix recipe, and guardrail):
   https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt35--missing-fail-fast-on-non-diagnostic-matrix-dimensions
@@ -1187,7 +1192,7 @@ investigate it in the repo and apply a safe change.
 Pattern: OPT2 - Uncached Large Downloads.
 Where: infra.yml:24 (doc-and-lint); tests_bidi.yml:54 (test_bidi); tests_components.yml:46 (test_components); tests_extension.yml:50 (test_extension); tests_primary.yml:178 (test_vscode_extension).
 What ci-speedup saw: job `doc-and-lint` runs `playwright install` with no preceding `actions/cache` step keyed on the Playwright version; job `test_bidi` runs `playwright install` with no preceding `actions/cache` step keyed on the Playwright version; job `test_components` runs `playwright install` with no preceding `actions/cache` step keyed on the Playwright version; job `test_extension` runs `playwright install` with no preceding `actions/cache` step keyed on the Playwright version; job `test_vscode_extension` runs `playwright install` with no preceding `actions/cache` step keyed on the Playwright version
-Saving: ~1,315 runner-min/mo - off the merge-gating critical path, so ~0 developer wall-clock (a cloud-bill cut, not a merge-wait cut).
+Saving: ~1,315 runner-min/mo - off the merge-gating critical path, so ~0 developer wall-clock.
 
 Read the catalog entry (background, fix recipe, and guardrail):
   https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt2--uncached-large-downloads
@@ -1242,7 +1247,7 @@ investigate it in the repo and apply a safe change.
 Pattern: OPT14 - Repeated Checkout/Setup Without Artifact Handoff (and Slow Tool Replacement).
 Where: infra.yml:1 (doc-and-lint); tests_primary.yml:1 (test_vscode_extension).
 What ci-speedup saw: 2 jobs each run checkout + dependency install with no `actions/upload-artifact` / `download-artifact` handoff: doc-and-lint, lint-snippets; 2 jobs each run checkout + dependency install with no `actions/upload-artifact` / `download-artifact` handoff: test_vscode_extension, test_package_installations
-Saving: ~1,240 runner-min/mo - off the merge-gating critical path, so ~0 developer wall-clock (a cloud-bill cut, not a merge-wait cut).
+Saving: ~1,240 runner-min/mo - off the merge-gating critical path, so ~0 developer wall-clock.
 
 Read the catalog entry (background, fix recipe, and guardrail):
   https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt14--repeated-checkoutsetup-without-artifact-handoff-and-slow-tool-replacement
@@ -1296,7 +1301,7 @@ investigate it in the repo and apply a safe change.
 Pattern: OPT73 - Shared step recurs across the cluster - fix once, lower the floor.
 Where: tests_webview_simulator.yml (WebView on iOS Simulator (4/4)).
 What ci-speedup saw: the `Run WebView tests` step is 77% of the slowest cluster job `WebView on iOS Simulator (4/4)` (1310s) and recurs across 2 concurrent jobs of `.github/workflows/tests_webview_simulator.yml` (~776-1006s per job) - a cluster-floor lever
-Saving: ~1,098 runner-min/mo - off the merge-gating critical path, so ~0 developer wall-clock (a cloud-bill cut, not a merge-wait cut).
+Saving: ~1,098 runner-min/mo - off the merge-gating critical path, so ~0 developer wall-clock.
 
 Read the catalog entry (background, fix recipe, and guardrail):
   https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt73--shared-sub-step-across-critical-path-jobs-cluster-floor-lever
@@ -1350,7 +1355,7 @@ investigate it in the repo and apply a safe change.
 Pattern: OPT73 - Shared step recurs across the cluster - fix once, lower the floor.
 Where: tests_docker_changes.yml (test_linux_docker / Docker noble arm64).
 What ci-speedup saw: the `Run @smoke tests inside docker` step is 27% of the slowest cluster job `test_linux_docker / Docker noble arm64` (288s) and recurs across 6 concurrent jobs of `.github/workflows/tests_docker_changes.yml` (~75-112s per job) - a cluster-floor lever
-Saving: ~72 runner-min/mo - off the merge-gating critical path, so ~0 developer wall-clock (a cloud-bill cut, not a merge-wait cut).
+Saving: ~72 runner-min/mo - off the merge-gating critical path, so ~0 developer wall-clock.
 
 Read the catalog entry (background, fix recipe, and guardrail):
   https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt73--shared-sub-step-across-critical-path-jobs-cluster-floor-lever
@@ -1404,7 +1409,7 @@ investigate it in the repo and apply a safe change.
 Pattern: OPT73 - Shared step recurs across the cluster - fix once, lower the floor.
 Where: tests_docker_release.yml (test_linux_docker / Docker jammy amd64).
 What ci-speedup saw: the `Run @smoke tests inside docker` step is 37% of the slowest cluster job `test_linux_docker / Docker jammy amd64` (308s) and recurs across 6 concurrent jobs of `.github/workflows/tests_docker_release.yml` (~76-114s per job) - a cluster-floor lever
-Saving: ~33 runner-min/mo - off the merge-gating critical path, so ~0 developer wall-clock (a cloud-bill cut, not a merge-wait cut).
+Saving: ~33 runner-min/mo - off the merge-gating critical path, so ~0 developer wall-clock.
 
 Read the catalog entry (background, fix recipe, and guardrail):
   https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt73--shared-sub-step-across-critical-path-jobs-cluster-floor-lever
@@ -1458,7 +1463,7 @@ investigate it in the repo and apply a safe change.
 Pattern: OPT1 - Unnecessary Tool Install.
 Where: copilot-setup-steps.yml:17 (copilot-setup-steps); fix-flakes.yml:155 (fix).
 What ci-speedup saw: job `copilot-setup-steps` installs Playwright browsers but no step runs `playwright test` or any package script that could (same step also matched OPT2 'uncached download'; reconciled to removal - caching an unused install is moot, so the saving is credited once here); job `fix` installs Playwright browsers but no step runs `playwright test` or any package script that could (same step also matched OPT2 'uncached download'; reconciled to removal - caching an unused install is moot, so the saving is credited once here)
-Saving: ~11 runner-min/mo - off the merge-gating critical path, so ~0 developer wall-clock (a cloud-bill cut, not a merge-wait cut).
+Saving: ~11 runner-min/mo - off the merge-gating critical path, so ~0 developer wall-clock.
 
 Read the catalog entry (background, fix recipe, and guardrail):
   https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt1--unnecessary-tool-install
@@ -1512,7 +1517,7 @@ investigate it in the repo and apply a safe change.
 Pattern: OPT32 - Missing `paths`/`paths-ignore` on Expensive Workflows.
 Where: infra.yml:3 (doc-and-lint); publish_release.yml:3 (publish-npm); tests_components.yml:3 (test_components); tests_docker_release.yml:3 (test_linux_docker); tests_mcp.yml:3 (test_mcp); tests_primary.yml:3 (test_linux); tests_secondary.yml:3 (test_mac).
 What ci-speedup saw: workflow triggers on pull_request/push but declares no `paths:`/`paths-ignore:` filter (the `on:` block below has no `paths:` key). NOTE: if this workflow is a REQUIRED status check, add a per-job `dorny/paths-filter` gate that returns a neutral pass - a workflow-level `paths:` filter would strand the required check on excluded PRs.; workflow triggers on push but declares no `paths:`/`paths-ignore:` filter (the `on:` block below has no `paths:` key).
-Saving: no measured runner-min saving - off the merge-gating critical path, so ~0 developer wall-clock (a cloud-bill cut, not a merge-wait cut).
+Saving: no measured runner-min saving - off the merge-gating critical path, so ~0 developer wall-clock.
 
 Read the catalog entry (background, fix recipe, and guardrail):
   https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt32--missing-pathspaths-ignore-on-expensive-workflows
@@ -1579,7 +1584,7 @@ investigate it in the repo and apply a safe change.
 Pattern: OPT33 - No Draft PR Gating on Expensive Jobs.
 Where: tests_bidi.yml:25 (test_bidi); tests_components.yml:26 (test_components); tests_extension.yml:36 (test_extension); tests_mcp.yml:32 (test_mcp); tests_primary.yml:33 (test_linux); tests_primary.yml:68 (test_test_runner); tests_primary.yml:143 (test_web_components); tests_primary.yml:202 (test_package_installations); +2 more (see findings JSON).
 What ci-speedup saw: expensive job `test_bidi` (matrix) runs on every PR that changes the workflow's filtered `paths:` including drafts - no `if: github.event.pull_request.draft == false` gate; expensive job `test_components` (matrix) runs on every PR including drafts - no `if: github.event.pull_request.draft == false` gate; expensive job `test_extension` (matrix) runs on every PR that changes the workflow's filtered `paths:` including drafts - no `if: github.event.pull_request.draft == false` gate; expensive job `test_mcp` (matrix) runs on every PR including drafts - no `if: github.event.pull_request.draft == false` gate; expensive job `test_linux` (matrix) runs on every PR including drafts - no `if: github.event.pull_request.draft == false` gate; expensive job `test_test_runner` (matrix) runs on every PR including drafts - no `if: github.event.pull_request.draft == false` gate; expensive job `test_web_components` (matrix) runs on every PR including drafts - no `if: github.event.pull_request.draft == false` gate; expensive job `test_package_installations` (matrix) runs on every PR including drafts - no `if: github.event.pull_request.draft == false` gate
-Saving: no measured runner-min saving - off the merge-gating critical path, so ~0 developer wall-clock (a cloud-bill cut, not a merge-wait cut).
+Saving: no measured runner-min saving - off the merge-gating critical path, so ~0 developer wall-clock.
 
 Read the catalog entry (background, fix recipe, and guardrail):
   https://github.com/starslingdev/skills/blob/2f048be/skills/ci-speedup/references/optimization-patterns.md#opt33--no-draft-pr-gating-on-expensive-jobs
@@ -1641,7 +1646,7 @@ failure mode and how you have guarded it before shipping.
 
 | Source | Coverage | Used for |
 | --- | --- | --- |
-| ci-speedup static scan (skill commit `2f048be`, scripts tree `559eb52d-dirty`) | All `.github/workflows/*.yml` under the analyzed tree (3827650) | Static pattern detection (full OPT catalog) |
+| ci-speedup static scan (skill commit `2f048be`, scripts tree `c5f5102c`) | All `.github/workflows/*.yml` under the analyzed tree (3827650) | Static pattern detection (full OPT catalog) |
 | gh runs/jobs API (timestamps) | 161 runs / 1630 jobs sampled | Critical-path + per-step P50 |
 | job logs | not run | Sampled only for a slow pole worth log-level inspection |
 | workflow YAML | 18 from the analyzed checkout | `on:` triggers, matrix/shard axes, job timeouts (detector inputs) |

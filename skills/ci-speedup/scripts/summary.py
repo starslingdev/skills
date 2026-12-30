@@ -66,9 +66,11 @@ def _tier2_promoted(doc: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _tier2_summary_line(doc: dict[str, Any]) -> str:
+    from blocking_path import _fmt_tier2_saved_min, _tier2_rounding_savings
+
     promoted = _tier2_promoted(doc)
     if not promoted:
-        return "Tier 2: 0 neutral bill findings."
+        return "Tier 2: 0 neutral runner-minute findings."
     total = sum(_num(f.get("runner_min_saving")) or 0.0 for f in promoted)
     top = promoted[0]
     top_loc = Path(str(top.get("workflow_file") or "")).name
@@ -78,8 +80,10 @@ def _tier2_summary_line(doc: dict[str, Any]) -> str:
     # _fmt_tier2_saved_min convention — an all-sub-minute Tier-2 set must not
     # hand off as "~0 min/mo".
     total_s = f"{total:.1f}" if 0 < total < 0.95 else f"{total:,.0f}"
-    return (f"Tier 2: {len(promoted)} neutral bill finding{plural}, "
-            f"~{total_s} min/mo (top: {top_label}).")
+    rounding = _tier2_rounding_savings(promoted)
+    detail = f", including {_fmt_tier2_saved_min(rounding)} from job-by-job rounding" if rounding else ""
+    return (f"Tier 2: {len(promoted)} neutral runner-minute finding{plural}, "
+            f"~{total_s} min/mo{detail} (top: {top_label}).")
 
 
 def _render_keys(logs: list[dict[str, Any]]) -> list[str]:

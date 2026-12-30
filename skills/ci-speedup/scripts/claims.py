@@ -85,8 +85,10 @@ FRAMING_VOCABULARY: tuple[str, ...] = (
     "slowest check a PR waits on",
     "slowest a PR waits on",
     "wall-clock-neutral runner spend",
+    "wall-clock-neutral runner capacity",
     "machine-derived proof",
     "modeled bill opportunities remain",
+    "modeled runner-minute opportunities remain",
 )
 
 

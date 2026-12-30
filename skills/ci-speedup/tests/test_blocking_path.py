@@ -152,7 +152,7 @@ def test_tier2_section_promotes_measured_certified_findings_before_appendix():
     # Contents row: 🟢 in the pole rows' severity-dot slot, short label, link to #r-1.
     assert re.search(r"^1\. 🟢 \[Superseded runs never cancelled\]\(#r-1\) - 120 min/mo",
                      report, re.MULTILINE)
-    assert "**💸 Bill root-cause - OPT46 · Superseded runs never cancelled**" in report
+    assert "**⚙️ Runner capacity - OPT46 · Superseded runs never cancelled**" in report
     tier2_region = report.split("<!-- ci-speedup:tier2-finding", 1)[1]
     tier2_region = tier2_region.split("## 🧹 Also noticed", 1)[0]
     assert "<details>" not in tier2_region
@@ -163,6 +163,55 @@ def test_tier2_section_promotes_measured_certified_findings_before_appendix():
     assert "Tier-2 note:" in appendix
     assert "measured wall-clock-neutral instances of this same pattern are promoted above" in appendix
     assert "f-promoted" not in appendix
+
+
+@pytest.mark.parametrize(("visibility", "label", "hosted", "expected"), [
+    ("public", "ubuntu-latest", True, "free on this public repository"),
+    ("private", "ubuntu-latest", True, "~$0.72/mo at list price"),
+    ("private", "macos-15", True, "~$7.44/mo at list price"),
+    ("private", "custom-runner", True, "price unknown"),
+    ("private", "ubuntu-latest", None, "price unknown"),
+    (None, "ubuntu-latest", True, "price unknown"),
+])
+def test_runner_capacity_row_prices_only_a_proven_sku(tmp_path, visibility, label, hosted, expected):
+    doc = _tier2_doc()
+    doc.update(repo_visibility=visibility, runner_pricing_version=1)
+    doc["runner_minute_spine"]["rows"][0].update(runner_label=label, github_hosted=hosted)
+    report = bp.render(doc)
+    row = report.split("## 🟢 Runner saving 1:", 1)[1].split("## 🧹 Also noticed", 1)[0]
+    price_line = f"- **Runner capacity:** 120 min/mo ({expected})."
+    assert price_line in row
+    assert not re.search(r"\bbill\b", row, re.I)
+    assert report.count("Included plan minutes and account discounts are not subtracted.") == 1
+    path = tmp_path / "findings.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    vr = _load_verify_report()
+    assert vr.check_tier2_savings_rows_backed_by_cost_spine(report, path).ok
+    assert vr.check_no_rate_derived_dollars(report, path).ok
+    assert not vr.check_tier2_savings_rows_backed_by_cost_spine(
+        report.replace(price_line, ""), path).ok
+    assert not vr.check_tier2_savings_rows_backed_by_cost_spine(
+        report.replace("Included plan minutes and account discounts are not subtracted.", ""),
+        path).ok
+    if "$" in expected:
+        altered = report.replace(expected, "~$99.99/mo at list price")
+        assert not vr.check_no_rate_derived_dollars(altered, path).ok
+        assert not vr.check_no_rate_derived_dollars(
+            report + f"\n{price_line}\n", path).ok
+        assert not vr.check_tier2_savings_rows_backed_by_cost_spine(altered, path).ok
+
+
+@pytest.mark.parametrize("other_job", ["cleanup", "other"])
+def test_runner_capacity_does_not_infer_a_rate_for_mixed_or_unobserved_jobs(other_job):
+    doc = _tier2_doc()
+    doc["runner_pricing_version"] = 1
+    rows = doc["runner_minute_spine"]["rows"]
+    rows[0]["github_hosted"] = True
+    if other_job == "cleanup":
+        rows.append({**rows[0], "runner_label": "macos-15"})
+    else:
+        doc["findings"][0]["affected_jobs"].append(other_job)
+    assert "- **Runner capacity:** 120 min/mo (price unknown)." in bp.render(doc)
 
 
 def test_tier2_short_title_strips_parenthetical_and_caps():
@@ -210,7 +259,7 @@ def test_tier2_claims_manifest_records_headline_lead_and_cert():
     assert "tier2_neutrality_line" in kinds
     assert any(c["kind"] == "tier2_headline" and c["subject"] == "f-promoted"
                for c in manifest["claims"])
-    assert "wall-clock-neutral runner spend" in report
+    assert "wall-clock-neutral runner capacity" in report
 
 
 def test_runner_minute_spine_renderer_round_trips_against_verifier(tmp_path: Path):

@@ -1,6 +1,6 @@
 # Savings methodology — sizing a finding on both axes
 
-Every finding is sized on **two axes**: a **runner-minute axis** (billing/cost
+Every finding is sized on **two axes**: a **runner-minute axis** (runner capacity
 — the subtractive step-seconds formula below) and a **wall-clock axis**
 (developer wait — Δ critical path). These are two different numbers measuring
 two different things; a finding can be large on one and zero (or negative) on
@@ -31,6 +31,7 @@ model.
 - ["Dominant cost" / "largest cost" / "biggest lever" claims](#dominant-cost--largest-cost--biggest-lever-claims)
 - [Reliability finding sample-size minimum](#reliability-finding-sample-size-minimum)
 - [Runner-minute axis (billing) — the subtractive formula](#runner-minute-axis-billing--the-subtractive-formula)
+- [Valuing runner time saved](#valuing-runner-time-saved)
   - [Term 1: current_30d_sum](#term-1-current_30d_sum)
   - [Term 2: post_fix_30d_sum](#term-2-post_fix_30d_sum)
   - [Billing semantics for the Tier-2 render](#runner-minute-semantics-for-the-tier-2-render)
@@ -549,6 +550,19 @@ If you cannot gather sufficient evidence for a pattern match:
    measured impact".
 4. Do NOT include speculative savings estimates.
 
+
+## Valuing runner time saved
+
+Runner minutes measure capacity reclaimed. A promoted runner-minute row values
+its existing, de-overlapped minutes at published list rates only when every
+affected job is covered by the finding's cost-spine rows and those rows establish
+one rate. Standard GitHub-hosted minutes in public repositories are free.
+A mixed rate with no measured allocation, an unknown SKU, or unknown visibility
+leaves the price unknown. Included plan minutes and account discounts are not
+subtracted. A raw-minute saving valued this way is an estimate and can differ
+from the invoice because individual jobs round up for billing. Rounding-only savings reduce rounded minutes while job runtime stays the same.
+The close separates those minutes from reclaimed runner capacity and repeats
+a price only when the report supports it.
 
 ## Pricing the recommendation budget
 

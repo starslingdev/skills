@@ -209,6 +209,41 @@ def quote_other_added_minutes(
     return minutes * rate[1]
 
 
+CAPACITY_PRICE_NOTE = "Included plan minutes and account discounts are not subtracted."
+
+
+def runner_capacity_line(
+    saved_minutes: object, label: str, rows: list[dict], visibility: str | None,
+    *, classify: RunnerClassifier | None = None, rounded: bool = False,
+) -> str:
+    """Value measured savings only when every matched row has one common rate.
+
+    Savings over a mix of rates do not identify how many minutes each SKU saves.
+    A zero rate on every source row establishes free capacity, regardless of SKU.
+    """
+    rate = None
+    if rows:
+        quotes = [runner_rate(str(row.get("runner_label") or ""), visibility,
+                              github_hosted=(row.get("github_hosted") is True
+                                             and not row.get("excluded_unfinished_occurrence_count")),
+                              classify=classify)
+                  for row in rows]
+        rates = {quote[1] if quote is not None else None for quote in quotes}
+        if len(rates) == 1:
+            rate = next(iter(rates))
+    minutes = finite_decimal(saved_minutes)
+    if rate is None or minutes is None or minutes <= 0:
+        price = "price unknown"
+    elif rate == 0:
+        price = "free on this public repository"
+    else:
+        value = rate * minutes
+        price = ("under $0.01/mo at list price" if value < Decimal("0.01")
+                 else f"~${value:,.2f}/mo at list price")
+    if rounded:
+        return f"- **Rounded minutes:** {label} ({price}). Job runtime stays the same."
+    return f"- **Runner capacity:** {label} ({price})."
+
 
 def move_cost_lines(quote: MoveQuote) -> tuple[str, str]:
     before, after = quote.before, quote.after

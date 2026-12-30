@@ -1609,9 +1609,12 @@ def test_offline_pipeline_scan_collect_render_verify(tmp_path):
     assert "1 timed-out, cancelled or killed job run (1 cancelled; 3 sampled min, " in (
         report), report.split("Measured compute counts", 1)[-1][:400]
     assert ("423 min/mo of wall-clock-neutral runner minutes is recoverable "
-            "(8 neutral findings; none can slow a merge)") in _head, _head
+            "(8 neutral findings; including 42 min/mo from job-by-job rounding; "
+            "none can slow a merge)") in _head, _head
     assert ("**423 min/mo credited after de-overlap** (naive sum 423 min/mo; "
             "8 neutral findings;") in report
+    assert ("- **Rounded minutes:** 42 min/mo (price unknown). "
+            "Job runtime stays the same.") in _tier2
     assert "not credited in this version" not in report.split(
         '<a id="pole-2"></a>', 1)[0], "the on-pole PR case reads the tail line now"
     # The self-check re-derives the tail line rather than reading it back: a
@@ -3332,8 +3335,8 @@ def test_tier2_stamps_drive_the_runner_minute_render_surface(tmp_path):
         assert "## Runner-minute reductions (wall-clock-neutral)" not in without_stamps
         assert with_stamps != without_stamps
     elif modeled_value:
-        assert "modeled bill opportunities remain in Also noticed" in with_stamps
-        assert "modeled bill opportunities remain in Also noticed" not in without_stamps
+        assert "modeled runner-minute opportunities remain in Also noticed" in with_stamps
+        assert "modeled runner-minute opportunities remain in Also noticed" not in without_stamps
         assert with_stamps != without_stamps
     else:
         assert with_stamps == without_stamps

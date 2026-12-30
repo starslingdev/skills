@@ -38,6 +38,7 @@ when the bug genuinely cannot be expressed as a re-derivation property.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import hashlib
 import importlib.util
 import json
@@ -6642,8 +6643,10 @@ _FRAMING_VOCABULARY = (
     "slowest check a PR waits on",
     "slowest a PR waits on",
     "wall-clock-neutral runner spend",
+    "wall-clock-neutral runner capacity",
     "machine-derived proof",
     "modeled bill opportunities remain",
+    "modeled runner-minute opportunities remain",
 )
 
 
@@ -13594,6 +13597,20 @@ def _tier2_rendered_source_lines(body: str) -> list[str]:
     return out
 
 
+def _tier2_expected_capacity_line(f: dict, data: dict) -> str | None:
+    if data.get("runner_pricing_version") != 1 or _PRICING is None:
+        return None
+    rows = _tier2_spine_source_rows(f, data)
+    if any(not _tier2_source_rows_matching_jobs(rows, [job])
+           for job in _as_list(f.get("affected_jobs"))):
+        rows = []
+    minutes = _num(f.get("runner_min_saving"))
+    return _PRICING.runner_capacity_line(
+        minutes, _fmt_tier2_saved_min(minutes), rows, data.get("repo_visibility"),
+        classify=_vr_opt81_runner_class, rounded=f.get("pattern") == "OPT65",
+    )
+
+
 def check_tier2_savings_rows_backed_by_cost_spine(report: str,
                                                   findings_path: Path | None) -> Check:
     name = "Tier-2 savings rows are backed by runner-minute cost spine"
@@ -13615,6 +13632,15 @@ def check_tier2_savings_rows_backed_by_cost_spine(report: str,
     if spine.get("render_ready") is not True:
         bad.append("rendered Tier-2 savings rows require render-ready runner_minute_spine")
     section_by_id = {fid: body for fid, _pat, body in _tier2_marker_sections(report)}
+    if data.get("runner_pricing_version") == 1:
+        if _PRICING is None:
+            bad.append("runner pricing cannot be re-derived")
+        else:
+            note = _PRICING.CAPACITY_PRICE_NOTE
+            if (report.count(note) != 1
+                    or not any(line.startswith("> ") and line.endswith(note)
+                               for line in report.splitlines())):
+                bad.append("the list-price qualification must appear once")
     for fid, _pat in markers:
         f = visible.get(fid)
         if not f:
@@ -13624,6 +13650,12 @@ def check_tier2_savings_rows_backed_by_cost_spine(report: str,
         body = section_by_id.get(fid, "")
         source_lines = _tier2_rendered_source_lines(body)
         rows = _tier2_spine_source_rows(f, data)
+        expected_capacity = _tier2_expected_capacity_line(f, data)
+        if expected_capacity is not None:
+            capacity_lines = [line for line in _nonfence_markdown_lines(body)
+                              if line.startswith(("- **Runner capacity:**", "- **Rounded minutes:**"))]
+            if capacity_lines != [expected_capacity]:
+                bad.append(f"{fid}: runner capacity or list-price estimate does not match source rows")
         if expected is None:
             bad.append(
                 f"{fid}: no matching render-ready runner_minute_spine rows for "
@@ -18746,7 +18778,15 @@ def check_no_rate_derived_dollars(report: str, findings_path: Path | None = None
     name = "no rate-derived dollars on the minutes surfaces"
     data, err = _load_findings_doc(findings_path)
     allowed = set()
+    capacity_prices = Counter()
     if not err and _PRICING is not None and data.get("runner_pricing_version") == 1:
+        ranked = _tier2_visible_ranked(data)
+        sections = {fid: _nonfence_markdown_lines(body)
+                    for fid, _, body in _tier2_marker_sections(report)}
+        for i, finding in enumerate(ranked, 1):
+            line = _tier2_expected_capacity_line(finding, data)
+            if line and "$" in line and line in sections.get(_tier2_id(finding, i), []):
+                capacity_prices[line] += 1
         budget = _VR_BUDGET_RE.search(report)
         monthly = _vr_dollar_basis(data)
         admitted_ids = set()
@@ -18780,6 +18820,9 @@ def check_no_rate_derived_dollars(report: str, findings_path: Path | None = None
     hits: list[str] = []
     for line in _nonfence_markdown_lines(report):
         if line in allowed:
+            continue
+        if capacity_prices[line] > 0:
+            capacity_prices[line] -= 1
             continue
         scrubbed = _BACKTICK_SPAN_RE.sub("", line)
         scrubbed = scrubbed.replace(_SANCTIONED_PRICING_PHRASE, "")
