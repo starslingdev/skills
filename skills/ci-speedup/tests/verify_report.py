@@ -13607,7 +13607,7 @@ def _tier2_expected_capacity_line(f: dict, data: dict) -> str | None:
     minutes = _num(f.get("runner_min_saving"))
     return _PRICING.runner_capacity_line(
         minutes, _fmt_tier2_saved_min(minutes), rows, data.get("repo_visibility"),
-        classify=_vr_opt81_runner_class,
+        classify=_vr_opt81_runner_class, rounded=f.get("pattern") == "OPT65",
     )
 
 
@@ -13653,7 +13653,7 @@ def check_tier2_savings_rows_backed_by_cost_spine(report: str,
         expected_capacity = _tier2_expected_capacity_line(f, data)
         if expected_capacity is not None:
             capacity_lines = [line for line in _nonfence_markdown_lines(body)
-                              if line.startswith("- **Runner capacity:**")]
+                              if line.startswith(("- **Runner capacity:**", "- **Rounded minutes:**"))]
             if capacity_lines != [expected_capacity]:
                 bad.append(f"{fid}: runner capacity or list-price estimate does not match source rows")
         if expected is None:

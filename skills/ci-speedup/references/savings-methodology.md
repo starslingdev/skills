@@ -560,8 +560,9 @@ one rate. Standard GitHub-hosted minutes in public repositories are free.
 A mixed rate with no measured allocation, an unknown SKU, or unknown visibility
 leaves the price unknown. Included plan minutes and account discounts are not
 subtracted. A raw-minute saving valued this way is an estimate and can differ
-from the invoice because individual jobs round up for billing. The close offers
-to save runner time and repeats a price only when the report supports it.
+from the invoice because individual jobs round up for billing. Rounding-only savings reduce rounded minutes while job runtime stays the same.
+The close separates those minutes from reclaimed runner capacity and repeats
+a price only when the report supports it.
 
 ## Pricing the recommendation budget
 

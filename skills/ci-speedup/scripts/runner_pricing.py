@@ -214,7 +214,7 @@ CAPACITY_PRICE_NOTE = "Included plan minutes and account discounts are not subtr
 
 def runner_capacity_line(
     saved_minutes: object, label: str, rows: list[dict], visibility: str | None,
-    *, classify: RunnerClassifier | None = None,
+    *, classify: RunnerClassifier | None = None, rounded: bool = False,
 ) -> str:
     """Value measured savings only when every matched row has one common rate.
 
@@ -240,6 +240,8 @@ def runner_capacity_line(
         value = rate * minutes
         price = ("under $0.01/mo at list price" if value < Decimal("0.01")
                  else f"~${value:,.2f}/mo at list price")
+    if rounded:
+        return f"- **Rounded minutes:** {label} ({price}). Job runtime stays the same."
     return f"- **Runner capacity:** {label} ({price})."
 
 

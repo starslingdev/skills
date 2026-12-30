@@ -12404,7 +12404,12 @@ def _tier2_capacity_line(f: dict[str, Any], doc: dict[str, Any]) -> str:
         rows = []
     minutes = _num(f.get("runner_min_saving"))
     return runner_capacity_line(minutes, _fmt_tier2_saved_min(minutes), rows,
-                                doc.get("repo_visibility"))
+                                doc.get("repo_visibility"), rounded=f.get("pattern") == "OPT65")
+
+
+def _tier2_rounding_savings(findings: list[dict[str, Any]]) -> float:
+    return sum(_num(f.get("runner_min_saving")) or 0.0
+               for f in findings if f.get("pattern") == "OPT65")
 
 
 def _tier2_section_lead(
@@ -12417,6 +12422,7 @@ def _tier2_section_lead(
     naive_min = total_min + sum(_num(f.get("runner_min_overlap_s")) or 0.0 for f in promoted)
     count = len(promoted)
     extra = _tier2_unpromoted_tail(acct)
+    rounding = _tier2_rounding_savings(promoted)
     first = promoted[0]
     sentence = cs.add(claims.Claim(
         kind="tier2_section_lead",
@@ -12433,13 +12439,19 @@ def _tier2_section_lead(
             "derivation_basis": "jobs_api_timestamps",
         },
         rendered=(
-            "These findings free wall-clock-neutral runner capacity without touching your "
-            "merge gate; each R-numbered finding carries a machine-derived proof it "
-            "cannot slow a PR.")))
+            (("These findings reduce rounded runner minutes without touching your merge gate; "
+              if rounding == total_min else
+              "These findings reduce runner time and rounded minutes without touching your merge gate; "
+              if rounding else
+              "These findings free wall-clock-neutral runner capacity without touching your "
+              "merge gate; ")
+             + "each R-numbered finding carries a machine-derived proof it cannot slow a PR."))))
+    rounding_note = (f" Of that total, {_fmt_tier2_saved_min(rounding)} comes from job-by-job rounding. "
+                     "Job runtime stays the same for those rows." if rounding else "")
     totals = (f"**{_fmt_tier2_saved_min(total_min)} credited after de-overlap** "
               f"(naive sum {_fmt_tier2_saved_min(naive_min)}; {count} neutral "
-              f"finding{'s' if count != 1 else ''}{extra}). Prices use published rates. "
-              f"{CAPACITY_PRICE_NOTE}")
+              f"finding{'s' if count != 1 else ''}{extra}).{rounding_note} "
+              f"Prices use published rates. {CAPACITY_PRICE_NOTE}")
     return [f"> {sentence}", f"> {totals}", ""]
 
 
@@ -12511,7 +12523,8 @@ def _tier2_block(findings: list[dict[str, Any]], catalog_url: str,
         evidence_table = _tier2_measured_table(f)
         if evidence_table:
             lines += [*evidence_table, ""]
-        lines += [f"**⚙️ Runner capacity - {pat} · {title}** - risk **{_sev_of([f])}**",
+        scope = "Rounding waste" if pat == "OPT65" else "Runner capacity"
+        lines += [f"**⚙️ {scope} - {pat} · {title}** - risk **{_sev_of([f])}**",
                   "",
                   f"- **What ci-speedup measured:** {_tier2_measured_summary(f)}{range_s}",
                   f"- **Why this can't slow your merge:** {cert_line}",
@@ -12546,6 +12559,9 @@ def _tier2_bottom_line(findings: list[dict[str, Any]],
         count = len(promoted)
         top = promoted[0]
         value = f"{_fmt_tier2_saved_min(total_min)} of wall-clock-neutral runner minutes"
+        rounding = _tier2_rounding_savings(promoted)
+        rounding_note = (f"; including {_fmt_tier2_saved_min(rounding)} from job-by-job rounding"
+                         if rounding else "")
         return [cs.add(claims.Claim(
             kind="tier2_headline",
             subject=_tier2_id(top, 1),
@@ -12553,8 +12569,8 @@ def _tier2_bottom_line(findings: list[dict[str, Any]],
                     "count": count, "derivation_basis": "jobs_api_timestamps"},
             rendered=_strip_emdashes(
                 f"> **After the gate.** {value} is recoverable "
-                f"({count} neutral finding{'s' if count != 1 else ''}; none can slow "
-                "a merge)."))), ""]
+                f"({count} neutral finding{'s' if count != 1 else ''}{rounding_note}; "
+                "none can slow a merge)."))), ""]
     if _tier2_has_modeled_value(findings):
         return [cs.add(claims.Claim(
             kind="tier2_headline",
@@ -12748,9 +12764,9 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
     elif tier2:
         rmin = _rmin_of(members)
         cert = _tier2_cert_summary(members[0])
-        saving = (f"Saving: {_fmt_tier2_saved_min(rmin)} of runner capacity"
-                  " reclaimed without changing merge wait. "
-                  f"Neutrality certificate: {cert}.")
+        effect = ("from per-job rounding; job runtime stays the same"
+                  if pat == "OPT65" else "of runner capacity reclaimed without changing merge wait")
+        saving = f"Saving: {_fmt_tier2_saved_min(rmin)} {effect}. Neutrality certificate: {cert}."
         # PR-Z (§6 card-shape contract: "certificate + guardrail embedded"):
         # a finding whose measured-evidence note carries a GUARDRAIL sentence
         # ships it inside the prompt too — the agent must not need to leave

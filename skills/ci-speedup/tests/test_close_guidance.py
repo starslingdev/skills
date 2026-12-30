@@ -47,6 +47,9 @@ def test_close_guidance_glosses_jargon():
 def test_close_describes_runner_capacity_without_promising_a_bill_saving():
     close = re.sub(r"\s+", " ", _phase6())
     assert '"Save runner time (~N min/mo)"' in close
+    assert '"Reduce rounded runner minutes (~N min/mo)"' in close
+    assert '"Reduce runner minutes (~N min/mo)"' in close
+    assert "job runtime stays the same" in close
     assert "Take the bill savings" not in close
     assert "free on this public repository" in close
     assert "use only the report's list-price estimate" in close
