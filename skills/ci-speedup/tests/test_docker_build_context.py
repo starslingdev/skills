@@ -172,6 +172,21 @@ def test_paths_removed_before_the_build_stay_quiet(tmp_path, monkeypatch, cleanu
     assert _hits(monkeypatch, root, _workflow(_RUN_BUILD, steps)) == []
 
 
+def test_cleanup_in_another_directory_keeps_the_finding(tmp_path, monkeypatch):
+    root = _repo(tmp_path, dockerignore=".git\n")
+    steps = _STEPS + ("      - run: rm -rf node_modules\n"
+                      "        working-directory: tools\n")
+    hit, = _hits(monkeypatch, root, _workflow(_RUN_BUILD, steps))
+    assert hit.facts["docker_build_context"]["unexcluded"] == ["node_modules"]
+
+
+def test_install_with_an_inline_env_setting_counts(tmp_path, monkeypatch):
+    root = _repo(tmp_path, dockerignore=".git\n")
+    steps = _STEPS.replace("npm ci", "HUSKY=0 CI=true npm ci")
+    hit, = _hits(monkeypatch, root, _workflow(_RUN_BUILD, steps))
+    assert hit.facts["docker_build_context"]["unexcluded"] == ["node_modules"]
+
+
 def test_a_broad_copy_in_an_unbuilt_stage_stays_quiet(tmp_path, monkeypatch):
     dockerfile = ("FROM node:22 AS dev\nCOPY . .\n"
                   "FROM node:22\nCOPY package.json ./\n")

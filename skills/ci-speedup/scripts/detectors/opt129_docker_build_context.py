@@ -36,7 +36,14 @@ _STEP_TIMESTAMP_PRECISION_S = 1  # report-defaults: internal
 
 def _segments(run: str) -> list[list[str]]:
     """The whitespace tokens of each shell command in a `run` script."""
-    return [part.split() for part in _SEGMENT.split(run) if part.split()]
+    commands = []
+    for part in _SEGMENT.split(run):
+        tokens = part.split()
+        while tokens and re.match(r"^[A-Za-z_]\w*=", tokens[0]):
+            tokens = tokens[1:]  # an inline `NAME=value` setting
+        if tokens:
+            commands.append(tokens)
+    return commands
 
 
 def _installs_dependencies(run: str) -> bool:
@@ -198,8 +205,14 @@ def _present(steps: list, index: int, job: dict, doc: dict, root: Path,
     present = []
     earlier = [step for step in steps[:index] if isinstance(step, dict)]
 
+    def in_context(step: dict) -> bool:
+        cwd = _effective_cwd(step, job, doc)
+        return ("${{" not in cwd and not Path(cwd).is_absolute()
+                and not _DIR_CHANGE.search(_run(step)) and (root / cwd).resolve() == context)
+
     def removed_after(position: int, name: str) -> bool:
-        return any(_removes(_run(step), name) for step in earlier[position + 1:])
+        return any(_removes(_run(step), name) and in_context(step)
+                   for step in earlier[position + 1:])
 
     if context == root:
         checkouts = [position for position, step in enumerate(earlier)
