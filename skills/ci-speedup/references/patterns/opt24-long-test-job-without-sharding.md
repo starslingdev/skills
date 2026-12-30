@@ -7,6 +7,7 @@ affected_files: '.github/workflows/*.yml,.github/workflows/*.yaml'
 fix_strategy: long-test-job-without-sharding
 title_template: 'Long Test Job Without Sharding'
 category: 4
+detector_module: opt24_selection_sized_shards
 ---
 
 # OPT24 — Long Test Job Without Sharding
@@ -31,6 +32,49 @@ Go has no native suite-shard flag. For one dominant package, first list its test
 **Wall-clock vs runner-minutes**: Sharding splits only the measured test execution across **PARALLEL** jobs. First subtract compilation and other pre-test work that every shard repeats. A compiled-language step with no measurable compile/test split is a measure-first opportunity with no credited saving. For `N` shards, repeated pre-test work adds roughly **(N−1) × the pre-test floor** in runner-minutes. Sharding can still lower **wall-clock** when enough test payload remains, but the bill axis must include that repeated floor. Note diminishing returns: sharding floors at the per-job fixed overhead, so it must be **stacked** with cache fixes that attack that overhead (warm build cache, dependency cache, browser-binary cache) — past a certain shard count the setup tax dominates and adding shards stops moving wall-clock. See `wall-clock-methodology.md` §7.
 
 When the existing runner is already saturated, extra shard jobs buy wall clock only by spending runner-minutes: every job repeats checkout, setup, and any in-step compile before its tests. Safe in-job workers come first because they can lower both wall clock and runner-minutes without adding that per-job tax.
+
+**Already sharded, but the selected file count changes:** A literal shard axis
+or a two-size matrix picked from literal lists can waste setup on light pull
+requests and under-shard heavy ones. This variant requires a changed-path
+selector feeding the test command, usable file counts from the selector's log,
+complete shard timings from the same workflow version and runner class, and
+at least four pull requests at one shard count. Read at most twelve distinct
+pull requests per candidate. The larger selection cohort
+must take at least twice as long on both the slowest shard and the sum of
+test-step durations. A selector that already produces the shard list stays
+quiet.
+
+Treat the measured setup time as an initial per-shard test payload target and
+divide it by the sampled test seconds per selected file. Replay
+`ceil(selected files / files per shard)` on the same pull requests with a cap of
+twice the largest observed shard count, subject to the platform's matrix limit.
+Subtract repeated setup on small runs and charge it on large runs. Withhold
+the recommendation if this replay saves no runner minutes. Report the estimate
+for that observed sample, leaving monthly runner-minute and merge-wait savings
+uncredited until the new plan runs on the same selections.
+
+Calibrate selected and full-suite runs separately, and pass
+`strategy.job-total` to the runner. Keep required check names stable through an
+`always()` summary before changing the matrix. That check must distinguish a
+successful selection of zero tests from a failed selector or absent shard, and
+reject failed or cancelled shards. Compare the exact selected files and
+full-suite fallback coverage, queue time, and total runner minutes before and
+after; keep the change only if it preserves coverage and does not increase
+total runner use.
+
+```json report-defaults-contract
+{
+  "selection-sized-shard-matrix": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt24_selection_sized_shards.py:_MIN_RUNS": 4,
+      "detectors/opt24_selection_sized_shards.py:_MAX_LOGS": 12,
+      "detectors/opt24_selection_sized_shards.py:_DURATION_RATIO": 2.0,
+      "detectors/opt24_selection_sized_shards.py:_MAX_GROWTH": 2
+    }
+  }
+}
+```
 
 **Partition-correctness caveat**: a sharded split is only as safe as its guards, and the failure mode is silent — everything stays green while coverage quietly drops. Whichever shape the fix takes (matrix job, in-job `parallel:` step group, or a hand-rolled background-process split), the agent's own tests must prove, not assume: (1) **the shards partition the input set exactly** — every item (page, test file, spec) is covered by exactly one shard across every valid shard count, not left out or doubled up by an off-by-one in the index math; (2) **the shard count is validated where it is read**, in every step that reads it — an empty, zero, or non-numeric count must fail the job loudly rather than silently running zero shards or one shard that claims the whole sweep; (3) **a documented rollback to a lower shard count (often 1) does not itself defeat the guard tests** — if the tests hardcode or derive their expectations from the *current* shard count instead of exercising the real script/workflow logic at an independent count, dialing the count down for an incident silently turns the new guard tests into no-ops at exactly the moment they're needed; and (4) **a result-collection step that merges per-shard verdicts keeps every failure**, not just the first or last one it sees. A split that passes functionally but fails any of these checks is a finding that found a problem, not a safe win — report it as unverified.
 
