@@ -30,14 +30,15 @@ test('settings', async ({ page }) => { await page.goto('/settings'); });
 
 
 def _run(tmp_path, monkeypatch, *, source=_SOURCE, config=_CONFIG, reporter=None,
-         required_job="t32"):
+         required_job="t32", additional_sources=None):
     command = "npx playwright test"
     if reporter is None:
         output = ["Running 2 tests using 2 workers", "  2 passed (24.0s)"]
     else:
         command += " --reporter=json"
         output = json.dumps(reporter, indent=2).splitlines()
-    layout = {"playwright.config.ts": config, "tests/account.spec.ts": source}
+    layout = {"playwright.config.ts": config, "tests/account.spec.ts": source,
+              **(additional_sources or {})}
     if required_job != "t32":
         response = json.loads((FIXTURE_ROOT / "serial-chain/responses.json").read_text())
         response["required_checks"] = [required_job]
@@ -136,3 +137,42 @@ def test_login_in_most_test_bodies_counts_without_a_hook(tmp_path, monkeypatch):
 def test_ui_login_on_a_job_outside_the_required_path_stays_quiet(tmp_path, monkeypatch):
     findings, _ = _run(tmp_path, monkeypatch, required_job="test")
     assert findings == []
+
+
+@pytest.mark.parametrize("projects", ["[preset]", "[{name: 'chromium'}].concat(preset)"])
+def test_imported_project_auth_state_is_held_back(tmp_path, monkeypatch, projects):
+    config = ("import { preset } from './project';\n"
+              f"export default defineConfig({{testDir: 'tests', projects: {projects}}});")
+    findings, _ = _run(tmp_path, monkeypatch, config=config, additional_sources={
+        "project.ts": "export const preset = {name: 'chromium', use: {storageState: '.auth/user.json'}};",
+    })
+    assert findings == [], "an imported project can carry storageState"
+
+
+def test_literal_projects_without_saved_state_still_qualify(tmp_path, monkeypatch):
+    config = _CONFIG.replace("testDir: './tests'", """testDir: './tests', projects: [
+      {name: 'chromium', use: {trace: 'retain-on-failure'}},
+      {name: 'firefox', use: {}},
+    ]""")
+    findings, _ = _run(tmp_path, monkeypatch, config=config)
+    assert len(findings) == 1
+
+
+@pytest.mark.parametrize("title_filter", ["grep: /smoke/", "grepInvert: /account/"])
+def test_user_title_filters_hold_back_unmatched_source(tmp_path, monkeypatch, title_filter):
+    config = _CONFIG.replace("testDir: './tests'", f"testDir: './tests', {title_filter}")
+    findings, _ = _run(tmp_path, monkeypatch, config=config)
+    assert findings == [], "the Playwright run may have excluded tests with login"
+
+
+@pytest.mark.parametrize("tests_in_group", [1, 2])
+def test_before_each_counts_only_tests_in_the_group_it_reaches(
+        tmp_path, monkeypatch, tests_in_group):
+    imports, body = _SOURCE.split("test.beforeEach", 1)
+    hook, tests = ("test.beforeEach" + body).rsplit("test('settings'", 1)
+    second = "test('settings'" + tests
+    inside = hook + second if tests_in_group == 2 else hook
+    outside = "" if tests_in_group == 2 else second
+    source = imports + f"test.describe('signed-in tests', () => {{\n{inside}\n}});\n" + outside
+    findings, _ = _run(tmp_path, monkeypatch, source=source)
+    assert len(findings) == int(tests_in_group == 2)

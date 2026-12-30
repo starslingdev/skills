@@ -6684,11 +6684,13 @@ need the real sign-in flow.
 **Detection:** A captured direct Playwright test step must belong to a job
 confirmed to gate PR merges. Look within its resolved test directory for
 literal login navigation followed by direct username and password fills in a
-`test.beforeEach` hook or at the start of most literal tests in one file.
-Playwright's test run banner or native JSON report confirms the step ran tests.
-The check does not run test code. A configured `storageState`, unresolved
-working directory or project/file filter, unsupported computed config, or
-replayed result holds the observation back. A one-time authentication setup
+`test.beforeEach` hook that reaches at least two tests or at the start of
+most literal tests in one file. Only tests in the hook's own group or its
+subgroups count. Playwright's test run banner or native JSON report confirms the
+step ran tests. The check does not run test code. A configured `storageState`,
+unresolved working directory or title/project/file filter, nonliteral project
+entries, other unsupported computed config, or a replayed result holds the
+observation back. A one-time authentication setup
 belongs outside the per-test hook and stays quiet.
 
 **Sizing:** If the captured step prints native Playwright JSON with named login

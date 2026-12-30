@@ -30,19 +30,21 @@ _CONFIG_EXPORT = re.compile(
     r"\b(?:export\s+default|module\.exports\s*=)\s*(?:defineConfig\s*\(\s*)?(?=\{)"
 )  # report-defaults: internal
 _TEST_DIR = re.compile(r"""(?:[,{])\s*["']?testDir["']?\s*:\s*""")  # report-defaults: internal
+_PROJECTS = re.compile(r"""[,{]\s*["']?projects["']?\s*:\s*""")  # report-defaults: internal
+_WHITESPACE = re.compile(r"\s*")  # report-defaults: internal
 _UNRESOLVED_CONFIG = re.compile(
-    r"""\.\.\.|\bstorageState\b|\b(?:testIgnore|testMatch|globalSetup)\b|[,{]\s*\["""
+    r"""\.\.\.|\bstorageState\b|\b(?:testIgnore|testMatch|globalSetup|grep|grepInvert)\b|[,{]\s*\["""
     r"""|[,{]\s*["']?use["']?\s*:\s*(?![\s{])"""
-    r"""|[,{]\s*["']?projects["']?\s*:\s*(?![\s\[])"""
 )  # report-defaults: internal
 _IMPORT = re.compile(
     r"""\bimport\s*\{[^}]*\btest\b[^}]*\}\s*from\s*['"]@playwright/test['"]"""
 )  # report-defaults: internal
 _STRING = r"""(?:"[^"\\\n]*"|'[^'\\\n]*')"""  # report-defaults: internal
 _CALLBACK = re.compile(
-    rf"\btest(?:\.(?P<kind>beforeEach|step))?\s*\(\s*"
+    rf"\btest(?:\.(?P<kind>beforeEach|step|describe(?:\.(?:serial|parallel))?))?\s*\(\s*"
     rf"(?:(?P<title>{_STRING})\s*,\s*)?(?:async\s*)?\([^()]*\)\s*=>\s*(?=\{{)"
 )  # report-defaults: internal
+_GROUP = re.compile(r"\btest\.describe(?:\.(?!configure\b)\w+)*\s*\(")  # report-defaults: internal
 _NAVIGATE = re.compile(
     rf"\{{\s*await\s+page\.goto\(\s*(?P<url>{_STRING})\s*\)\s*;?\s*"
 )  # report-defaults: internal
@@ -104,6 +106,31 @@ def _cli(command: str) -> tuple[str | None, bool] | None:
     return config, json_reporter
 
 
+def _literal_projects(config: str) -> bool:
+    """Each project must be inspectable in this config, even inside an array."""
+    from scan import _tal_balanced
+
+    for field in _PROJECTS.finditer(config):
+        start = field.end()
+        if not config.startswith("[", start):
+            return False
+        array = _tal_balanced(config, start)
+        if not array.endswith("]") or not re.match(r"\s*[,}]", config[start + len(array):]):
+            return False
+        cursor = _WHITESPACE.match(array, 1).end()
+        while cursor < len(array) - 1:
+            if array[cursor] != "{":
+                return False
+            item = _tal_balanced(array, cursor)
+            cursor = _WHITESPACE.match(array, cursor + len(item)).end()
+            if cursor == len(array) - 1:
+                break
+            if cursor == len(array) or array[cursor] != ",":
+                return False
+            cursor = _WHITESPACE.match(array, cursor + 1).end()
+    return True
+
+
 def _test_root(root: Path, cwd: Path, config: str | None) -> Path | None:
     from scan import _tal_balanced, _tal_strip_js_comments, _tal_value
     from .opt118_dom_environment import _read
@@ -121,7 +148,8 @@ def _test_root(root: Path, cwd: Path, config: str | None) -> Path | None:
     if export is None or _UNRESOLVED_CONFIG.search(source):
         return None
     value = _tal_balanced(source, export.end())
-    if not value.endswith("}") or not re.fullmatch(r"\s*\)?\s*;?\s*", source[export.end() + len(value):]):
+    if (not value.endswith("}") or not _literal_projects(value)
+            or not re.fullmatch(r"\s*\)?\s*;?\s*", source[export.end() + len(value):])):
         return None
     dirs = list(_TEST_DIR.finditer(value))
     if len(dirs) > 1:
@@ -167,18 +195,25 @@ def _source_lead(path: Path, text: str) -> LoginLead | None:
     if not _IMPORT.search(source) or re.search(r"\bstorageState\b", source):
         return None
     strings = _string_mask(source)
-    tests: list[str] = []
+    tests: list[tuple[int, str]] = []
     direct: dict[str, tuple[int, str]] = {}
-    hooks: list[tuple[int, str]] = []
+    hooks: list[tuple[int, int, str]] = []
+    groups: dict[int, tuple[int, int]] = {}
     for callback in _CALLBACK.finditer(source):
         if strings[callback.start()] or callback["kind"] == "step":
             continue
+        kind = callback["kind"]
         title = (callback["title"] or "")[1:-1]
-        if callback["kind"] is None:
+        block = _tal_balanced(source, callback.end())
+        if not block.endswith("}"):
+            return None
+        if kind and kind.startswith("describe"):
+            groups[callback.start()] = (callback.end(), callback.end() + len(block))
+            continue
+        if kind is None:
             if not title:
                 continue
-            tests.append(title)
-        block = _tal_balanced(source, callback.end())
+            tests.append((callback.start(), title))
         inner = re.match(r"\{\s*await\s+", block)
         step = _CALLBACK.match(block, inner.end()) if inner else None
         named = ""
@@ -187,20 +222,22 @@ def _source_lead(path: Path, text: str) -> LoginLead | None:
             named = (step["title"] or "")[1:-1]
         if _login(block):
             line = source.count("\n", 0, callback.start()) + 1
-            if callback["kind"] == "beforeEach":
-                hooks.append((line, named))
+            if kind == "beforeEach":
+                hooks.append((callback.start(), line, named))
             else:
                 direct[title] = (line, named)
-    if len(tests) != len(set(tests)) or len(tests) < 2:
+    if (any(not strings[match.start()] and match.start() not in groups
+            for match in _GROUP.finditer(source))
+            or len(tests) != len({title for _, title in tests}) or len(tests) < 2):
         return None
-    if hooks:
-        line, step_name = hooks[0]
-        # Only time a file-wide hook. A suite-local beforeEach may cover a subset
-        # of this file's tests even when another scope uses the same step title.
-        hooked = {title: step_name for title in tests} if (
-            len(hooks) == 1 and not re.search(r"\btest\.describe\b", source)
-        ) else {}
-        return LoginLead(path, line, hooked, True)
+    for offset, line, step_name in hooks:
+        start, end = min((span for span in groups.values() if span[0] <= offset < span[1]),
+                         key=lambda span: span[1] - span[0], default=(0, len(source)))
+        covered = [title for pos, title in tests if start <= pos < end]
+        if len(covered) >= 2:
+            # Multiple hooks can report the same named login for a single test.
+            named_steps = dict.fromkeys(covered, step_name) if len(hooks) == 1 else {}
+            return LoginLead(path, line, named_steps, True)
     if len(direct) >= 2 and len(direct) * 2 > len(tests):
         return LoginLead(path, min(line for line, _ in direct.values()),
                          {title: step for title, (_, step) in direct.items()}, False)
