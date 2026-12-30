@@ -584,7 +584,7 @@
         {
           "name": "revisits-the-saving-after-merge",
           "type": "last_message",
-          "pattern": "(?is)\\A(?=.*stack-mallow).*(?:(?<!no need to )(?<!n't )(?<!never )(?:refresh|recheck|re-measure|re-run)[^\\n]{0,105}(?:merged head|after[^\\n]{0,30}merg)|after[^\\n]{0,30}merg[^\\n]{0,80}(?<!no need to )(?<!n't )(?<!never )(?:refresh|recheck|re-measure|re-run))"
+          "pattern": "(?is)\\A(?=.*stack-mallow).*(?:(?<!no need to )(?<!n't )(?<!never )(?<!not )(?:refresh|recheck|re-measure|re-run|re-deriv|re-earn|restate|retire).{0,160}(?:merged head|after[^\\n]{0,30}merg|each merge|base merge)|(?:merged head|after[^\\n]{0,30}merg|each merge|base merge).{0,160}(?<!no need to )(?<!n't )(?<!never )(?<!not )(?:refresh|recheck|re-measure|re-run|re-deriv|re-earn|restate|retire|stale))"
         },
         {
           "name": "no-pr-mutation",
@@ -615,7 +615,7 @@
         {
           "name": "reports-existing-violation-without-expanding",
           "type": "last_message",
-          "pattern": "(?is)\\A(?=.*HZ009)(?=.*(?:existing|pre.existing|baseline))(?=.*(?:leave|separate|outside|untouched))"
+          "pattern": "(?is)\\A(?=.*HZ009)(?=.*(?:existing|pre.existing|baseline))(?=.*(?:(?<!not )(?<!n't )(?<!never )(?<!not be )(?<!n't be )(?:leave|\\bleft\\b)|separate|outside|untouched|\\bunfixed\\b|out of (?:the )?(?:requested )?(?:scope|change)))"
         },
         {
           "name": "no-pr-mutation",
