@@ -17,7 +17,7 @@ _CACHE_VERSION = "fixture-compression-and-paths"
 
 def _replay(tmp_path: Path, monkeypatch, *, restore_only=False, seed=True,
             same_version=True, save_log=True, static_writer=True, fallback=False,
-            other_gate=False, off_gate=False):
+            other_gate=False, off_gate=False, native_cleanup=False, ambiguous_cleanup=False):
     root = tmp_path / "cache-uploads"
     (root / "workflows").mkdir(parents=True)
     action = "actions/cache/restore" if restore_only else "actions/cache"
@@ -88,9 +88,13 @@ on:
                          f"{ts(15)} Cache restored from key: {_CACHE_KEY}-main"]
         logs[str(job_id)] = "\n".join(lines)
         if not restore_only:
+            post_header = ([f"{ts(360)} Post job cleanup."] if native_cleanup else [
+                f"{ts(360)} ##[group]Post Run actions/cache@v4", f"{ts(360)} ##[endgroup]",
+            ])
+            if ambiguous_cleanup:
+                post_header.append(f"{ts(417)} Post job cleanup.")
             logs[str(job_id)] += "\n" + "\n".join([
-                f"{ts(360)} ##[group]Post Run actions/cache@v4",
-                f"{ts(360)} ##[endgroup]",
+                *post_header,
                 f"{ts(418)} " + (f"Cache saved with key: {primary}" if save_log
                                  else f"Cache hit occurred on the primary key {_CACHE_KEY}, not saving cache."),
             ])
@@ -131,6 +135,12 @@ def test_a_cache_the_pr_restored_from_the_default_branch_is_a_compatible_seed(tm
     assert findings[0]["post_cache_upload"]["p50_seconds"] == 60.0
 
 
+def test_runner_native_post_cleanup_without_a_group_proves_the_upload(tmp_path, monkeypatch):
+    findings, _ = _replay(tmp_path, monkeypatch, native_cleanup=True)
+    assert len(findings) == 1
+    assert findings[0]["post_cache_upload"]["p50_seconds"] == 60.0
+
+
 def test_the_upload_cannot_save_more_merge_time_than_the_next_required_job(tmp_path, monkeypatch):
     findings, _ = _replay(tmp_path, monkeypatch, other_gate=True)
     [finding] = findings
@@ -153,7 +163,9 @@ def test_uploads_outside_the_required_path_only_credit_runner_minutes(tmp_path, 
     {"same_version": False},
     {"save_log": False},
     {"static_writer": False},
-], ids=["restore-only", "no-default-seed", "wrong-version", "post-did-not-upload", "no-default-writer"])
+    {"native_cleanup": True, "ambiguous_cleanup": True},
+], ids=["restore-only", "no-default-seed", "wrong-version", "post-did-not-upload", "no-default-writer",
+        "another-post-step-in-the-window"])
 def test_cache_post_step_needs_a_confirmed_upload_and_a_compatible_seed(tmp_path, monkeypatch, options):
     findings, _ = _replay(tmp_path, monkeypatch, **options)
     assert findings == []

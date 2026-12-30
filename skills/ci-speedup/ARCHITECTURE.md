@@ -4423,6 +4423,9 @@ introduced.
 OPT131 starts with OPT96's positive writer match. It inspects the current workflow
 configuration and matches an unambiguous cache action's post step on completed PR
 runs. Both the scoped save log and the cache inventory must confirm the PR archive.
+The runner's plain `Post job cleanup.` marker can identify the post output inside
+that step's timestamp window when the log has no action group. Multiple markers
+in the window leave the output unclassified.
 The inventory must also show a default-branch archive with the same cache version
 and either the primary key or the fallback key actually restored by the PR. An
 unclassified outcome holds back the finding. The probe uses bounded job log and

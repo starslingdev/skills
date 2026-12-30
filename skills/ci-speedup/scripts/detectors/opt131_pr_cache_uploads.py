@@ -76,6 +76,43 @@ def _timed_post(job, name):
     return (span[1] - span[0]).total_seconds(), *span
 
 
+def _post_cache_outcome(log, names, started, ended):
+    from collect_runs import _opt79_restore_step_group, _parse_dt
+
+    grouped = []
+    named = False
+    for name in dict.fromkeys(names):
+        lines, header = _opt79_restore_step_group(log, {"restore": name})
+        named |= bool(header)
+        grouped.extend(lines)
+
+    # The runner's Node action post path normally prints a generic cleanup
+    # marker rather than an action group. Use the matched job step's time window
+    # and withhold if another cleanup starts inside it.
+    cleanup = False
+    saves = set()
+    no_save = False
+    for line in grouped if named else log.splitlines():
+        stamp, _, text = line.partition(" ")
+        text = text.strip()
+        marker = not named and text == "Post job cleanup."
+        save = _CACHE_SAVED.fullmatch(text)
+        skip = _EXACT_HIT.fullmatch(text)
+        if not (marker or ((named or cleanup) and (save or skip))):
+            continue
+        when = _parse_dt(stamp)
+        if not when or not when.tzinfo or not started <= when <= ended:
+            continue
+        if marker:
+            if cleanup:
+                return None
+            cleanup = True
+        if save:
+            saves.add(save.group(1))
+        no_save |= bool(skip)
+    return saves, no_save
+
+
 def _saved_archive(job, run, cache, context, log_budget):
     """Seconds spent saving, or None when any link in the proof is missing."""
     from collect_runs import _opt79_restore_step_group, _parse_dt, _TS_PREFIX_RE
@@ -94,20 +131,10 @@ def _saved_archive(job, run, cache, context, log_budget):
     log = context.job_log(job)
     if not log:
         return None
-    post_names = (f"Post {name}", f"Post Run {uses}")
-    saves = set()
-    no_save = False
-    for post in dict.fromkeys(post_names):
-        lines, _ = _opt79_restore_step_group(log, {"restore": post})
-        for line in lines:
-            stamp, _, text = line.partition(" ")
-            when = _parse_dt(stamp)
-            if not when or not when.tzinfo or not started <= when <= ended:
-                continue
-            text = text.strip()
-            if match := _CACHE_SAVED.fullmatch(text):
-                saves.add(match.group(1))
-            no_save |= bool(_EXACT_HIT.fullmatch(text))
+    outcome = _post_cache_outcome(log, (f"Post {name}", f"Post Run {uses}"), started, ended)
+    if outcome is None:
+        return None
+    saves, no_save = outcome
     if no_save and not saves:
         return 0.0
     if no_save or len(saves) != 1:
