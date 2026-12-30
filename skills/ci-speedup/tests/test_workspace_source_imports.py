@@ -8,7 +8,8 @@ import test_app_rebuild_per_test as fixtures
 
 
 def _run(tmp_path, monkeypatch, *, entry="src/index.ts", command="pnpm vitest run",
-         build="pnpm turbo run build", imported="@fixture/core", dependency=False, extras=None, matrix=False, output=None, build_timed=True):
+         build="pnpm turbo run build", imported="@fixture/core", dependency=False, extras=None, matrix=False, output=None, build_timed=True,
+         workflow_change="2026-01-20T00:00:00Z"):
     test_file = "tests/core.test.ts"
     layout = {
         "package.json": json.dumps({"workspaces": ["packages/*"]}),
@@ -23,6 +24,10 @@ def _run(tmp_path, monkeypatch, *, entry="src/index.ts", command="pnpm vitest ru
     def replay(path, monkeypatch, scratch):
         recorded = path / "responses.json"
         data = json.loads(recorded.read_text())
+        if workflow_change:
+            data["commits_by_path"] = [{
+                "commit": {"committer": {"date": workflow_change}}, "sha": "workflow-edited",
+            }]
         for jobs in data["jobs"].values():
             for job in jobs:
                 measured = ((dependency and job["name"] == "test")
@@ -147,3 +152,9 @@ def test_text_that_only_mentions_a_workspace_import_is_not_a_test_import(tmp_pat
         "tests/core.test.ts": """const example = "require('@fixture/core')";""",
     })
     assert not findings, "an import-shaped string does not load a workspace package"
+
+
+@pytest.mark.parametrize("boundary", ["2026-01-29T00:00:00Z", None])
+def test_upstream_build_needs_the_sampled_workflow_era(tmp_path, monkeypatch, boundary):
+    findings, _ = _run(tmp_path, monkeypatch, dependency=True, workflow_change=boundary)
+    assert not findings, "today's needs edge cannot prove that an older sampled run waited"

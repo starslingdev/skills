@@ -291,14 +291,15 @@ def _source_packages(
 
 def _build_before(workflow: dict, nodes: dict, run: list[dict], test_job: dict,
                   test_node: str, test_command: str,
-                  logged_before: set[str]) -> tuple[str, str, float] | None:
+                  logged_before: set[str], *, current_workflow: bool) -> tuple[str, str, float] | None:
     from collect_runs import _parse_dt, _step_span
 
     test_start = _parse_dt(test_job.get("started_at"))
     if test_start is None:
         return None
     jobs = workflow["jobs"]
-    for key in [test_node, *sorted(_ancestors(test_node, nodes))]:
+    upstream = sorted(_ancestors(test_node, nodes)) if current_workflow else []
+    for key in [test_node, *upstream]:
         job = jobs.get(key)
         if not isinstance(job, dict) or job.get("continue-on-error") not in (None, False):
             continue
@@ -339,7 +340,7 @@ def _build_before(workflow: dict, nodes: dict, run: list[dict], test_job: dict,
 def detect_workspace_source(context: CollectedRuns) -> Iterable[dict[str, Any]]:
     from blocking_path import (_clean_log, _log_step_sections, _matrix_base_raw,
                                _test_result_replay_share)
-    from collect_runs import _new_finding
+    from collect_runs import _new_finding, _run_config_era
     from .opt115_dominant_test_file import _BUN_FILE_GROUP
 
     if context.root is None or context.log_dir is None:
@@ -365,6 +366,11 @@ def detect_workspace_source(context: CollectedRuns) -> Iterable[dict[str, Any]]:
                          and item.get("conclusion") == "success"), None)
         if test_job is None or not isinstance(entry.get("file"), str):
             continue
+        boundary, by_head = context.config_eras.get(workflow) or (None, None)
+        current_workflow = bool(boundary and _run_config_era({
+            "head_sha": test_job.get("_run_head_sha"),
+            "created_at": test_job.get("_run_created_at"),
+        }, boundary, dict(by_head or {})) == "post")
         raw = _read(context.log_dir, context.log_dir / entry["file"], limit=2 * 1024 * 1024)
         if not raw or (_test_result_replay_share(raw) or {}).get("replayed"):
             continue
@@ -380,7 +386,8 @@ def detect_workspace_source(context: CollectedRuns) -> Iterable[dict[str, Any]]:
             if cwd is None or not _runner_is_source_capable(root, cwd, runner):
                 continue
             build = _build_before(declarations, nodes, run, test_job, keys[0], declared,
-                                  {header for header, *_ in sections[:index]})
+                                  {header for header, *_ in sections[:index]},
+                                  current_workflow=current_workflow)
             if runner == "bun":
                 while stop < len(lines) and _BUN_FILE_GROUP.fullmatch(lines[stop]):
                     stop += 1

@@ -66,9 +66,10 @@ pattern. Collection also recognizes two measured forms:
 A separate build-placement observation applies when the required test job
 or one of its prerequisites has a measured workspace build. The sampled
 runner must show actual test files importing a workspace package through
-a compiled entry with matching source. The check withholds for an unreadable
-resolver, an unmatched export, and explicit built-output consumers. The
-step time is an observed ceiling before adding source transformation and
+a compiled entry with matching source. An upstream build also requires evidence
+that the sampled run used the current dependency graph. The check withholds
+for an unreadable resolver, an unmatched export, and explicit built-output
+consumers. The step time is an observed ceiling before adding source transformation and
 keeping a built-output validation job. No wall-clock or runner-minute
 saving is credited until this replacement is benchmarked.
 
