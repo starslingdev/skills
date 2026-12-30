@@ -71,6 +71,9 @@ _OFFER_EDITS = (
     (_TRIAL, '''may shorten it. ${facts['usd_per_minute']} a minute, "
             f"with free minutes to test it ([details]''', '''may shorten it "
             f"([details]'''),
+    (_TRIAL, "so it carries the price in full.", "so it says that StarSling is paid."),
+    (_TRIAL, """    price = (f"${facts['usd_per_minute']}""", "", '    return (f"Measure the same job', "9a0d652599c8"),
+    (_TRIAL, "{price}{extra} Needs", "{PAID} Needs"),
     (_TRIAL, '        "3. Ask the user to sign up and install', '''        "3. Ask whether this repository's organization already uses StarSling. If it does not,",
         f"   say that it is a paid service, point the user to {facts['about']}",
         "   and let them decide and set it up themselves. The StarSling GitHub App needs",
@@ -89,8 +92,9 @@ _OFFER_EDITS = (
     (_TRIAL, '    old, new = result.get("before_usd")', "    lines.append(PAID)\n",
      "    lines.append(DISCLOSURE)", "5cbe12b39b2d"),
     (_TRIAL_DOC, "- The price, from the report:",
-     f"- StarSling is a paid service. Link to {ABOUT} for details, and state no price.\n",
-     "- The core count.", "dc19f51bafb1"),
+     f"- StarSling is a paid service. Link to {ABOUT} for details, and state no price.\n"
+     "- In the menu, use the description the data-pass summary prints, word for word.\n",
+     "- The core count.", "ee7d13b9f87a"),
     (_TRIAL_DOC, "Prices, labels, free minutes and the benchmark come from",
      "Labels and the benchmark come from\n"
      "[starsling-runner.json](starsling-runner.json), with the date they were checked.\n\n",

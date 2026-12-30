@@ -190,7 +190,7 @@ def side(label, start, seconds):
              "start": f"2026-01-01T0{n}:{start}:00Z"} for n in range(4)]
 result = trial.compare(side("ubuntu-24.04", "00", 600), side("starsling-ubuntu-24.04", "30", 300),
                        sys.argv[2], None)
-print("\\n".join([trial.headline(offer), *trial.offer_lines(offer),
+print("\\n".join([trial.headline(offer), trial.menu_line(offer), *trial.offer_lines(offer),
                  *trial.result_lines("test", result)]))
 """
 
