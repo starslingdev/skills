@@ -5128,6 +5128,18 @@ def _registered_log_guard(lines: list[str], text: str | None = None) -> dict[str
 # The rail names no section of the enclosing prompt: only two of the five paths
 # emit a "ceiling"/"THE MEASURED CAUSE" heading, so a pointer at one would dangle
 # on the rest.
+_OPT70_HISTORY_GUIDANCE = (
+    "- For a changed-only selector, start with blobless history (`filter: blob:none`). "
+    "Fetch the PR head and target branch, then resolve their `git merge-base`. "
+    "The blob filter does not undo a shallow checkout. "
+    "Alternatively, fetch both refs shallowly and use `git fetch --deepen=<n>` in steps. "
+    "Use unfiltered `fetch-depth: 0` only as the full-history fallback. "
+    "`fetch-depth: 1` alone can break changed-only selectors. "
+    "If the fetch or merge-base resolution ultimately fails, fail the job or run the full "
+    "suite; never select nothing."
+)
+
+
 _NO_WEAKENING_LINES = [
     "NEVER BUY SPEED BY CHECKING LESS",
     "- The commit that merges must still be verified by exactly what verifies",
@@ -6689,6 +6701,8 @@ def _build_agent_prompt(leaf: dict[str, Any] | None, pole: dict[str, Any],
         out += ["Structural cost context: This pole also matched a structural catalog "
                 "pattern; account for its job or machine movement separately.",
                 _RELOCATION_RUNNER_MINUTE_LINE, ""]
+    if any(f.get("pattern") == "OPT70" for f in structural or []):
+        out += [_OPT70_HISTORY_GUIDANCE, ""]
 
     _bi = pole.get("bimodal")
     _slow_drill = isinstance(_bi, dict) and _num(_bi.get("high_p50_s"))
@@ -6956,6 +6970,8 @@ def _build_generic_agent_prompt(pole: dict[str, Any],
             out += [*_SPLIT_JOB_CHECKLIST, ""]
     elif struct_pats:
         out += [_RELOCATION_RUNNER_MINUTE_LINE, ""]
+    if "OPT70" in struct_pats:
+        out += [_OPT70_HISTORY_GUIDANCE, ""]
     wtg = ["WHERE THE TIME GOES" + (f" (representative run {rid})" if rid else "")]
     pole_dom = str(pole.get("dominant_step") or "")
     pole_dom_d = _num(pole.get("dominant_p50_s"))
