@@ -216,11 +216,18 @@ def detect(context: CollectedRuns):
             if not observed:
                 times.append(0.0)
                 continue
-            if (len(observed) != 1 or observed[0].get("conclusion") != "success"
-                    or (job_name is not None and job_name != observed[0].get("name"))):
+            if len(observed) != 1:
                 break
-            job_name = observed[0]["name"]
-            elapsed = _saved_archive(observed[0], run, cache, context, log_budget)
+            job = observed[0]
+            if job_name is not None and job_name != job.get("name"):
+                break
+            if job.get("conclusion") == "skipped":
+                times.append(0.0)
+                continue
+            if job.get("conclusion") != "success":
+                break
+            job_name = job["name"]
+            elapsed = _saved_archive(job, run, cache, context, log_budget)
             if elapsed is None:
                 break
             times.append(elapsed)

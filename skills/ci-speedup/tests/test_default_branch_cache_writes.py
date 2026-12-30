@@ -17,7 +17,8 @@ _CACHE_VERSION = "fixture-compression-and-paths"
 
 def _replay(tmp_path: Path, monkeypatch, *, restore_only=False, seed=True,
             same_version=True, save_log=True, static_writer=True, fallback=False,
-            other_gate=False, off_gate=False, native_cleanup=False, ambiguous_cleanup=False):
+            other_gate=False, off_gate=False, native_cleanup=False, ambiguous_cleanup=False,
+            skipped_job=False):
     root = tmp_path / "cache-uploads"
     (root / "workflows").mkdir(parents=True)
     action = "actions/cache/restore" if restore_only else "actions/cache"
@@ -65,13 +66,14 @@ on:
         step_times = [(f"Run {action}@v4", 10, 20), ("Run npm test", 20, 360)]
         if not restore_only:
             step_times.append(("Post Run actions/cache@v4", 360, 420))
+        job_skipped = skipped_job and i == 1
         jobs[str(run_id)] = [{
             "id": job_id, "run_id": run_id, "name": "test", "status": "completed",
-            "conclusion": "success", "runner_group_name": "GitHub Actions",
+            "conclusion": "skipped" if job_skipped else "success", "runner_group_name": "GitHub Actions",
             "labels": ["ubuntu-latest"], "started_at": ts(0), "completed_at": ts(420),
             "steps": [{"name": name, "number": number, "status": "completed",
                        "conclusion": "success", "started_at": ts(begin), "completed_at": ts(end)}
-                      for number, (name, begin, end) in enumerate(step_times, 1)],
+                      for number, (name, begin, end) in enumerate(step_times, 1)] if not job_skipped else [],
         }]
         checks[sha] = [{"name": "test", "started_at": ts(0), "completed_at": ts(420)}]
         if other_gate or off_gate:
@@ -139,6 +141,14 @@ def test_runner_native_post_cleanup_without_a_group_proves_the_upload(tmp_path, 
     findings, _ = _replay(tmp_path, monkeypatch, native_cleanup=True)
     assert len(findings) == 1
     assert findings[0]["post_cache_upload"]["p50_seconds"] == 60.0
+
+
+def test_a_skipped_job_contributes_zero_upload_time(tmp_path, monkeypatch):
+    findings, _ = _replay(tmp_path, monkeypatch, skipped_job=True)
+    assert len(findings) == 1
+    [finding] = findings
+    assert finding["post_cache_upload"]["seconds"].count(0.0) == 1
+    assert finding["runner_min_saving"] == 6.0
 
 
 def test_the_upload_cannot_save_more_merge_time_than_the_next_required_job(tmp_path, monkeypatch):

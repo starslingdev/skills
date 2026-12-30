@@ -193,6 +193,11 @@ def _wf(n: int) -> Count:
     return lambda f: n * f.workflows
 
 
+def _pr_cache_inventory_reads(f: Facts) -> int:
+    # A save can check both its primary key and the fallback it restored.
+    return 2 * _opt131.MAX_LOG_READS if f.with_logs and f.workflows else 0
+
+
 FAMILIES: tuple[Family, ...] = (
     Family("repos/*", "core", "json", _const(1), _const(1), _const(1)),
     Family("repos/*/actions/workflows", "core", "json",
@@ -205,9 +210,9 @@ FAMILIES: tuple[Family, ...] = (
            _const(0), _const(1), _const(1)),
     Family("repos/*/actions/cache/usage", "core", "json", _const(0), _const(1), _const(1)),
     Family("repos/*/actions/runners", "core", "json", _const(0), _const(1), _const(1)),
-    Family("repos/*/actions/caches", "core", "json", _const(0), _const(1),
-           lambda f: cr._DRILL_DISTINCT_MATRICES + (
-               2 * _opt131.MAX_LOG_READS if f.with_logs else 0)),
+    Family("repos/*/actions/caches", "core", "json", _const(0),
+           lambda f: 1 + _pr_cache_inventory_reads(f),
+           lambda f: cr._DRILL_DISTINCT_MATRICES + _pr_cache_inventory_reads(f)),
     Family("repos/*/actions/workflows/*/runs", "core", "json", _wf(2),
            lambda f: _run_list_reads(f, False), lambda f: _run_list_reads(f, True)),
     # Config-era boundary: one last-change lookup per workflow with >= 2 runs.
