@@ -1,4 +1,5 @@
 """OPT70's checkout guidance keeps cheap history and fail-closed selection together."""
+import os
 from pathlib import Path
 import subprocess
 
@@ -63,9 +64,14 @@ def test_opt70_handoff_prefers_two_commits_when_eligible(leaf):
 
 
 
-def test_two_commit_diff_includes_both_rename_paths(tmp_path):
+def test_two_commit_diff_includes_both_rename_paths(tmp_path, monkeypatch):
+    global_config = tmp_path / "global.gitconfig"
+    global_config.write_text("[commit]\n    gpgsign = true\n[gpg]\n    program = false\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_config))
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
     def git(*args):
-        return subprocess.run(["git", *args], cwd=tmp_path, check=True,
+        return subprocess.run(["git", *args], cwd=tmp_path, env=env, check=True,
                               text=True, capture_output=True).stdout
 
     git("init", "-q", "-b", "main")
