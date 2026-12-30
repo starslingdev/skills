@@ -18824,6 +18824,12 @@ def check_no_rate_derived_dollars(report: str, findings_path: Path | None = None
         for offer in _TRIAL.trial_offers(data, classify=_vr_opt81_runner_class):
             allowed.update(_TRIAL.offer_lines(offer, classify=_vr_opt81_runner_class))
             allowed.add(f"> {_TRIAL.headline(offer)}")
+    if not err and _PRICING is not None:
+        allowed.update(
+            _PRICING.fork_compute_exposure_line(f, data, classify=_vr_opt81_runner_class)
+            for f in _as_list(data.get("findings"))
+            if isinstance(f, dict) and f.get("pattern") == "OPT126"
+            and isinstance(f.get("personal_fork_actions"), dict))
     hits: list[str] = []
     for line in _nonfence_markdown_lines(report):
         if line in allowed:

@@ -208,6 +208,9 @@ FAMILIES: tuple[Family, ...] = (
            _const(RULESET_DETAIL_ALLOWANCE), _const(RULESET_DETAIL_ALLOWANCE)),
     Family("repos/*/branches/*/protection/required_status_checks", "core", "json",
            _const(0), _const(1), _const(1)),
+    # OPT126 for personal forks: one permissions read and at most one branch page.
+    Family("repos/*/actions/permissions", "core", "json", _const(0), _const(1), _const(1)),
+    Family("repos/*/branches", "core", "json", _const(0), _const(1), _const(1)),
     Family("repos/*/actions/cache/usage", "core", "json", _const(0), _const(1), _const(1)),
     Family("repos/*/actions/runners", "core", "json", _const(0), _const(1), _const(1)),
     Family("repos/*/actions/caches", "core", "json", _const(0),

@@ -63,6 +63,8 @@ class CollectedRuns:
     pr_volume: Callable[[str], int | None] | None = None
     cache_entries: Callable[[str], list[dict[str, Any]]] | None = None
     seeded_cache_readers: tuple[dict[str, Any], ...] = ()
+    # Active workflows that proved personal ownership and Actions permissions.
+    personal_fork_workflows: Mapping[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def _discover() -> dict[str, Pattern]:
