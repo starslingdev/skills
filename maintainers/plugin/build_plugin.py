@@ -2,6 +2,7 @@
 """Build the StarSling plugin from the skills in this repository.
 
     python3 maintainers/plugin/build_plugin.py --target claude --out DIR
+    python3 maintainers/plugin/build_plugin.py --target claude --commit
     python3 maintainers/plugin/build_plugin.py --target openai --zip FILE
 
 One plugin holds every skill under `skills/`. The build reads a commit
@@ -13,17 +14,23 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import posixpath
 import re
 import subprocess
 import sys
 import tarfile
+import tempfile
 import zipfile
 from pathlib import Path
+
+import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 SOURCE = "maintainers/plugin/"
 TARGETS = ("claude", "openai")
+# The branch Claude's directory follows. It holds only the built plugin.
+BRANCH = "plugin"
 
 # Left out of every skill: a person who installs the plugin never runs these.
 DEV_DIRS = ("tests", "evals")
@@ -51,11 +58,17 @@ MAX_IDENTITY = 64
 
 _LINK = re.compile(r"\]\((?!https?:|#|mailto:)([^)\s]+)\)")
 _FENCE = re.compile(r"^ {0,3}(```+|~~~+).*?^ {0,3}\1", re.M | re.S)
-_CODE = re.compile(r"(`+)(?!`).+?(?<!`)\1(?!`)", re.S)
+# A code span never crosses a blank line, so one stray backtick cannot hide the
+# links in the rest of the file.
+_CODE = re.compile(r"(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)\1(?!`)", re.S)
 
 
 class BuildError(Exception):
     pass
+
+
+class Executable(bytes):
+    """A file whose executable bit is set: some skills run their scripts by path."""
 
 
 def read_commit(rev: str, repo: Path = REPO) -> dict[str, bytes]:
@@ -73,7 +86,8 @@ def read_commit(rev: str, repo: Path = REPO) -> dict[str, bytes]:
                 raise BuildError(f"{member.name} is a link; a plugin ships regular files only")
             handle = tar.extractfile(member)
             assert handle is not None
-            files[member.name] = handle.read()
+            kind = Executable if member.mode & 0o100 else bytes
+            files[member.name] = kind(handle.read())
     return files
 
 
@@ -131,11 +145,14 @@ def broken_links(tree: dict[str, bytes]) -> list[str]:
     return found
 
 
-def skill_field(text: str, name: str) -> str:
-    """A front matter value, folded to one line. Enough for name and description."""
-    front = text.split("\n---", 1)[0]
-    match = re.search(rf"^{name}:[ ]*(?:>-?|\|-?)?[ ]*(.*(?:\n[ ]+.*)*)", front, re.M)
-    return " ".join(match[1].split()) if match else ""
+def skill_header(text: str) -> dict:
+    """A SKILL.md's front matter, or {} when there is none to read."""
+    match = re.match(r"---\n(.*?)\n---\n", text, re.S)
+    try:
+        header = yaml.safe_load(match[1]) if match else None
+    except yaml.YAMLError:
+        header = None
+    return header if isinstance(header, dict) else {}
 
 
 def problems(tree: dict[str, bytes], target: str) -> list[str]:
@@ -150,11 +167,11 @@ def problems(tree: dict[str, bytes], target: str) -> list[str]:
         found.append(f"description is over {MAX_DESCRIPTION} characters")
     skills = sorted({path.split("/")[1] for path in tree if path.startswith("skills/")})
     for skill in skills:
-        text = tree.get(f"skills/{skill}/SKILL.md", b"").decode("utf-8")
-        name, description = skill_field(text, "name"), skill_field(text, "description")
+        header = skill_header(tree.get(f"skills/{skill}/SKILL.md", b"").decode("utf-8"))
+        name, description = header.get("name"), header.get("description")
         if name != skill:
             found.append(f"skills/{skill}/SKILL.md is missing or named {name!r}")
-        if not 0 < len(description) <= MAX_DESCRIPTION:
+        if not isinstance(description, str) or not 0 < len(description) <= MAX_DESCRIPTION:
             found.append(f"{skill}: description must be 1 to {MAX_DESCRIPTION} characters")
         if len(f"{manifest['name']}:{skill}") > MAX_IDENTITY:
             found.append(f"{manifest['name']}:{skill} is over {MAX_IDENTITY} characters")
@@ -185,6 +202,10 @@ def reviewer_holds(tree: dict[str, bytes]) -> list[str]:
     return held
 
 
+def _mode(data: bytes) -> int:
+    return 0o755 if isinstance(data, Executable) else 0o644
+
+
 def write_folder(tree: dict[str, bytes], out: Path) -> None:
     if out.exists() and any(out.iterdir()):
         raise BuildError(f"{out} is not empty")
@@ -192,6 +213,7 @@ def write_folder(tree: dict[str, bytes], out: Path) -> None:
         goal = out / path
         goal.parent.mkdir(parents=True, exist_ok=True)
         goal.write_bytes(data)
+        goal.chmod(_mode(data))
 
 
 def write_zip(tree: dict[str, bytes], out: Path) -> None:
@@ -200,8 +222,39 @@ def write_zip(tree: dict[str, bytes], out: Path) -> None:
         for path in sorted(tree):
             entry = zipfile.ZipInfo(path, (2020, 1, 1, 0, 0, 0))
             entry.compress_type = zipfile.ZIP_DEFLATED
-            entry.external_attr = 0o644 << 16
+            entry.external_attr = _mode(tree[path]) << 16
             archive.writestr(entry, tree[path])
+
+
+def commit_build(tree: dict[str, bytes], rev: str, repo: Path = REPO) -> str:
+    """Commit the plugin on top of origin's release branch, and return the commit.
+
+    Moves no branch and touches neither the index nor the working tree: nothing
+    is released until someone pushes the commit.
+    """
+    def git(*args: str, env: dict[str, str] | None = None, check: bool = True) -> str:
+        return subprocess.run(["git", "-C", str(repo), *args], check=check,
+                              capture_output=True, env=env).stdout.decode().strip()
+
+    version = json.loads(tree[".claude-plugin/plugin.json"])["version"]
+    # Ask the remote, so a stale local copy of the branch cannot be built on.
+    listed = git("ls-remote", "origin", f"refs/heads/{BRANCH}")
+    parent = listed.split()[0] if listed else None
+    if parent:
+        git("fetch", "--quiet", "origin", f"refs/heads/{BRANCH}")
+        live = json.loads(git("show", f"{parent}:.claude-plugin/plugin.json"))["version"]
+        if live == version:
+            raise BuildError(f"version {version} is already released; raise it in plugin.json")
+    with tempfile.TemporaryDirectory() as scratch:
+        folder = Path(scratch, "plugin")
+        write_folder(tree, folder)
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch, "index"))}
+        git("-c", "core.autocrlf=false", "-c", "core.fileMode=true",
+            f"--work-tree={folder}", "add", "--all", "--force", str(folder), env=env)
+        built = git("write-tree", env=env)
+    source = git("rev-parse", rev)
+    return git("commit-tree", built, *(["-p", parent] if parent else []),
+               "-m", f"Plugin {version}", "-m", f"Built from {source}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -211,24 +264,32 @@ def main(argv: list[str] | None = None) -> int:
     output = parser.add_mutually_exclusive_group(required=True)
     output.add_argument("--out", type=Path, help="write the plugin into this empty folder")
     output.add_argument("--zip", type=Path, help="write the plugin as a ZIP file")
+    output.add_argument("--commit", action="store_true",
+                        help=f"commit the plugin for the {BRANCH} branch, without pushing it")
     args = parser.parse_args(argv)
+    if args.commit and args.target != "claude":
+        parser.error("--commit is for the claude target")
     try:
         tree = plugin_tree(read_commit(args.rev), args.target)
         found = problems(tree, args.target)
         if found:
             raise BuildError("not built:\n  " + "\n  ".join(found))
-        if args.out:
+        if args.commit:
+            made = f"commit {commit_build(tree, args.rev)}"
+        elif args.out:
             write_folder(tree, args.out)
+            made = str(args.out)
         else:
             write_zip(tree, args.zip)
-    except BuildError as error:
+            made = str(args.zip)
+    except (BuildError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     except subprocess.CalledProcessError as error:
         print(f"error: {error.stderr.decode(errors='replace').strip()}", file=sys.stderr)
         return 1
     size = sum(map(len, tree.values())) / 1024 / 1024
-    print(f"built {args.target} plugin: {len(tree)} files, {size:.1f} MiB -> {args.out or args.zip}")
+    print(f"built {args.target} plugin: {len(tree)} files, {size:.1f} MiB -> {made}")
     if args.target == "claude":
         for line in reviewer_holds(tree):
             print(f"a reviewer will check: {line}")

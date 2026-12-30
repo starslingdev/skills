@@ -61,7 +61,7 @@ them change the answer and the third makes the install pointless:
   and let the user decide before installing.
 
 ```bash
-<ci-secure>/scripts/vendor.py --into <repo-root>
+python3 <ci-secure>/scripts/vendor.py --into <repo-root>
 ```
 
 ## What gets written
@@ -119,7 +119,7 @@ and "red on day one". Read the proof line too, and relay it:
   the vendored copy is broken everywhere; relay which, and do not assert
   a cause the output does not give. The gate is installed and
   **unproven**: say so, and tell them to re-run
-  `<repo-root>/ci-secure/scripts/vendor.py --self-test <repo-root>/ci-secure`
+  `python3 <repo-root>/ci-secure/scripts/vendor.py --self-test <repo-root>/ci-secure`
   once that is resolved. That command is theirs to re-run at any time; it
   writes nothing.
 

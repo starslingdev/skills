@@ -31,28 +31,24 @@ plugin at its root. From an up-to-date checkout of `main`:
 
 ```bash
 out="$(mktemp -d)"
+git fetch origin
 python3 maintainers/plugin/build_plugin.py --target claude --rev origin/main --out "$out"
 claude plugin validate "$out" --profile directory --strict
 ```
 
-To publish the build, replace the contents of the `plugin` branch with it:
+Then commit the build. This moves no branch and pushes nothing:
 
 ```bash
-tree="$(mktemp -d)"
-git fetch origin
-git worktree add --detach "$tree" origin/main
-git -C "$tree" switch plugin || git -C "$tree" switch --orphan plugin
-git -C "$tree" rm -rfq --ignore-unmatch .
-cp -R "$out"/. "$tree"/
-git -C "$tree" add -A
-git -C "$tree" commit -m "Plugin <version>"
-git -C "$tree" push -u origin plugin
-git worktree remove "$tree"
+python3 maintainers/plugin/build_plugin.py --target claude --rev origin/main --commit
 ```
 
-`git add -A` is safe there because the worktree holds only the build.
+It prints the new commit. Pushing that commit is the release, because the
+directory scans each new commit on `plugin`:
 
-A push to `plugin` is a release: the directory scans each new commit on it.
+```bash
+git push origin <commit>:refs/heads/plugin
+```
+
 Engine files over 256 KiB hold a version for an Anthropic reviewer, so expect a
 wait. The build prints which files those are.
 

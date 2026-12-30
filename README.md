@@ -100,7 +100,8 @@ or CI state; requests that do are routed to the GitHub CLI.
 | `sling` | StarSling account, `sling` CLI, login, and StarSling GitHub App | Queries your account through StarSling's control plane |
 
 The repository-audit skills do not send audit results or repository contents
-to StarSling. `ci-wrapped` sends StarSling only the organization and
+to StarSling. When the `sling` CLI is signed in, `ci-speedup` sends StarSling the
+repository and workflow names to look up timings. `ci-wrapped` sends StarSling only the organization and
 repository it asks about, and only when run with `--sling` and `sling` is signed in. `sling` sends the organization, repository, and run identifiers
 you ask about and stores its credential at `~/.config/sling/credentials`. See
 the full [data-handling policy](SECURITY.md).

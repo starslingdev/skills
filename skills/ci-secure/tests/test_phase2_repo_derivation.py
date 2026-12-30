@@ -30,7 +30,7 @@ def _phase2_block() -> str:
     m = re.search(r"```bash\n(.*?)```", phase2, re.S)
     assert m, "Phase 2 has no ```bash block"
     block = m.group(1)
-    assert "<ci-secure>/scripts/run.py" in block, "Phase 2 block no longer calls run.py"
+    assert "python3 <ci-secure>/scripts/run.py" in block, "Phase 2 block no longer calls run.py"
     return block
 
 
@@ -67,7 +67,7 @@ def _run_block(tmp_path: Path, shell: str, origin: str | None, gh_ok: bool,
     if origin is not None:
         subprocess.run([*git, "remote", "add", "origin", origin], check=True, env=env)
 
-    block = _phase2_block().replace("<ci-secure>/scripts/run.py", str(bin_dir / "run.py"))
+    block = _phase2_block().replace("python3 <ci-secure>/scripts/run.py", str(bin_dir / "run.py"))
     proc = subprocess.run([shell, "-c", block], cwd=repo_dir, env=env,
                           capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, f"{shell} block failed: {proc.stderr}"
@@ -256,7 +256,7 @@ def _session(tmp_path: Path, shell: str, name: str) -> list[list[str]]:
     blocks = re.findall(r"```bash\n(.*?)```", skill, re.S)
     assert len(blocks) >= 3, "expected the Phase 2, Phase 3 and Phase 4 blocks"
     for i, block in enumerate(blocks):
-        block = block.replace("<ci-secure>/scripts/", f"{bin_dir}/")
+        block = block.replace("python3 <ci-secure>/scripts/", f"{bin_dir}/")
         proc = subprocess.run([shell, "-u", "-c", block], cwd=repo_dir, env=env,
                               capture_output=True, text=True, timeout=60)
         assert proc.returncode == 0, (
