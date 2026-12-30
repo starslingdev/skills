@@ -12807,6 +12807,8 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
     if workflow_builds:
         saving = ("Saving: benchmark the replacement before crediting wall-clock or "
                   "runner-minute savings. The measured intervals are ceilings.")
+    elif pat == "OPT128":
+        saving = "The durability change is unbenchmarked. No wall-clock or runner-minute saving is credited."
     elif pat == "OPT9" and len(opt9_measure) == len(members):
         saving = ("Saving: uncredited - compiler build-state and generated-output "
                   "cache overhead can cancel the avoided work. Measure before and "
@@ -13024,6 +13026,10 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
                 "the repeated checkout/setup floor and chosen shard count were not measured"),
             *_SPLIT_JOB_CHECKLIST,
         ]
+    if pat == "OPT128":
+        from detectors.opt128_disposable_postgres_durability import POSTGRES_DURABILITY_RAILS
+
+        body.extend(POSTGRES_DURABILITY_RAILS)
     if pat == "OPT97" and _BMF_ENABLED:
         body.append(_bmf_added_cost_line(
             "moving the step to its own job",
@@ -14612,7 +14618,7 @@ def _also_noticed_block(findings: list[dict[str, Any]],
         # only from schedule/release/workflow-dispatch runs is not measured on
         # that lane, so sharing the same job name does not make its disclosure
         # redundant with the PR pole.
-        if f.get("non_pr_lane") is True:
+        if f.get("non_pr_lane") is True or f.get("disposable_postgres"):
             return False
         # Unsized by design, not valueless: legs that read different timing
         # records can drop or repeat tests, and its card carries the pin. An
@@ -14695,8 +14701,11 @@ def _also_noticed_block(findings: list[dict[str, Any]],
     # the card carries substance that a numeric ranking cannot represent.
     def _uncapped_group(group: tuple[str, list[dict[str, Any]]]) -> bool:
         pat, members = group
+        if any(m.get("selection_sized_shards") for m in members):
+            return True
         return any(m.get("non_pr_lane") is True
-                   or m.get("opt17_health_interval") or m.get("selection_sized_shards")
+                   or m.get("opt17_health_interval")
+                   or m.get("disposable_postgres")
                    or (_num(m.get("modeled_step_saving_ceiling_s")) or 0.0) > 0
                    for m in members) or pat in {"OPT82", "OPT126"} or (
             pat == "OPT32" and any(

@@ -14061,6 +14061,10 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
     has_selection_sized_shards = any(
         _as_dict(f).get("pattern") == "OPT24" and _as_dict(f).get("selection_sized_shards")
         for f in findings)
+    has_disposable_postgres = any(
+        isinstance(f, dict) and f.get("pattern") == "OPT128"
+        and isinstance(f.get("disposable_postgres"), dict) and not f.get("advisory")
+        for f in findings)
     if not appendix:
         if has_selection_sized_shards:
             return Check(name, False, "OPT24 hides the selection-sized shard estimate")
@@ -14070,6 +14074,8 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
                          "appearing in 'Also noticed'")
         if any(_as_dict(f).get("opt17_health_interval") for f in findings):
             return Check(name, False, "OPT17 hides the unbenchmarked health interval")
+        if has_disposable_postgres:
+            return Check(name, False, "OPT128 hides the unbenchmarked Postgres observation")
         return Check(name, True, "no 'Also noticed' appendix", skipped=True)
     # Per appendix pattern block, the (wf_base, job_base) keys its `**Where:**` line discloses.
     block_keys: dict[str, set[tuple[str, str]]] = {}
@@ -14092,7 +14098,7 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
         return Check(name, False,
                      "an unmeasured path-filter finding vanished instead of appearing "
                      "in 'Also noticed'")
-    if not pole_jobs and not has_selection_sized_shards and not any(
+    if not pole_jobs and not (has_selection_sized_shards or has_disposable_postgres) and not any(
             _as_dict(f).get("pattern") == "OPT115" or _as_dict(f).get("opt17_health_interval")
             for f in findings):
         return Check(name, True, "no drilled poles", skipped=True)
@@ -14123,6 +14129,12 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
                         f"{workers} unchanged workers.")
             if expected not in block:
                 return Check(name, False, "OPT115 omits its modeled step ceiling or worker count")
+            continue
+        if pat == "OPT128" and isinstance(f.get("disposable_postgres"), dict):
+            if f.get("wall_clock_p50_s") is not None or f.get("runner_min_saving") is not None:
+                return Check(name, False, "OPT128 credits an unbenchmarked durability change")
+            if pat not in block_keys:
+                return Check(name, False, "OPT128 hides the unbenchmarked Postgres observation")
             continue
         if pat == "OPT17" and isinstance(f.get("opt17_health_interval"), dict):
             if (f.get("wall_clock_p50_s") is not None
