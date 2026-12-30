@@ -235,6 +235,58 @@ def test_automatic_cohort_is_sample_one_and_cost_prints_before_rerun(tmp_path):
         if isinstance(event, tuple) and "runner-minutes" in event[1])
 
 
+def test_verified_gating_job_offers_warning_budget_without_queue_time(tmp_path):
+    path = ".github/workflows/ci.yml"
+    workflow = f"{path}:pull_request"
+
+    def sample(sha, attempt, end):
+        data = _cohort(sha, sha, attempt=attempt)
+        data.update(workflows=[workflow], expected_workflows=[workflow])
+        data["jobs"] = [{**_job(sha, attempt, end), "workflow": workflow}]
+        return data
+
+    baseline = [sample(sha, 1, end) for sha, end in (("old-1", 40), ("old-2", 44))]
+    artifact = {
+        "verification_baseline": baseline,
+        "required_checks": ["test"],
+        "pr_critical_path": {
+            "poles": [{"check": "test", "job": "test", "workflow_file": path}],
+        },
+    }
+    baseline_path = tmp_path / "base.json"
+    baseline_path.write_text(json.dumps(artifact), encoding="utf-8")
+
+    client = FakeClient()
+    client.initial = sample("fix", 1, 20)
+    client.rerun_cohort = lambda *args, **kwargs: sample("fix", 2, 22)
+    first = _invoke(tmp_path, client)
+    assert first["verdict"]["verified_saving"] > 0
+    prompt = first.get("job_time_budget_prompt", "")
+    assert "19.0 s" in prompt
+    assert "2 completed" in prompt
+    assert "exclude queue time" in prompt
+    assert "warning by default" in prompt
+    assert "margin the user chooses" in prompt
+    assert "false-alarm rate" in prompt
+    assert any(event == ("emit", prompt) for event in client.events)
+    assert "19.0 s" in _invoke(tmp_path, client)["job_time_budget_prompt"]
+
+    # A positive cohort verdict alone does not tell us which jobs gate merging.
+    artifact["required_checks"] = None
+    baseline_path.write_text(json.dumps(artifact), encoding="utf-8")
+    assert "job_time_budget_prompt" not in _invoke(tmp_path, client)
+
+    # Shorter queues make the cohorts finish sooner, but the job itself is as slow.
+    artifact["required_checks"] = ["test"]
+    for cohort, start in zip(baseline, (21, 25)):
+        job = cohort["jobs"][0]
+        job["started_at"] = job["steps"][0]["started_at"] = f"2026-11-08T00:00:{start:02d}Z"
+    baseline_path.write_text(json.dumps(artifact), encoding="utf-8")
+    queue_only = _invoke(tmp_path, client)
+    assert queue_only["verdict"]["verified_saving"] > 0
+    assert "job_time_budget_prompt" not in queue_only
+
+
 def test_repeat_invocation_reuses_verdict_without_duplicate_rerun(tmp_path):
     client = FakeClient()
     first = _invoke(tmp_path, client)

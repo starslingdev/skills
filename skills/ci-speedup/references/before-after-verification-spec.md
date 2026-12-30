@@ -504,6 +504,15 @@ so plainly instead of quoting a clean number — e.g. *"the branch also added a 
 so this timing change and that extra work can't be separated"* rather than any
 claim that the fix is worth at least the measured delta.
 
+### Optional time budget after a verified speedup
+
+A positive, cleanly attributed result can offer a warning-first budget for a
+confirmed gating job. Its duration is the median from start to completion
+across the completed after cohorts, excluding queue time. The same job must
+have completed and sped up in the comparison. Select a margin with the user
+and keep the check advisory until its false-alarm rate is known. The prompt
+proposes a change for the user to approve and makes no repository writes.
+
 ### Optional waterfall for a PR description
 
 Use `python3 scripts/pr_waterfall.py windows.json` on recorded cohorts, or add
