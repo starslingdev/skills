@@ -93,7 +93,7 @@ or CI state; requests that do are routed to the GitHub CLI.
 
 | Skill | Requirements | Network and data handling |
 |---|---|---|
-| <code>ci&#8209;speedup</code> | Python 3.9+, PyYAML, authenticated `gh` | Reads GitHub run history through the GitHub API |
+| <code>ci&#8209;speedup</code> | Python 3.9+, PyYAML, authenticated `gh` | Reads GitHub run history through the GitHub API. With a signed-in `sling` CLI, also asks StarSling for the repository's timings |
 | <code>ci&#8209;score</code> | Python 3.9+, PyYAML | Fully offline |
 | <code>ci&#8209;secure</code> | Python 3.9+, PyYAML; `gh` optional | Runs locally; `gh` enables nine additional checks |
 | <code>ci&#8209;wrapped</code> | Python 3.10+, authenticated `gh` | Reads GitHub run and PR history through the GitHub API; writes one HTML page on your machine. With `--sling` and a signed-in `sling` CLI, also asks StarSling for the repo's StarSling-runner counts |
@@ -379,6 +379,9 @@ the `skills` CLI never copies it into an installation:
 - [`maintainers/ci-secure/`](maintainers/ci-secure/) — disclosure policy and
   enforcement for scans of third-party repositories; see its [maintainer
   guide](maintainers/ci-secure/MAINTAINERS.md).
+- [`maintainers/plugin/`](maintainers/plugin/) — packages the skills as one
+  plugin for the Claude and OpenAI plugin directories; see its [release
+  guide](maintainers/plugin/RELEASING.md).
 - [`maintainers/skills-registry-security/`](maintainers/skills-registry-security/)
   — triage for registry security-audit failures; see its
   [README](maintainers/skills-registry-security/README.md).

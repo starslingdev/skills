@@ -36,11 +36,13 @@ also checks for a newer release about once a day and updates itself; set
   "Save the full report"; it is an untracked, generated file you can gitignore
   or delete. If you ask the skill to implement a fix, you review the change
   before anything is committed.
-- **No telemetry — nothing is sent to StarSling.** The skill reports no run data,
-  finding, or metric anywhere. Data leaves your machine in exactly two ways, both
-  of them yours: the read-only `gh` calls to GitHub, and — only when a drilled
-  pole matches no catalog detector — the job-log excerpt your own agent reads to
-  write the gap-fill analysis. Nothing else is transmitted.
+- **No telemetry.** The skill reports no run data, finding, or metric anywhere.
+  Data leaves your machine in three ways: the read-only `gh` calls to GitHub;
+  the job-log excerpt your own agent reads to write the gap-fill analysis, only
+  when a drilled pole matches no catalog detector; and, only when the `sling`
+  CLI is installed and signed in, read-only `sling` calls that send StarSling
+  the repository and workflow names to look up timings it already holds. Set
+  `CI_SPEEDUP_TIMING_SOURCE=gh` to turn the `sling` calls off.
 
 ### Log data handling
 
