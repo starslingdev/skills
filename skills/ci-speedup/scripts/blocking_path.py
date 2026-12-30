@@ -13025,6 +13025,10 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
         from detectors.opt130_playwright_ui_login import LOGIN_REUSE_RAILS
 
         body.extend(LOGIN_REUSE_RAILS)
+    if pat == "OPT132":
+        from detectors.opt132_workspace_publish import PUBLISH_RAILS
+
+        body.extend(PUBLISH_RAILS)
     body += [saving, "",
              "Read the catalog entry (background, fix recipe, and guardrail):",
              f"  {url}", ""]

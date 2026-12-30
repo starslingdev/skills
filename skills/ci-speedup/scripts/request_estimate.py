@@ -33,6 +33,7 @@ import collect_runs as cr
 from detectors import opt13_repeated_builds as _opt13
 from detectors import opt125_queue_tested_main_rerun as _opt125
 from detectors import opt131_pr_cache_uploads as _opt131
+from detectors import opt132_workspace_publish as _opt132
 from github_bulk_reads import BULK_BATCH_SIZE, MAX_BATCHES_PER_SURFACE
 from pr_sample_contract import (
     PR_SAMPLE_CANDIDATE_PAGE_CAP,
@@ -169,6 +170,7 @@ def _log_reads(f: Facts, every: bool) -> int:
         total += w * _CACHE_EVIDENCE_CAP                 # cache-finding evidence
         total += w * _opt13._OPT13_CACHE_PROOF_LOG_CAP  # OPT13 repeated-build cache proof
         total += _opt131.MAX_LOG_READS  # OPT131 PR upload scope
+        total += _opt132.MAX_LOG_READS  # OPT132 upstream publish logs
     return total
 
 

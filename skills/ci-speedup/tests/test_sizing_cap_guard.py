@@ -551,6 +551,8 @@ _MEASURED_EXEMPT = {
     # OPT130 reports observed login setup time only. Both timed and untimed cases
     # in test_playwright_repeated_ui_login.py require both savings axes to be None.
     "OPT130",
+    # OPT132 reports observed publish work. The collected fixture pins savings to None.
+    "OPT132",
 }  # queue/advisory/bill-only
 
 
