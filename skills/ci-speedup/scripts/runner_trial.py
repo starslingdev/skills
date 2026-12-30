@@ -17,6 +17,7 @@ and promises no speedup for the user's job.
 from __future__ import annotations
 
 import argparse
+import base64
 from decimal import Decimal
 from functools import lru_cache
 import json
@@ -28,7 +29,12 @@ import statistics
 import subprocess
 import sys
 from typing import Any
+from urllib.parse import quote
 import zlib
+
+# `python -I` and `-P` leave the script's own folder off the path.
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from log_level import configure_logging
 from runner_pricing import RunnerClassifier, hosted_job, quote_job, runner_rate
@@ -50,6 +56,9 @@ MIN_TRIAL_RUNS = 3
 # unremarkable name is caught by the trial prompt, which reads the workflow.
 _SHIPS_RE = re.compile(
     r"(?<![a-z0-9])(release[sd]?|publish(ing)?|deploy(s|ment)?)(?![a-z0-9])", re.I)
+
+# The line the first trial commit adds and the second removes.
+TRIAL_COMMENT = "# StarSling trial"
 
 DISCLOSURE = "StarSling makes this skill and sells this runner."
 UNMEASURED = ("Nobody has run this job on StarSling yet, so its speedup is unknown "
@@ -103,9 +112,9 @@ def _runs_elsewhere(doc: dict, workflow: str, names: set[str],
 
 
 def starsling_can_run(label: str, doc: dict) -> bool:
-    """x64 Ubuntu 24.04 or 26.04, in a repository an organization owns."""
+    """x64 Ubuntu 24.04 or 26.04, in a repository known to belong to an organization."""
     return (label.lower() in runner_facts()["label_for"]
-            and doc.get("repo_owner_type") != "User")
+            and doc.get("repo_owner_type") == "Organization")
 
 
 def trial_offer(pole: dict, doc: dict, *,
@@ -230,18 +239,20 @@ def prompt_lines(offer: dict) -> list[str]:
         "   an account or an organization for them. If they cannot get it approved, stop here",
         "   and go back to the report's other fixes.",
         "4. Branch from the default branch and prepare two commits, both only in this file:",
-        "   BEFORE adds a comment line above this job's runs-on.",
-        f"   AFTER removes that comment and changes this job's runs-on to {new}.",
-        "   Keep every step. If runs-on comes from a matrix or a reusable workflow, change",
-        "   only this job's value. If that renames the job, tell the user: a required check",
-        "   under the old name would stop reporting.",
+        f"   BEFORE adds the comment line \"{TRIAL_COMMENT}\" above this job's runs-on.",
+        "   If runs-on spans several lines, BEFORE also puts it on one line.",
+        f"   AFTER removes that comment and changes only that runs-on line, to {new}.",
+        "   Keep every step, name and matrix value. If runs-on is an expression, such as a",
+        "   matrix value, extend it so that only this job gets the new label.",
         "5. Show the user the change and what it will use, and ask before pushing anything:",
         f"   {runs} successful runs of this job on each side (1 warm-up, {MIN_TRIAL_RUNS} "
         "measured). Each push",
         "   also starts the pull request's other checks, and each rerun also reruns the jobs",
         "   that need this one.",
-        "6. Push BEFORE, open a draft pull request, and rerun this job, one at a time, until it",
-        f"   has {runs} successful runs. Then push AFTER and do the same.",
+        "6. Push BEFORE and open a draft pull request. Once its run has started, push AFTER, so",
+        "   the default branch has no time to change in between. Then rerun this job in both",
+        f"   runs, one at a time, until each has {runs} successful runs. If BEFORE was cancelled",
+        "   by the second push, rerun it too.",
         "   gh run view RUN_ID --json jobs --jq '.jobs[] | {name, databaseId}'",
         "   gh run rerun RUN_ID --job DATABASE_ID   (read the id again before each rerun)",
         "   If the job fails on StarSling, stop, show the error, and offer to undo the trial.",
@@ -253,8 +264,7 @@ def prompt_lines(offer: dict) -> list[str]:
         "   python3 SKILL_DIR/scripts/runner_trial.py --repo OWNER/REPO \\",
         f"     --job={shlex.quote(job)} \\",
         "     --before-run RUN_ID --after-run RUN_ID",
-        "   Add --after-job=NAME if the change renamed the job. If the default branch gained",
-        "   commits between the two pushes, say so: AFTER may have tested them too.",
+        "   It gives no verdict if anything but that line changed between the two runs.",
         "8. Ask whether to keep it (make the pull request ready) or undo it (close the pull",
         "   request and delete the branch). Recommend undoing it unless the script says faster.",
     ]
@@ -288,7 +298,7 @@ def offer_lines(offer: dict, *, classify: RunnerClassifier | None = None) -> lis
 
 # ---- Comparing a finished trial -------------------------------------------------
 
-def _gh(endpoint: str) -> dict:
+def _gh(endpoint: str) -> Any:
     result = subprocess.run(["gh", "api", endpoint], capture_output=True, text=True, timeout=60)
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or f"gh api failed for {endpoint}")
@@ -317,8 +327,8 @@ def attempts(repo: str, run_id: int, job: str, *, fetch=_gh) -> list[dict]:
                         rows.setdefault(start, {
                             "start": start, "seconds": _elapsed(start, end),
                             "ok": row["conclusion"] == "success",
-                            "origin": (run.get("event"), run.get("head_branch")),
-                            "sha": run.get("head_sha"),
+                            "origin": (run.get("path"), run.get("head_branch"), run.get("event")),
+                            "sha": run.get("head_sha"), "created": run.get("created_at"),
                             "label": " ".join(sorted(row.get("labels") or [])),
                             "github_hosted": hosted_job(row),
                             "steps": _opt81_executed_steps(row)})
@@ -337,17 +347,57 @@ def _elapsed(start: str, end: str) -> float:
     return (parse(end) - parse(start)).total_seconds()
 
 
-def changed_files(repo: str, before: list[dict], after: list[dict], *, fetch=_gh) -> list[str]:
-    """What differs between the two runs' commits."""
-    if not before or not after or before[0]["sha"] == after[0]["sha"]:
-        return []
-    diff = fetch(f"repos/{repo}/compare/{before[0]['sha']}...{after[0]['sha']}")
-    return [str(row.get("filename")) for row in diff.get("files") or []]
+_RUNS_ON_RE = re.compile(r"(\s*(?:- )?)runs-on:\s*\S")
+
+
+def workload_change(repo: str, before: dict, after: dict, *, fetch=_gh) -> str | None:
+    """Why the two runs may have tested different work, or None when the only
+    difference is one `runs-on` line. Takes any row of each run."""
+    if before["origin"] != after["origin"]:
+        return "the two runs are not from the same workflow, branch and event"
+    if before["sha"] != after["sha"]:
+        diff = fetch(f"repos/{repo}/compare/{before['sha']}...{after['sha']}")
+        files = diff.get("files") or []
+        if (diff.get("status") != "ahead" or len(files) != 1
+                or files[0].get("status") != "modified"
+                or not str(files[0].get("filename")).startswith(".github/workflows/")):
+            names = [str(row.get("filename")) for row in files]
+            return ("more changed between the two commits than one workflow file"
+                    + (f" ({', '.join(_plain(name) for name in names[:3])})" if names else ""))
+        path = quote(files[0]["filename"])
+        old, new = (_trial_text(fetch(f"repos/{repo}/contents/{path}?ref={row['sha']}"))
+                    for row in (before, after))
+        moved = [pair for pair in zip(old, new) if pair[0] != pair[1]]
+        if len(old) != len(new) or len(moved) != 1:
+            return "the workflow file changed in more than one line"
+        kept = [_RUNS_ON_RE.match(line) for line in moved[0]]
+        if not all(kept) or kept[0][1] != kept[1][1]:
+            return "the line that changed in the workflow file is not `runs-on`"
+    if before["origin"][2] == "pull_request" and _base_moved(repo, before, after, fetch):
+        # A pull request run tests the branch merged with the default branch.
+        return "the default branch changed between the two runs, or that could not be checked"
+    return None
+
+
+def _trial_text(content: dict) -> list[str]:
+    text = base64.b64decode(content.get("content") or "").decode("utf-8")
+    return [line.rstrip() for line in text.splitlines() if line.strip() != TRIAL_COMMENT]
+
+
+def _base_moved(repo: str, before: dict, after: dict, fetch) -> bool:
+    branch = quote(str(fetch(f"repos/{repo}").get("default_branch") or ""))
+    first, last = sorted((before["created"], after["created"]))
+    pushes = [str(row.get("timestamp") or "") for row in
+              fetch(f"repos/{repo}/activity?ref=refs/heads/{branch}&per_page=100")]
+    # Newest first. A full page that ends after the first run hides what came before it.
+    return (any(first <= when <= last for when in pushes)
+            or len(pushes) >= 100 and min(pushes) > first)
 
 
 def compare(before: list[dict], after: list[dict], visibility: str,
-            changed: list[str] | None = None) -> dict[str, Any]:
-    """`faster` or `slower` only when the two ranges do not overlap."""
+            changed: str | None) -> dict[str, Any]:
+    """`faster` or `slower` only when the two ranges do not overlap. `changed` is
+    `workload_change`'s answer: any reason in it rules out a verdict."""
     from collect_runs import _opt81_runner_class as classify
 
     failed = [sum(not row["ok"] for row in side) for side in (before, after)]
@@ -357,13 +407,8 @@ def compare(before: list[dict], after: list[dict], visibility: str,
         return {"verdict": "not enough runs", "failed": failed,
                 "reason": (f"{len(before)} before and {len(after)} after, not counting each "
                            f"side's warm-up; {MIN_TRIAL_RUNS} of each are needed")}
-    if len({row["origin"] for row in before + after}) != 1:
-        return {"verdict": "not comparable", "failed": failed,
-                "reason": "the two runs are not from the same branch and event"}
-    other = [name for name in changed or [] if not name.startswith(".github/")]
-    if other:
-        return {"verdict": "not comparable", "failed": failed,
-                "reason": f"the code changed too ({_plain(other[0])})"}
+    if changed:
+        return {"verdict": "not comparable", "failed": failed, "reason": changed}
     before_labels, after_labels = ({row["label"] for row in side} for side in (before, after))
     if len(before_labels) != 1 or len(after_labels) != 1:
         return {"verdict": "not comparable", "failed": failed,
@@ -381,7 +426,8 @@ def compare(before: list[dict], after: list[dict], visibility: str,
     b, a = ([row["seconds"] for row in side] for side in (before, after))
     verdict = ("faster" if max(a) < min(b) else "slower" if min(a) > max(b)
                else "no clear difference")
-    out = {"verdict": verdict, "before": b, "after": a, "warmup_s": warmup[0]["seconds"], "failed": failed,
+    out = {"verdict": verdict, "before": b, "after": a, "warmup_s": warmup[0]["seconds"],
+           "failed": failed,
            "before_label": before[0]["label"], "after_label": after[0]["label"]}
     old = quote_job(before[0]["label"], visibility, statistics.median(b),
                     github_hosted=before[0]["github_hosted"], classify=classify)
@@ -430,7 +476,6 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compare one job before and on StarSling.")
     parser.add_argument("--repo", required=True, help="owner/repo")
     parser.add_argument("--job", required=True, help="the job's name as GitHub shows it")
-    parser.add_argument("--after-job", help="its name on StarSling, if the change renamed it")
     parser.add_argument("--before-run", required=True, type=int)
     parser.add_argument("--after-run", required=True, type=int)
     args = parser.parse_args(argv)
@@ -441,8 +486,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         visibility = _derive_repo_visibility(_gh(f"repos/{args.repo}")) or ""
         before = attempts(args.repo, args.before_run, args.job)
-        after = attempts(args.repo, args.after_run, args.after_job or args.job)
-        changed = changed_files(args.repo, before, after)
+        after = attempts(args.repo, args.after_run, args.job)
+        changed = (workload_change(args.repo, before[0], after[0])
+                   if before and after else None)
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         print(f"Could not read the trial runs: {exc}", file=sys.stderr)
         return 1

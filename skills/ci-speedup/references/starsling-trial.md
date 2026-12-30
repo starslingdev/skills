@@ -18,8 +18,8 @@ gates the merge. All of these must hold:
 - No name (job, check or workflow file) says it releases, publishes or deploys, and
   the job was not seen on StarSling or on a self-hosted runner group.
 - The report could tie the check to a required one, where required checks are known.
-- The repository does not belong to a personal account. StarSling runs jobs for
-  GitHub organizations only.
+- GitHub reports that an organization owns the repository. StarSling runs jobs for
+  organizations only, so an unknown owner gets no suggestion.
 
 Every qualifying check the report shows gets a card. The Bottom line names the first
 one that commonly holds up a merge.
@@ -69,8 +69,9 @@ The report's prompt has the steps. The points that matter most:
 `scripts/runner_trial.py --repo OWNER/REPO --job "JOB NAME" --before-run ID --after-run ID`
 reads both runs through `gh`, read-only, and prints the comparison. It leaves out
 each side's first run as a warm-up and needs 3 more successful runs a side. It
-refuses to compare runs from different branches or events, runs with different
-steps, or commits that differ outside `.github/`. It also prints how many runs
+gives no verdict when anything but the runner may differ: another workflow, branch
+or event, different steps, a change beyond one `runs-on` line and the trial's own
+comment, or a default branch that moved between the two runs. It also prints how many runs
 failed on each side; repeat that count.
 
 It says "faster" or "slower" only when the two ranges do not overlap. Otherwise it

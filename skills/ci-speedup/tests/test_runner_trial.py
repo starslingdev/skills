@@ -1,6 +1,7 @@
 """The StarSling trial: where it is suggested, what it says, how its result is read."""
 from __future__ import annotations
 
+import base64
 import copy
 from decimal import Decimal
 import json
@@ -84,8 +85,9 @@ def test_build_and_test_steps_add_up():
     assert offer["compute_share"] == 0.52
 
 
-def test_an_unknown_owner_type_still_gets_the_suggestion():
-    assert len(rt.trial_offers(_doc(repo_owner_type=None))) == 1
+@pytest.mark.parametrize("owner", [None, "", "Enterprise", "User"])
+def test_only_a_confirmed_organization_gets_the_suggestion(owner):
+    assert rt.trial_offers(_doc(repo_owner_type=owner)) == []
 
 
 # ---- What it says ----------------------------------------------------------------
@@ -294,7 +296,7 @@ def test_a_self_hosted_runner_with_a_github_label_is_left_alone(monkeypatch, gro
 
 def _rows(seconds, label, steps=("Checkout", "Run tests"), hosted=True):
     return [{"start": f"t{i}", "seconds": float(s), "label": label, "steps": list(steps),
-             "github_hosted": hosted, "ok": True, "sha": label, "origin": ("pull_request", "trial")}
+             "github_hosted": hosted, "ok": True}
             for i, s in enumerate(seconds)]
 
 
@@ -314,11 +316,11 @@ def _after(seconds, **kw):
     ([300, 610, 620, 630], "no clear difference"),
 ])
 def test_the_verdict_needs_separate_ranges_and_ignores_the_warm_up(after, verdict):
-    assert rt.compare(_BEFORE, _after(after), "private")["verdict"] == verdict
+    assert rt.compare(_BEFORE, _after(after), "private", None)["verdict"] == verdict
 
 
 def test_the_result_states_both_costs():
-    result = rt.compare(_BEFORE, _after([900, 300, 310, 290]), "private")
+    result = rt.compare(_BEFORE, _after([900, 300, 310, 290]), "private", None)
     assert result["before_usd"] == Decimal("0.060") and result["after_usd"] == Decimal("0.04")
     text = "\n".join(rt.result_lines("test", result))
     assert text.startswith("test ran faster on StarSling: 5m 00s, down from 10m 00s.")
@@ -326,7 +328,7 @@ def test_the_result_states_both_costs():
 
 
 def test_a_slower_result_says_so_first():
-    result = rt.compare(_BEFORE, _after([300, 700, 710, 690]), "public")
+    result = rt.compare(_BEFORE, _after([300, 700, 710, 690]), "public", None)
     lines = rt.result_lines("test", result)
     assert lines[0].startswith("test ran slower on StarSling")
     assert any("free for public repositories" in line for line in lines)
@@ -342,7 +344,7 @@ def test_a_slower_result_says_so_first():
     (_BEFORE[:3] + _rows([5], "ubuntu-24.04"), _after([1, 2, 3, 4]), "not comparable"),
 ])
 def test_an_unfair_or_short_trial_gives_no_verdict(before, after, verdict):
-    result = rt.compare(before, after, "private")
+    result = rt.compare(before, after, "private", None)
     assert result["verdict"] == verdict
     assert verdict in rt.result_lines("test", result)[0]
 
@@ -350,28 +352,79 @@ def test_an_unfair_or_short_trial_gives_no_verdict(before, after, verdict):
 def test_failed_runs_are_counted_out_loud_and_never_timed():
     after = _after([900, 300, 1, 310, 290])
     after[2]["ok"] = False
-    result = rt.compare(_BEFORE, after, "private")
+    result = rt.compare(_BEFORE, after, "private", None)
     assert result["verdict"] == "faster" and result["after"] == [300.0, 310.0, 290.0]
     assert "Failed runs, not timed: 0 before, 1 on StarSling." in rt.result_lines("test", result)
 
 
-def test_runs_that_tested_different_code_are_not_compared():
-    after = _after([900, 300, 310, 290])
-    assert rt.compare(_BEFORE, after, "private", [".github/workflows/ci.yml"])["verdict"] == "faster"
-    changed = rt.compare(_BEFORE, after, "private", [".github/workflows/ci.yml", "src/a.py"])
-    assert changed["verdict"] == "not comparable" and "src/a.py" in changed["reason"]
-    other = [{**row, "origin": ("push", "main")} for row in after]
-    assert rt.compare(_BEFORE, other, "private")["verdict"] == "not comparable"
-    calls = []
-    files = rt.changed_files("o/r", _BEFORE, after, fetch=lambda e: calls.append(e) or {
-        "files": [{"filename": "src/a.py"}]})
-    assert files == ["src/a.py"]
-    assert calls == ["repos/o/r/compare/ubuntu-latest...starsling-ubuntu-26.04"]
+_YAML = """jobs:
+  test:
+    # StarSling trial
+    runs-on: ubuntu-latest
+    steps:
+      - run: .github/scripts/run-tests.sh
+"""
+_MOVED = _YAML.replace("    # StarSling trial\n", "").replace("ubuntu-latest", "starsling-ubuntu-26.04")
+_RUN = {"origin": (_CI, "trial", "pull_request"), "sha": "aaa", "created": "2026-12-30T10:00:00Z"}
+_NEXT = {**_RUN, "sha": "bbb", "created": "2026-12-30T10:02:00Z"}
+
+
+def _change(before=_RUN, after=_NEXT, old=_YAML, new=_MOVED, status="ahead",
+            files=((_CI, "modified"),), pushes=("2026-12-30T09:00:00Z",)):
+    def fetch(endpoint):
+        if "/compare/aaa...bbb" in endpoint:
+            return {"status": status,
+                    "files": [{"filename": name, "status": kind} for name, kind in files]}
+        if "/contents/" in endpoint:
+            text = old if endpoint.endswith("ref=aaa") else new
+            return {"content": base64.b64encode(text.encode()).decode()}
+        if "/activity?ref=refs/heads/main&" in endpoint:
+            return [{"timestamp": when} for when in pushes]
+        assert endpoint == "repos/o/r"
+        return {"default_branch": "main"}
+    return rt.workload_change("o/r", before, after, fetch=fetch)
+
+
+def test_a_trial_that_moves_only_the_runner_is_compared():
+    assert _change() is None
+    matrix = "    runs-on: ${{ matrix.os }}"
+    moved = "    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'starsling-ubuntu-26.04' || matrix.os }}"
+    assert _change(old=f"# StarSling trial\n{matrix}\n", new=f"{moved}\n") is None
+
+
+@pytest.mark.parametrize("kw,reason", [
+    ({"files": ((_CI, "modified"), (".github/scripts/run-tests.sh", "modified"))}, "run-tests.sh"),
+    ({"files": ((".github/scripts/run-tests.sh", "modified"),)}, "run-tests.sh"),
+    ({"files": ((_CI, "modified"), ("src/a.py", "modified"))}, "src/a.py"),
+    ({"files": ((_CI, "renamed"),)}, "one workflow file"),
+    ({"files": ()}, "one workflow file"),
+    ({"status": "diverged"}, "one workflow file"),
+    ({"new": _MOVED.replace("run-tests.sh", "run-tests.sh --fast")}, "more than one line"),
+    ({"new": _MOVED + "    timeout-minutes: 5\n"}, "more than one line"),
+    ({"new": _YAML.replace("run-tests.sh", "run-tests.sh --fast")}, "is not `runs-on`"),
+    ({"new": _MOVED.replace("    runs-on", "      runs-on")}, "is not `runs-on`"),
+    ({"after": {**_NEXT, "origin": (_CI, "trial", "push")}}, "same workflow"),
+    ({"after": {**_NEXT, "origin": (".github/workflows/x.yml", "trial", "pull_request")}},
+     "same workflow"),
+    ({"pushes": ("2026-12-30T10:01:00Z", "2026-12-30T09:00:00Z")}, "default branch changed"),
+    ({"pushes": ("2026-12-30T11:00:00Z",) * 100}, "default branch changed"),
+])
+def test_any_other_difference_rules_out_a_verdict(kw, reason):
+    changed = _change(**kw)
+    assert reason in changed
+    result = rt.compare(_BEFORE, _after([900, 300, 310, 290]), "private", changed)
+    assert result["verdict"] == "not comparable" and reason in rt.result_lines("test", result)[0]
+
+
+def test_a_push_run_does_not_depend_on_the_default_branch():
+    push = (_CI, "trial", "push")
+    assert _change({**_RUN, "origin": push}, {**_NEXT, "origin": push},
+                   pushes=("2026-12-30T10:01:00Z",)) is None
 
 
 def test_different_steps_are_named():
     result = rt.compare(_BEFORE, _after([1, 2, 3, 4], steps=("Checkout", "Run tests", "Install")),
-                        "private")
+                        "private", None)
     assert "(Install)" in result["reason"]
 
 
@@ -390,12 +443,14 @@ def test_attempts_count_each_real_run_once():
         calls.append(endpoint)
         m = re.search(r"attempts/(\d+)/jobs", endpoint)
         return {"jobs": pages[int(m[1])]} if m else {
-            "run_attempt": 4, "event": "pull_request", "head_branch": "trial", "head_sha": "abc"}
+            "run_attempt": 4, "event": "pull_request", "head_branch": "trial", "head_sha": "abc",
+            "path": _CI, "created_at": "2026-12-01T00:00:00Z"}
 
     rows = rt.attempts("o/r", 7, "test", fetch=fetch)
     assert [row["seconds"] for row in rows] == [600.0, 660.0, 540.0]
     assert [row["ok"] for row in rows] == [True, False, True]
-    assert {(row["origin"], row["sha"]) for row in rows} == {(("pull_request", "trial"), "abc")}
+    assert {(row["origin"], row["sha"], row["created"]) for row in rows} == {
+        ((_CI, "trial", "pull_request"), "abc", "2026-12-01T00:00:00Z")}
     assert all(row["github_hosted"] for row in rows) and len(calls) == 5
 
 

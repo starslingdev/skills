@@ -1576,7 +1576,7 @@ class _Opt81Client:
                 return None
             return {"content": base64.b64encode(self.yaml.encode()).decode()}
         if endpoint == "repos/o/r":
-            return {"default_branch": "main"}
+            return {"default_branch": "main", "owner": {"type": "Organization"}}
         return None
 
     def text(self, endpoint, allow_missing=False):
