@@ -28,7 +28,7 @@ jobs:
 
 def _audit(tmp_path, monkeypatch, *, fork=True, owner="User", permissions=True,
            workflow=_SCHEDULE_MATRIX, history=False, visibility="private",
-           active=True, branches=()):
+           active=True, branches=(), extra_workflow=None):
     root = tmp_path / "fork"
     shutil.copytree(fixtures.FIXTURE_ROOT / "serial-chain", root)
     (root / "workflows/nightly.yml").write_text(workflow, encoding="utf-8")
@@ -45,6 +45,10 @@ def _audit(tmp_path, monkeypatch, *, fork=True, owner="User", permissions=True,
     recorded["workflows"].append({"id": 202, "path": _WORKFLOW, "runs": [run] if history else []})
     if history:
         recorded["jobs"]["2001"] = [job]
+    if extra_workflow is not None:
+        (root / "workflows/second.yml").write_text(extra_workflow, encoding="utf-8")
+        recorded["workflows"].append(
+            {"id": 203, "path": ".github/workflows/second.yml", "runs": []})
     responses.write_text(json.dumps(recorded), encoding="utf-8")
     permissions_reads = []
 
@@ -146,3 +150,30 @@ def test_qualifying_configurations_require_positive_signals(
     findings, report, _, _ = _audit(tmp_path, monkeypatch, workflow=workflow, branches=branches)
     assert bool(findings) is present
     assert ("OPT126" in report) is present
+
+
+@pytest.mark.parametrize("workflow,signal", [
+    ("on: [workflow_dispatch]\njobs:\n  check:\n    runs-on: windows-latest\n"
+     "    strategy: {matrix: {os: [a, b], exclude: [{os: a}]}}\n"
+     "    steps: [{run: make test}]",
+     "macOS, Windows, or larger-runner jobs"),
+    ("on: {push: {branches: [main, 'release/**', maintenance]}}\n"
+     "jobs: {check: {runs-on: ubuntu-latest, steps: [{run: make test}]}}",
+     "push filters for branches absent from the fork"),
+], ids=["fixed-runner-with-complex-matrix", "mixed-literal-and-glob-filters"])
+def test_literal_risks_do_not_depend_on_modeling_the_entire_configuration(
+        tmp_path, monkeypatch, workflow, signal):
+    findings, _, _, _ = _audit(tmp_path, monkeypatch, workflow=workflow, branches=("main",))
+    assert len(findings) == 1
+    assert signal in findings[0]["personal_fork_actions"]["signals"]
+    assert findings[0]["runner_min_saving"] is None
+
+
+def test_each_fork_exposure_names_its_workflow(tmp_path, monkeypatch):
+    findings, report, _, _ = _audit(
+        tmp_path, monkeypatch, extra_workflow=_SCHEDULE_MATRIX.replace("10", "5"))
+    assert len(findings) == 2
+    rows = [line for line in report.splitlines() if line.startswith("**Fork compute exposure:**")]
+    assert len(rows) == 2
+    assert any("600 runner minutes" in line and _WORKFLOW in line for line in rows)
+    assert any("300 runner minutes" in line and ".github/workflows/second.yml" in line for line in rows)

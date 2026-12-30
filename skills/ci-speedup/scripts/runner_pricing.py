@@ -138,6 +138,13 @@ def finite_decimal(value: object) -> Decimal | None:
 def fork_compute_exposure_line(finding: dict, doc: dict, *,
                                classify: RunnerClassifier | None = None) -> str:
     """Value compute exposure. A priced usage observation never credits a saving."""
+    from secret_redaction import redact_secrets
+    from untrusted_wrap import neutralize_forged_markers
+
+    workflow_file = str(finding.get("workflow_file") or "")
+    safe_file = neutralize_forged_markers(redact_secrets(workflow_file))
+    safe_file = " ".join(safe_file.replace("`", "'").split())
+    prefix = f"**Fork compute exposure:** `{safe_file}` -"
     rows = [
         row for row in (doc.get("runner_minute_spine") or {}).get("rows", ())
         if row.get("workflow_file") == finding.get("workflow_file")
@@ -154,9 +161,9 @@ def fork_compute_exposure_line(finding: dict, doc: dict, *,
         daily = fact.get("daily_utc_schedules")
         legs = fact.get("modeled_legs")
         if not daily:
-            return "**Fork compute exposure:** unsized (the schedule could not be bounded)."
+            return f"{prefix} unsized (the schedule could not be bounded)."
         if not legs:
-            return "**Fork compute exposure:** unsized (the job runners, matrix or timeouts could not be bounded)."
+            return f"{prefix} unsized (the job runners, matrix or timeouts could not be bounded)."
         amounts = [(leg["label"], Decimal(30 * daily * leg["timeout_minutes"]), True)
                    for leg in legs]
         lead = "Schedule-only modeled maximum over 30 days"
@@ -165,7 +172,7 @@ def fork_compute_exposure_line(finding: dict, doc: dict, *,
             "to its timeout, with no reruns."
         )
     else:
-        return "**Fork compute exposure:** unsized (completed fork job timings were unavailable)."
+        return f"{prefix} unsized (completed fork job timings were unavailable)."
     total = sum(minutes for _, minutes, _ in amounts)
     rates = [runner_rate(label, visibility, github_hosted=hosted, classify=classify)
              for label, _, hosted in amounts]
@@ -175,7 +182,7 @@ def fork_compute_exposure_line(finding: dict, doc: dict, *,
         dollars = sum(rate[1] * spec[1] for rate, spec in zip(rates, amounts))
         cost = f" (${dollars:,.2f} at list rates, before included minutes or discounts)"
     minutes = f"{total:,.2f}".rstrip("0").rstrip(".")
-    return f"**Fork compute exposure:** {lead}: {minutes} runner minutes{cost}.{assumption}"
+    return f"{prefix} {lead}: {minutes} runner minutes{cost}.{assumption}"
 
 
 def quote_runner_move(

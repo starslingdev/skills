@@ -34,10 +34,13 @@ def explicit_push_branches(doc: Mapping[str, Any]) -> set[str]:
     on = doc.get("on") or doc.get(True)
     push = on.get("push") if isinstance(on, dict) else None
     branches = push.get("branches") if isinstance(push, dict) else None
-    if not isinstance(branches, list) or not all(
-            isinstance(name, str) and _LITERAL_BRANCH.fullmatch(name) for name in branches):
+    if not isinstance(branches, list) or not all(isinstance(name, str) for name in branches):
         return set()
-    return set(branches)
+    # Negative patterns can override a literal inclusion. Do not infer absence
+    # from a set whose effective inclusions we cannot establish.
+    if any(name.startswith("!") for name in branches):
+        return set()
+    return {name for name in branches if _LITERAL_BRANCH.fullmatch(name)}
 
 
 def _runner_legs(spec: dict) -> list[str] | None:
@@ -94,8 +97,12 @@ def workflow_risks(doc: Mapping[str, Any], branch_names: set[str] | None,
                                        or _SECRET_USE.search(json.dumps(job, default=str))))
         labels = _runner_legs(job)
         classes = [classify(label) for label in labels or ()]
+        # A fixed runner remains known even when the matrix cannot be sized.
+        label = job.get("runs-on")
+        literal_class = classify(label) if isinstance(label, str) and not labels else None
         runner_risk |= any(kind and (kind[0] == "github-larger"
-                                     or kind[1] in {"macos", "windows"}) for kind in classes)
+                                     or kind[1] in {"macos", "windows"})
+                           for kind in [*classes, literal_class])
         timeout = job.get("timeout-minutes", timeout_cap)
         if (not labels or type(timeout) is not int or not 0 < timeout <= timeout_cap
                 or any(not kind or kind[0] not in {"github-standard", "github-slim"}
