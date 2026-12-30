@@ -14026,6 +14026,10 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
         and isinstance(f.get("path_filter_measurement"), dict)
         and f["path_filter_measurement"].get("status") == "unmeasured"
         for f in findings)
+    has_disposable_postgres = any(
+        isinstance(f, dict) and f.get("pattern") == "OPT128"
+        and isinstance(f.get("disposable_postgres"), dict) and not f.get("advisory")
+        for f in findings)
     if not appendix:
         if has_unmeasured_opt32:
             return Check(name, False,
@@ -14033,6 +14037,8 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
                          "appearing in 'Also noticed'")
         if any(_as_dict(f).get("opt17_health_interval") for f in findings):
             return Check(name, False, "OPT17 hides the unbenchmarked health interval")
+        if has_disposable_postgres:
+            return Check(name, False, "OPT128 hides the unbenchmarked Postgres observation")
         return Check(name, True, "no 'Also noticed' appendix", skipped=True)
     # Per appendix pattern block, the (wf_base, job_base) keys its `**Where:**` line discloses.
     block_keys: dict[str, set[tuple[str, str]]] = {}
@@ -14055,7 +14061,7 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
         return Check(name, False,
                      "an unmeasured path-filter finding vanished instead of appearing "
                      "in 'Also noticed'")
-    if not pole_jobs and not any(
+    if not pole_jobs and not has_disposable_postgres and not any(
             _as_dict(f).get("pattern") == "OPT115" or _as_dict(f).get("opt17_health_interval")
             for f in findings):
         return Check(name, True, "no drilled poles", skipped=True)

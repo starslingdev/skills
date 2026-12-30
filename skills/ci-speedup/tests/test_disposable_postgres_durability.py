@@ -23,24 +23,29 @@ _DEFAULT_DOCKER = "docker run --rm -d --name test-db -e POSTGRES_DB=test postgre
 def _audit(tmp_path, monkeypatch, *, service=_DEFAULT_SERVICE, docker=None,
            test_name="Run Postgres database tests", test_command="pytest tests/database",
            log_output=(), other_requirement=False, test_env=(),
-           runner_group="GitHub Actions"):
+           runner_group="GitHub Actions", boundary=None, block_command=False, job_env=()):
     root = tmp_path / "postgres"
     shutil.copytree(FIXTURE_ROOT / "serial-chain", root)
     workflow = root / "workflows/ci.yml"
     test_steps = [
         f"      - name: {test_name}",
-        f"        run: {test_command}",
+        ("        run: |\n" + "\n".join(f"          {line}" for line in test_command.splitlines())
+         if block_command else f"        run: {test_command}"),
     ]
     if test_env:
         test_steps.extend(["        env:", *(f"          {line}" for line in test_env)])
     if docker:
         test_steps.insert(0, f"      - run: {docker}")
     source = workflow.read_text(encoding="utf-8")
-    source = source.replace("  t32:\n", "  t32:\n" + (service or ""))
+    job_env_block = "    env:\n" + "".join(f"      {line}\n" for line in job_env) if job_env else ""
+    source = source.replace("  t32:\n", "  t32:\n" + job_env_block + (service or ""))
     source = source.replace("      - run: make test-32", "\n".join(test_steps))
     workflow.write_text(source, encoding="utf-8")
     responses = root / "responses.json"
     data = json.loads(responses.read_text(encoding="utf-8"))
+    if boundary:
+        data["commits_by_path"] = [{"sha": "new-config",
+                                    "commit": {"committer": {"date": boundary}}}]
     if other_requirement:
         data["required_checks"] = ["checked-test"]
     for jobs in data["jobs"].values():
@@ -57,8 +62,8 @@ def _audit(tmp_path, monkeypatch, *, service=_DEFAULT_SERVICE, docker=None,
                     "%Y-%m-%dT%H:%M:%SZ")
 
             data["logs"][str(job["id"])] = "\n".join([
-                f"{stamp} ##[group]Run {test_command}",
-                f"{stamp} {test_command}",
+                f"{stamp} ##[group]Run {test_command.splitlines()[0]}",
+                *(f"{stamp} {line}" for line in test_command.splitlines()),
                 f"{stamp} ##[endgroup]",
                 *(f"{at(offset)} {line}" for offset, line in log_output),
             ])
@@ -102,12 +107,18 @@ def test_defaults_on_the_database_test_gate_are_reported_without_credit(
     {"service": None, "docker": _DEFAULT_DOCKER + " -c fsync=off -c full_page_writes=off"},
     {"service": None, "docker": _DEFAULT_DOCKER.replace("--rm ", "")},
     {"service": None, "docker": _DEFAULT_DOCKER, "runner_group": "Self hosted"},
+    {"service": None, "docker": _DEFAULT_DOCKER,
+     "job_env": ("DOCKER_HOST: tcp://runner.example.invalid:2375",)},
     {"test_name": "Run unit tests", "test_command": "pytest tests/unit"},
+    {"test_name": "Run unit tests", "test_command": "pytest -k 'not postgres' tests"},
+    {"boundary": "2026-01-29T00:00:00Z"},
+    {"test_command": "DATABASE_URL=postgres://external.example/test pytest tests/postgres"},
     {"other_requirement": True},
     {"test_env": ("DATABASE_URL: postgres://db.example.invalid/test",)},
 ], ids=["service-tmpfs", "service-mount-tmpfs", "session-override", "persisted-data",
         "not-official-postgres", "docker-settings", "docker-not-disposable",
-        "docker-self-hosted", "not-database-bound", "non-gating", "external-db"])
+        "docker-self-hosted", "docker-remote-daemon", "not-database-bound", "negated-database-selector",
+        "past-config", "shell-external-db", "non-gating", "external-db"])
 def test_nonqualifying_or_already_tuned_tests_are_quiet(tmp_path, monkeypatch, kw):
     findings, report = _audit(tmp_path, monkeypatch, **kw)
     assert findings == [] and "OPT128" not in report
@@ -126,3 +137,35 @@ def test_captured_setup_only_qualifies_when_it_dominates_the_generic_test(
     assert bool(findings) is expected
     if expected:
         assert "220s of 400s in database setup" in findings[0]["evidence"]
+
+
+def test_current_workflow_with_literal_local_shell_endpoint_still_qualifies(tmp_path, monkeypatch):
+    findings, _ = _audit(tmp_path, monkeypatch, boundary="2026-01-24T00:00:00Z",
+                         test_name="Run database tests",
+                         test_command="DATABASE_URL='postgres://localhost/test' pytest tests/database")
+    assert len(findings) == 1
+
+
+def test_setup_in_block_scalar_matches_the_first_log_command(tmp_path, monkeypatch):
+    logs = [
+        (0, "Creating test database for alias 'default'..."),
+        (220, "Applying tests.0001_initial... OK"),
+    ]
+    findings, _ = _audit(tmp_path, monkeypatch, test_name="Run integration tests",
+                         test_command="echo starting tests\npytest tests/integration",
+                         log_output=logs, block_command=True,
+                         test_env=("DATABASE_URL: postgres://localhost/test",))
+    assert len(findings) == 1
+
+
+def test_verifier_rejects_a_report_with_the_entire_appendix_omitted(tmp_path, monkeypatch):
+    [finding], report = _audit(tmp_path, monkeypatch)
+    appendix = vr._section(report, "Also noticed")
+    assert appendix and "OPT128" in appendix
+    heading = next(line for line in report.splitlines() if line.startswith("## ") and "Also noticed" in line)
+    tampered = report.replace(heading + appendix, "", 1)
+    assert not vr._section(tampered, "Also noticed")
+    findings_path = tmp_path / "replay/postgres/findings.json"
+    findings_path.write_text(json.dumps({"findings": [finding]}), encoding="utf-8")
+    check = vr.check_pole_not_reframed_as_hygiene(tampered, findings_path)
+    assert not check.ok and "OPT128 hides the unbenchmarked Postgres observation" in check.detail

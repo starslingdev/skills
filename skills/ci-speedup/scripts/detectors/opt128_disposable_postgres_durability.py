@@ -26,12 +26,17 @@ _DURABILITY = re.compile(
 )  # report-defaults: internal
 _DB_TEST_SCOPE = re.compile(r"(?<![\w])(?:postgres(?:ql)?|database|db)(?![\w])", re.I)  # report-defaults: internal
 _POSTGRES_SCOPE = re.compile(r"(?<![\w])postgres(?:ql)?(?![\w])", re.I)  # report-defaults: internal
+_DB_TEST_EXCLUSION = re.compile(r"(?i)(?:\bnot\s+|!)" + _DB_TEST_SCOPE.pattern)  # report-defaults: internal
 _SHIPPING = re.compile(r"(?<![a-z0-9])(?:deploy|publish|release)(?![a-z0-9])", re.I)  # report-defaults: internal
 _ENV_KEYS = frozenset({
     "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_HOST_AUTH_METHOD", "PGDATA",
 })  # report-defaults: internal
 _DB_URL_KEYS = frozenset({"DATABASE_URL", "DB_URL", "TEST_DATABASE_URL"})  # report-defaults: internal
 _DB_HOST_KEYS = frozenset({"PGHOST", "PGHOSTADDR", "DB_HOST", "POSTGRES_HOST"})  # report-defaults: internal
+_DB_ASSIGNMENT = re.compile(
+    r"\b(?:" + "|".join(sorted(_DB_URL_KEYS | _DB_HOST_KEYS | {"PGOPTIONS"})) + r")="
+)  # report-defaults: internal
+_DOCKER_REMOTE_KEYS = frozenset({"DOCKER_CONTEXT", "DOCKER_HOST"})  # report-defaults: internal
 _HEALTH_OPTIONS = frozenset({
     "--health-cmd", "--health-interval", "--health-timeout", "--health-retries",
     "--health-start-period", "--health-start-interval",
@@ -134,29 +139,41 @@ def _local_connection(doc: dict, job: dict, step: dict, aliases: set[str]) -> tu
         if not isinstance(values, dict):
             return False, False
         env.update(values)
-    local = False
-    for key in _DB_URL_KEYS | _DB_HOST_KEYS:
-        if key not in env:
-            continue
-        value = env[key]
-        if not isinstance(value, str):
+    endpoints = [(key, value) for key, value in env.items()
+                 if key in _DB_URL_KEYS or key in _DB_HOST_KEYS]
+    if "PGOPTIONS" in env:
+        return False, False
+    script = str(step.get("run") or "")
+    shell_assignments = _DB_ASSIGNMENT.findall(script)
+    if shell_assignments:
+        try:
+            shell = shlex.shlex(script, posix=True, punctuation_chars=True)
+            shell.whitespace_split = True
+            assignments = [word.split("=", 1) for word in shell if _DB_ASSIGNMENT.match(word)]
+        except ValueError:
+            return False, False
+        # Nested shell code and expansions are not evaluated here.
+        if len(assignments) != len(shell_assignments):
+            return False, False
+        endpoints.extend(assignments)
+    for key, value in endpoints:
+        if key == "PGOPTIONS" or not isinstance(value, str):
             return False, False
         if key in _DB_URL_KEYS:
             try:
                 url = urlsplit(value)
-                host = url.hostname if url.scheme.startswith("postgres") else None
+                host = url.hostname if url.scheme in {"postgres", "postgresql"} else None
             except ValueError:
                 return False, False
         else:
             host = value
         if not host or host.lower() not in aliases:
             return False, False
-        local = True
-    return True, local
+    return True, bool(endpoints)
 
 
 def _captured_setup(context: CollectedRuns, workflow: str, name: str, step: str,
-                    command: str) -> tuple[float, float] | None:
+                    caption: str) -> tuple[float, float] | None:
     from blocking_path import _log_step_sections
 
     if context.log_dir is None:
@@ -173,7 +190,7 @@ def _captured_setup(context: CollectedRuns, workflow: str, name: str, step: str,
         clean, steps = _read_capture(context.log_dir, entry)
         matches = [item for item in steps if item["name"] == step]
         groups = [(start, end) for observed, start, end in _log_step_sections(clean)
-                  if observed == command]
+                  if "Run " + " ".join(observed.split()) == caption]
         if len(matches) != 1 or len(groups) != 1:
             continue
         captured = matches[0].get("dur_s")
@@ -191,7 +208,10 @@ def _captured_setup(context: CollectedRuns, workflow: str, name: str, step: str,
 
 
 def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
-    from collect_runs import _catalog_anchor, _new_finding, _opt79_yaml_step_display, _opt83_match_yaml_job
+    from collect_runs import (
+        _catalog_anchor, _new_finding, _opt79_yaml_step_command, _opt79_yaml_step_display,
+        _opt83_match_yaml_job, _run_config_era,
+    )
 
     if context.tree_dirty:
         return
@@ -217,11 +237,22 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
             continue
         selected = picks[0]
         command = str(selected.get("run") or "")
+        caption = _opt79_yaml_step_command(selected)
         if not _TEST_RUN.search(command) or any(
                 _DURABILITY.search(str(step.get("run") or "") + str(step.get("env") or ""))
                 for step in steps if isinstance(step, dict)):
             continue
         if _DURABILITY.search(str(doc.get("env") or "") + str(job.get("env") or "")):
+            continue
+        samples = [sample for run in context.jobs.get(workflow, ()) for sample in run
+                   if sample.get("name") == name]
+        boundary, content_era = context.config_eras.get(workflow) or (None, None)
+        by_head = dict(content_era or {})
+        # The current file proves which database the job starts only for runs of that file.
+        if boundary and (not samples or any(_run_config_era(
+                {"head_sha": sample.get("_run_head_sha"),
+                 "created_at": sample.get("_run_created_at")}, boundary, by_head) != "post"
+                for sample in samples)):
             continue
 
         service_seen, service = _service_container(job.get("services"))
@@ -232,15 +263,17 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
                 continue
             seen, alias = _docker_container(str(step.get("run") or ""))
             if seen:
-                docker.append(None if step.get("if") else alias)
+                remote = any(
+                    isinstance(scope.get("env"), dict) and _DOCKER_REMOTE_KEYS.intersection(scope["env"])
+                    for scope in (doc, job, step)
+                )
+                docker.append(None if step.get("if") or remote else alias)
         if service_seen and service is not None and not docker:
             source, alias = "GitHub Actions service", service
         elif not service_seen and len(docker) == 1 and docker[0] is not None:
             # Docker --rm removes the container on exit, not when a job finishes.
             # Only a proven GitHub-hosted VM gives this detached container a
             # lifetime bounded by the CI job without requiring a cleanup step.
-            samples = [sample for run in context.jobs.get(workflow, ()) for sample in run
-                       if sample.get("name") == name]
             if not samples or not all(hosted_job(sample) for sample in samples):
                 continue
             source, alias = "job-local Docker container", docker[0]
@@ -252,9 +285,10 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
         if not valid:
             continue
         hint = f"{dominant} {command}"
-        if _DB_TEST_SCOPE.search(hint) and (local or _POSTGRES_SCOPE.search(hint)):
+        if (not _DB_TEST_EXCLUSION.search(hint)
+                and _DB_TEST_SCOPE.search(hint) and (local or _POSTGRES_SCOPE.search(hint))):
             measured = f"The required job's dominant database test step has a median of {seconds:g}s."
-        elif local and (setup := _captured_setup(context, workflow, name, dominant, command)):
+        elif local and caption and (setup := _captured_setup(context, workflow, name, dominant, caption)):
             measured = f"The captured test step spent {setup[0]:g}s of {setup[1]:g}s in database setup."
         else:
             continue
