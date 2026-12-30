@@ -216,7 +216,7 @@ def ground(findings: list[dict[str, Any]], pole_logs: list[dict[str, Any]], data
     """Attach the measured context transfer from existing captured logs."""
     from collect_runs import _opt83_match_yaml_job, _step_span
 
-    candidates = [f for f in findings if f.get("pattern") == "OPT126"
+    candidates = [f for f in findings if f.get("pattern") == "OPT129"
                   and isinstance(f.get("docker_build_context"), dict)]
     if not candidates or not required:
         return
@@ -288,4 +288,4 @@ def _size(finding, _critical_path, _volume):
         finding["size_note"] = f"uncredited: {reason}"
 
 
-PATTERN = Pattern(id="OPT126", kind="static", detect=detect, sizing=_size)
+PATTERN = Pattern(id="OPT129", kind="static", detect=detect, sizing=_size)

@@ -1,4 +1,4 @@
-"""OPT126: a Docker build sends `.git` or `node_modules` with its context."""
+"""OPT129: a Docker build sends `.git` or `node_modules` with its context."""
 
 from datetime import datetime, timedelta
 import json
@@ -38,7 +38,7 @@ def _repo(tmp_path, *, dockerfile=_BROAD_DOCKERFILE, dockerignore=None,
 
 def _hits(monkeypatch, root, raw):
     monkeypatch.setattr(scan, "_OPT102_ROOT", root)
-    from detectors.opt126_docker_build_context import detect
+    from detectors.opt129_docker_build_context import detect
 
     return list(detect(yaml.safe_load(raw), raw))
 
@@ -57,7 +57,7 @@ _ACTION_BUILD = ("      - name: Build image\n"
 def test_root_context_without_dockerignore_is_an_unsized_observation(tmp_path, monkeypatch, build):
     root = _repo(tmp_path)
     hits = _hits(monkeypatch, root, _workflow(build))
-    assert len(hits) == 1, "expected OPT126 for a root build context with no .dockerignore"
+    assert len(hits) == 1, "expected OPT129 for a root build context with no .dockerignore"
     hit, = hits
     assert hit.affected_jobs == ["image"]
     fact = hit.facts["docker_build_context"]
@@ -65,7 +65,7 @@ def test_root_context_without_dockerignore_is_an_unsized_observation(tmp_path, m
     assert fact["dockerignore"] is None
     assert fact["step"] == "Build image"
     assert "COPY . ." in hit.evidence and ".dockerignore" in hit.evidence
-    finding = {"pattern": "OPT126", "affected_jobs": ["image"], **hit.facts}
+    finding = {"pattern": "OPT129", "affected_jobs": ["image"], **hit.facts}
     collect_runs._size_finding(finding, {"long_pole_p50": 600}, 100)
     assert finding["wall_clock_p50_s"] is None
     assert finding["runner_min_saving"] is None
@@ -155,7 +155,7 @@ def test_unresolved_or_remote_contexts_stay_quiet(tmp_path, monkeypatch, build):
 
 def test_without_a_repository_root_the_scan_stays_quiet(monkeypatch):
     monkeypatch.setattr(scan, "_OPT102_ROOT", None)
-    from detectors.opt126_docker_build_context import detect
+    from detectors.opt129_docker_build_context import detect
 
     raw = _workflow(_RUN_BUILD)
     assert list(detect(yaml.safe_load(raw), raw)) == []
@@ -218,12 +218,12 @@ def _replay(tmp_path, monkeypatch, *, dockerignore=None, transfer="412.53MB 18.4
     scratch.mkdir()
     doc, report, checks = run_fixture(fixture, monkeypatch, scratch)
     assert [check for check in checks if not check.skipped and not check.ok] == []
-    return [row for row in doc["findings"] if row.get("pattern") == "OPT126"], report
+    return [row for row in doc["findings"] if row.get("pattern") == "OPT129"], report
 
 
 def test_measured_context_transfer_on_the_gate_admits_the_finding(tmp_path, monkeypatch):
     rows, report = _replay(tmp_path, monkeypatch)
-    assert len(rows) == 1, "expected OPT126 with the measured context transfer"
+    assert len(rows) == 1, "expected OPT129 with the measured context transfer"
     row, = rows
     measured = row["docker_build_context"]["measured"]
     assert measured["transfer_s"] == 18.4
@@ -231,7 +231,7 @@ def test_measured_context_transfer_on_the_gate_admits_the_finding(tmp_path, monk
     assert measured["step_s"] == 40
     assert row["sizing_basis"] == "measured"
     assert "412.53MB" in row["measured_signal"] and "18.4s" in row["measured_signal"]
-    assert "412.53MB" in report and "OPT126" in report
+    assert "412.53MB" in report and "OPT129" in report
 
 
 def test_excluded_paths_produce_nothing(tmp_path, monkeypatch):

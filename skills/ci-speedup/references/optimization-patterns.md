@@ -2678,10 +2678,10 @@ image's parity checks.
 
 ---
 
-### OPT126 — Docker build context includes .git or node_modules
+### OPT129 — Docker build context includes .git or node_modules
 
 <!-- METADATA
-pattern: OPT126
+pattern: OPT129
 impact: MEDIUM
 class: static
 detector: docker-build-context
@@ -2741,8 +2741,8 @@ to the builder and copies into the image.
   "docker-context-transfer-floor": {
     "decision": "per-pattern-minimums",
     "sources": {
-      "detectors/opt126_docker_build_context.py:MIN_TRANSFER_S": 3,
-      "detectors/opt126_docker_build_context.py:MIN_STEP_SHARE": 0.1
+      "detectors/opt129_docker_build_context.py:MIN_TRANSFER_S": 3,
+      "detectors/opt129_docker_build_context.py:MIN_STEP_SHARE": 0.1
     }
   }
 }

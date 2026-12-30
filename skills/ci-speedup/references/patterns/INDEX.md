@@ -39,7 +39,7 @@ This order is also the compiled file's order; contributors see `README.md`.
 - OPT20 — Unpinned Docker Image Tags (LOW, static) — docker images on :latest
 - OPT102 — Foreign-Architecture Image Compilation Runs Under Emulation (HIGH, static) — multi-platform Dockerfile compiles without a native or cross target
 - OPT114 — Docker Image Layers Repeat npm Advisory Lookups Already Run by CI (MEDIUM, static) — host audit retained; image-layer duplicates disabled
-- OPT126 — Docker build context includes .git or node_modules (MEDIUM, static) — missing or incomplete .dockerignore under a broad COPY
+- OPT129 — Docker build context includes .git or node_modules (MEDIUM, static) — missing or incomplete .dockerignore under a broad COPY
 ## Category 4 — Parallelization
 - OPT21 — Unnecessary `needs:` Dependencies (MEDIUM, static) — needs: on a job it does not use
 - OPT22 — Sequential Workflows via `workflow_run` (MEDIUM, static) — workflow_run chains instead of jobs
