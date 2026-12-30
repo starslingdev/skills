@@ -6,8 +6,9 @@ commit. The `skills` CLI and `gh skill` installs don't use any of this.
 
 | File | What it is |
 |---|---|
-| `plugin.json` | Name, version and description, shared by both directories |
-| `openai-interface.json` | Extra listing fields for ChatGPT and Codex |
+| `plugin.json` | Name and version for both directories, and Claude's description |
+| `openai-interface.json` | Description and extra listing fields for ChatGPT and Codex |
+| `openai_version.py` | What the ChatGPT and Codex package changes in the skills |
 | `LISTING.md` | The plugin's README, which Claude's directory shows as the listing |
 | `assets/icon.png` | Listing icon, 1024×1024 |
 
@@ -17,7 +18,15 @@ commit. The `skills` CLI and `gh skill` installs don't use any of this.
 The plugin leaves out each skill's `tests/` and `evals/`, except the three
 files in `KEPT` that a `SKILL.md` tells the agent to use. Its StarSling signup
 links end in `?source=starsling-plugin`, so signups from the plugin can be
-counted. Everything else in a skill ships unchanged.
+counted. Everything else in a skill ships unchanged to Claude.
+
+ChatGPT and Codex get the same skills with a few edits, listed in
+`openai_version.py`. OpenAI doesn't allow a plugin to sell a digital service, so
+that package can suggest StarSling and link to its website, but has no StarSling
+price, free minutes or signup step, and leaves out `ci-wrapped`. Edit the skills
+only in `skills/`. If you reword a passage that file edits, the build stops and
+names the passage: update the edit to match. The build also stops if a price or
+signup step gets in another way.
 
 ## Before each release
 
@@ -61,3 +70,6 @@ python3 maintainers/plugin/build_plugin.py --target openai --rev origin/main --z
 ```
 
 Upload the ZIP in the OpenAI plugin portal. Every release needs a new upload.
+The skills run local programs, so the plugin is marked "Desktop only". If the
+portal refuses `requires_local_executor`, OpenAI has to confirm the organization's
+submission access.

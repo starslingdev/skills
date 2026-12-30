@@ -26,6 +26,8 @@ from pathlib import Path
 
 import yaml
 
+import openai_version
+
 REPO = Path(__file__).resolve().parents[2]
 SOURCE = "maintainers/plugin/"
 TARGETS = ("claude", "openai")
@@ -111,7 +113,9 @@ def tag_signup(data: bytes) -> bytes:
 
 def codex_manifest(manifest: dict, interface: dict) -> dict:
     shared = {key: value for key, value in manifest.items() if key != "displayName"}
-    return {**shared, "skills": "./skills/", "interface": interface}
+    # The skills run local programs, which OpenAI lists as "Desktop only".
+    return {**shared, "skills": "./skills/", "interface": interface,
+            "requires_local_executor": True}
 
 
 def _json(value: dict) -> bytes:
@@ -132,7 +136,12 @@ def plugin_tree(source: dict[str, bytes], target: str) -> dict[str, bytes]:
         tree[".claude-plugin/plugin.json"] = _json(manifest)
         tree[".claude-plugin/icon.png"] = icon
     else:
+        try:
+            tree = openai_version.openai_tree(tree)
+        except openai_version.EditError as error:
+            raise BuildError(str(error)) from None
         interface = json.loads(source[SOURCE + "openai-interface.json"])
+        manifest["description"] = interface.pop("description")
         tree[".codex-plugin/plugin.json"] = _json(codex_manifest(manifest, interface))
         tree["assets/icon.png"] = icon
     return tree
@@ -187,6 +196,7 @@ def problems(tree: dict[str, bytes], target: str) -> list[str]:
         if len(f"{manifest['name']}:{skill}") > MAX_IDENTITY:
             found.append(f"{manifest['name']}:{skill} is over {MAX_IDENTITY} characters")
     if target == "openai":
+        found += openai_version.offers(tree)
         ui = manifest["interface"]
         for key in ("displayName", "shortDescription"):
             if not 0 < len(ui[key]) <= MAX_LISTING_NAME:

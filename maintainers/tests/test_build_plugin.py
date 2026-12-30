@@ -5,6 +5,7 @@ import importlib.util
 import json
 import struct
 import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
@@ -14,7 +15,12 @@ _REPO = Path(__file__).resolve().parents[2]
 _SPEC = importlib.util.spec_from_file_location(
     "build_plugin", _REPO / "maintainers" / "plugin" / "build_plugin.py")
 bp = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(bp)
+sys.path.insert(0, str(_REPO / "maintainers" / "plugin"))
+try:
+    _SPEC.loader.exec_module(bp)
+finally:
+    sys.path.pop(0)
+ov = bp.openai_version
 
 
 @pytest.fixture(scope="module")
@@ -39,11 +45,14 @@ def test_the_committed_plugin_is_accepted(source, target):
 def test_it_holds_every_skill_and_no_development_files(source, target):
     tree = bp.plugin_tree(source, target)
     skills = {path.split("/")[1] for path in source if path.startswith("skills/")}
-    assert skills and {p.split("/")[1] for p in tree if p.startswith("skills/")} == skills
+    left_out = {ov.LEFT_OUT_SKILL} if target == "openai" else set()
+    assert left_out < skills
+    assert {p.split("/")[1] for p in tree if p.startswith("skills/")} == skills - left_out
     dev = {p for p in tree if p.split("/")[2:3] in (["tests"], ["evals"])}
     assert dev == set(bp.KEPT)
     assert not [p for p in tree if p.startswith(("maintainers/", ".github/"))]
-    assert all(tree[p] == bp.tag_signup(source[p]) for p in tree if p.startswith("skills/"))
+    if target == "claude":
+        assert all(tree[p] == bp.tag_signup(source[p]) for p in tree if p.startswith("skills/"))
 
 
 @pytest.mark.parametrize("link, expected", [
@@ -53,10 +62,9 @@ def test_it_holds_every_skill_and_no_development_files(source, target):
     (b"https://runners.starsling.dev/login/callback", b"https://runners.starsling.dev/login/callback"),
     (b"https://runners.starsling.dev/login?next=/x", b"https://runners.starsling.dev/login?next=/x"),
 ])
-@pytest.mark.parametrize("target", bp.TARGETS)
-def test_signup_links_say_they_came_from_the_plugin(source, target, link, expected):
+def test_signup_links_say_they_came_from_the_plugin(source, link, expected):
     path = "skills/ci-speedup/references/signup.json"
-    tree = bp.plugin_tree({**source, path: bp.Executable(link)}, target)
+    tree = bp.plugin_tree({**source, path: bp.Executable(link)}, "claude")
     assert tree[path] == expected
     assert isinstance(tree[path], bp.Executable)
 
@@ -69,10 +77,96 @@ def test_each_directory_gets_its_own_manifest_and_icon(source):
     b = json.loads(openai[".codex-plugin/plugin.json"])
     assert (a["name"], a["version"]) == (b["name"], b["version"])
     assert b["skills"] == "./skills/" and "displayName" not in b
+    assert b["requires_local_executor"] is True and "requires_local_executor" not in a
+    assert "description" not in b["interface"]
+    assert claude["README.md"] == source[bp.SOURCE + "LISTING.md"]
     for tree in (claude, openai):
         assert tree["LICENSE"] == source["LICENSE"]
-        assert tree["README.md"] == source[bp.SOURCE + "LISTING.md"]
     assert claude[".claude-plugin/icon.png"] == openai["assets/icon.png"] != b""
+
+
+def test_the_openai_package_never_mentions_the_skill_it_leaves_out(source):
+    tree = bp.plugin_tree(source, "openai")
+    assert not [p for p, data in tree.items() if ov.LEFT_OUT_SKILL.encode() in data]
+
+
+@pytest.mark.parametrize("text", [
+    "https://runners.starsling.dev/login?source=ci-speedup",
+    "https://docs.starsling.dev/pricing",
+    "Read https://docs.starsling.dev/start.md then set me up.",
+    "Ask the user to sign up.",
+    "New accounts get 1,000 free minutes.",
+    "No credit card needed.",
+    "The StarSling runner is $0.008 a minute.",
+    "It costs $0.008 a minute on StarSling.",
+    'f"on StarSling for ${rate}"',
+    "facts['usd_per_minute']",
+])
+def test_a_price_or_signup_offer_is_found(text):
+    found = ov.offers({"skills/sling/new.md": b"fine\n" + text.encode()})
+    assert len(found) == 1 and found[0].startswith("skills/sling/new.md:2 ")
+
+
+@pytest.mark.parametrize("path, shipped", [
+    ("skills/ci-speedup/SKILL.md", "skills/ci-speedup/SKILL.md"),
+    ("maintainers/plugin/LISTING.md", "README.md")])
+def test_a_signup_offer_stops_only_the_openai_build(source, path, shipped):
+    added = {**source, path: source[path] + b"\nAsk the user to sign up.\n"}
+    found = bp.problems(bp.plugin_tree(added, "openai"), "openai")
+    assert len(found) == 1 and found[0].startswith(f"{shipped}:")
+    assert bp.problems(bp.plugin_tree(added, "claude"), "claude") == []
+
+
+def test_an_offer_in_the_openai_listing_stops_the_build(source):
+    listing = _edit(source, "openai-interface.json", {"longDescription": "Free trial on StarSling."})
+    found = bp.problems(bp.plugin_tree(listing, "openai"), "openai")
+    assert len(found) == 1 and found[0].startswith(".codex-plugin/plugin.json:")
+
+
+def test_github_prices_are_not_offers():
+    assert ov.offers({"a.md": b"GitHub's 4-core runner is $0.012 a minute.\n"}) == []
+
+
+def test_reworded_text_stops_the_openai_build(source):
+    path, old, *_ = ov._NEUTRAL_EDITS[0]
+    reworded = {**source, path: source[path].replace(old.encode(), b"reworded")}
+    with pytest.raises(bp.BuildError, match="no longer has the text"):
+        bp.plugin_tree(reworded, "openai")
+    bp.plugin_tree(reworded, "claude")
+
+
+_RENDER = """
+import importlib, json, sys
+sys.path.insert(0, sys.argv[1])
+trial = importlib.import_module("runner_trial")
+offer = {"workflow_file": ".github/workflows/ci.yml", "job": "test", "check": "test",
+         "job_p50_s": 600.0, "compute_share": 0.9, "current_label": "ubuntu-24.04",
+         "trial_label": "starsling-ubuntu-24.04", "visibility": sys.argv[2]}
+def side(label, start, seconds):
+    return [{"ok": True, "label": label, "github_hosted": label == "ubuntu-24.04",
+             "steps": ["test"], "seconds": seconds + n,
+             "start": f"2026-01-01T0{n}:{start}:00Z"} for n in range(4)]
+result = trial.compare(side("ubuntu-24.04", "00", 600), side("starsling-ubuntu-24.04", "30", 300),
+                       sys.argv[2], None)
+print("\\n".join([trial.headline(offer), *trial.offer_lines(offer),
+                 *trial.result_lines("test", result)]))
+"""
+
+
+@pytest.mark.parametrize("visibility", ["public", "private"])
+@pytest.mark.parametrize("target", bp.TARGETS)
+def test_the_rendered_suggestion_has_a_price_only_for_claude(source, tmp_path, target, visibility):
+    if ov._TRIAL not in source:
+        pytest.skip("ci-speedup has no StarSling suggestion yet")
+    bp.write_folder(bp.plugin_tree(source, target), tmp_path / "plugin")
+    scripts = tmp_path / "plugin" / "skills" / "ci-speedup" / "scripts"
+    shown = subprocess.run([sys.executable, "-c", _RENDER, str(scripts), visibility],
+                           check=True, capture_output=True, text=True).stdout
+    assert "StarSling makes this skill and sells this runner." in shown
+    assert "ran faster on StarSling" in shown
+    priced = "$" in shown or "sign up" in shown or "free minutes" in shown
+    assert priced is (target == "claude")
+    assert (ov.PAID_NOTE in shown) is (target == "openai")
 
 
 def test_the_icon_fits_both_directories(source):
@@ -108,7 +202,7 @@ def test_a_kept_file_that_moved_is_refused(source):
 
 @pytest.mark.parametrize("name, changes, expected", [
     ("plugin.json", {"version": "1.0"}, "MAJOR.MINOR.PATCH"),
-    ("plugin.json", {"description": "x" * 1025}, "description is over"),
+    ("openai-interface.json", {"description": "x" * 1025}, "description is over"),
     ("plugin.json", {"name": "s" * 60}, "is over 64"),
     ("openai-interface.json", {"displayName": "x" * 31}, "displayName"),
     ("openai-interface.json", {"shortDescription": ""}, "shortDescription"),
@@ -177,16 +271,10 @@ def _git(repo: Path, *args: str) -> str:
 
 @pytest.fixture
 def small_repo(source, tmp_path) -> Path:
-    """A repository with one skill and an `origin` to release to."""
+    """What is staged, committed in a repository with an `origin` to release to."""
     _git(tmp_path, "init", "-q", "--bare", "origin.git")
     repo = tmp_path / "repo"
-    keep = {p: d for p, d in source.items()
-            if not p.startswith("skills/") or p in bp.KEPT or p.endswith("/SKILL.md")}
-    for path in [p for p in keep if p.endswith("/SKILL.md")]:
-        name = path.split("/")[1]
-        keep[path] = f"---\nname: {name}\ndescription: d\n---\nBody\n".encode()
-    keep["skills/ci-secure/scripts/run.py"] = bp.Executable(b"pass\n")
-    keep[bp.SOURCE + "tests-are-not-shipped.txt"] = b"x"
+    keep = {**source, bp.SOURCE + "tests-are-not-shipped.txt": b"x"}
     bp.write_folder(keep, repo)
     _git(repo, "init", "-q")
     _git(repo, "config", "user.name", "t")
