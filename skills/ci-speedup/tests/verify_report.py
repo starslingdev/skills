@@ -14087,6 +14087,12 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
             if expected not in block:
                 return Check(name, False, "OPT115 omits its modeled step ceiling or worker count")
             continue
+        if pat == "OPT128" and isinstance(f.get("disposable_postgres"), dict):
+            if f.get("wall_clock_p50_s") is not None or f.get("runner_min_saving") is not None:
+                return Check(name, False, "OPT128 credits an unbenchmarked durability change")
+            if pat not in block_keys:
+                return Check(name, False, "OPT128 hides the unbenchmarked Postgres observation")
+            continue
         if pat == "OPT17" and isinstance(f.get("opt17_health_interval"), dict):
             if (f.get("wall_clock_p50_s") is not None
                     or f.get("runner_min_saving") is not None):

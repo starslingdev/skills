@@ -12725,6 +12725,8 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
         saving = ("Saving: uncredited - compiler build-state and generated-output "
                   "cache overhead can cancel the avoided work. Measure before and "
                   "after on the same workload before crediting seconds.")
+    elif pat == "OPT128":
+        saving = "The durability change is unbenchmarked. No wall-clock or runner-minute saving is credited."
     elif wait:
         saving = ("Cost: developer WALL-CLOCK wait before the job starts (queue / "
                   "wait-to-start) - NOT a runner-bill saving and NOT off the critical "
@@ -12931,6 +12933,10 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             "moving the step to its own job",
             "the new job's checkout and setup duration were not measured"))
         body += ["", *_SPLIT_JOB_CHECKLIST, ""]
+    if pat == "OPT128":
+        from detectors.opt128_disposable_postgres_durability import POSTGRES_DURABILITY_RAILS
+
+        body.extend(POSTGRES_DURABILITY_RAILS)
     if pat == "OPT125":
         body += [
             "Before removing anything, confirm that the merge queue is required and",
@@ -14504,7 +14510,8 @@ def _also_noticed_block(findings: list[dict[str, Any]],
             return False
         # Unsized by design, not valueless: legs that read different timing
         # records can drop or repeat tests, and its card carries the pin.
-        if f.get("mutable_shard_timings_static") or f.get("opt17_health_interval"):
+        if (f.get("mutable_shard_timings_static") or f.get("opt17_health_interval")
+                or f.get("disposable_postgres")):
             return False
         if str(f.get("pattern") or "") == "OPT32":
             measurement = f.get("path_filter_measurement")
@@ -14583,6 +14590,7 @@ def _also_noticed_block(findings: list[dict[str, Any]],
         pat, members = group
         return any(m.get("non_pr_lane") is True
                    or m.get("opt17_health_interval")
+                   or m.get("disposable_postgres")
                    or (_num(m.get("modeled_step_saving_ceiling_s")) or 0.0) > 0
                    for m in members) or pat == "OPT82" or (
             pat == "OPT32" and any(
