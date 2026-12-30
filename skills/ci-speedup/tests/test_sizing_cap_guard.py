@@ -548,6 +548,8 @@ _MEASURED_EXEMPT = {
     # OPT125: runs that start after the merge, so wall_clock_p50_s is 0; its
     # runner-minute figure is pinned in test_queue_tested_main_rerun.py.
     "OPT125",
+    # OPT133 exposes a download observation without crediting either savings axis.
+    "OPT133",
     # OPT130 reports observed login setup time only. Both timed and untimed cases
     # in test_playwright_repeated_ui_login.py require both savings axes to be None.
     "OPT130",

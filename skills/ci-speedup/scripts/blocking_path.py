@@ -19133,7 +19133,8 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                             observation, finding["title"], [finding],
                             _catalog_anchor(catalog_url, [finding]))
                         detector_note_lines.append("")
-                    break
+                    if observation != "OPT133":
+                        break
         if detector_note.get("detector_timer_cadence_observation"):
             for finding in all_findings:
                 proof = finding.get("real_timer_cadence")
