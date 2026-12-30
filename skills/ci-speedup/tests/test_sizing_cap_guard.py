@@ -507,6 +507,8 @@ _RUNTIME_MEASURED_COVERED = {
     "OPT19", "OPT21", "OPT24", "OPT25", "OPT49", "OPT50", "OPT51", "OPT100",
     "OPT105",
     "OPT112",
+    # The whole-pipeline fixture bounds the measured OPT131 post-step at the next gate.
+    "OPT131",
 }
 # OPT46/OPT47/OPT64/OPT107 are run-elimination bill levers, OPT65 is exact billing
 # rounding waste below the cluster floor, OPT77 credits removed setup
