@@ -36491,7 +36491,37 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     seeded_workflows = _finding_seed_workflow_paths(findings, workflow_paths)
     opt57_seed_workflows = _opt57_seed_workflow_paths(
         findings_doc.get("workflow_job_graph"), workflow_paths)
-    workflows_in_play = sorted(seeded_workflows | opt57_seed_workflows)
+    repo_info = client.json(f"repos/{repo}")
+    owner = (repo_info or {}).get("owner")
+    fork_docs: dict[str, dict[str, Any]] = {}
+    personal_fork_workflows: dict[str, dict[str, Any]] = {}
+    if ((repo_info or {}).get("fork") is True
+            and isinstance(owner, dict) and owner.get("type") == "User"):
+        permissions = client.json(f"repos/{repo}/actions/permissions", allow_missing=True)
+        if isinstance(permissions, dict) and permissions.get("enabled") is True:
+            from detectors.opt126_personal_fork_actions import explicit_push_branches, workflow_risks
+
+            active_workflows = [path for path, wf in wf_by_path.items()
+                                if wf.get("state") == "active"]
+            fork_docs = _fetch_workflow_docs(
+                client, repo, active_workflows, root=root, source_counts=workflow_yaml_source)
+            branches = None
+            default = (repo_info or {}).get("default_branch")
+            if any(explicit_push_branches(doc) - {default} for doc in fork_docs.values()):
+                # One bounded page. A full page or unreadable list cannot prove absence.
+                branch_rows = client.json(f"repos/{repo}/branches?per_page=100", allow_missing=True)
+                if isinstance(branch_rows, list) and 0 < len(branch_rows) < 100 and all(
+                        isinstance(row, dict) and isinstance(row.get("name"), str)
+                        for row in branch_rows):
+                    branches = {row["name"] for row in branch_rows}
+                    if default not in branches:
+                        branches = None
+            personal_fork_workflows = {
+                path: facts for path, doc in fork_docs.items()
+                if (facts := workflow_risks(doc, branches))
+            }
+    workflows_in_play = sorted(
+        seeded_workflows | opt57_seed_workflows | personal_fork_workflows.keys())
 
     crit_by_wf: dict[str, dict[str, Any]] = {}
     vol_by_wf: dict[str, int | None] = {}
@@ -37185,7 +37215,6 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # Required-status checks (branch protection / rulesets) — fetched here (not
     # later) so the measured-critical-path sample can be scoped to PRs that ran
     # the FULL required suite. None when unreadable (no admin / no protection).
-    repo_info = client.json(f"repos/{repo}")
     default_branch = (repo_info or {}).get("default_branch")
     # The timing sample above is success-only. Reuse its already-fetched all-status
     # page to stamp whether that successful-run median needs a failure-rate caveat;
@@ -38179,9 +38208,9 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # parsed ONCE here (from the local checkout when `--root` gives us one — same commit
     # the report stamps; the API's default-branch HEAD only as a fallback) and reused
     # both for the trigger guard and for OPT24's shard recognizer in the loop below.
-    _wf_docs = _fetch_workflow_docs(
-        client, repo, set(crit_by_wf) | set(jobs_per_run_by_wf), root=root,
-        source_counts=workflow_yaml_source)
+    _wf_docs = {**fork_docs, **_fetch_workflow_docs(
+        client, repo, (set(crit_by_wf) | set(jobs_per_run_by_wf)) - fork_docs.keys(),
+        root=root, source_counts=workflow_yaml_source)}
     _graph = findings_doc.get("workflow_job_graph") or {}
     _OUTPUT_MATRIX_CURRENT_HEADS.clear()
     _output_matrix_blobs: dict[str, str | None] = {}
@@ -40899,6 +40928,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         sample_jobs=_sample_detector_jobs, default_branch=default_branch,
         queue_bypass=lambda: _merge_queue_bypass(client, repo, default_branch),
         push_volume=_default_branch_push_volume,
+        personal_fork_workflows=personal_fork_workflows,
     ))
     # Removing the repeated runs already covers batching them: credit one, not both.
     _queue_repeats = {f["workflow_file"] for f in findings

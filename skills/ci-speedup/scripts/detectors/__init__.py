@@ -59,6 +59,8 @@ class CollectedRuns:
     queue_bypass: Callable[[], bool | None] | None = None
     # A workflow's 30-day default-branch push-run count, or None when unread.
     push_volume: Callable[[str], int | None] | None = None
+    # Active workflows that proved personal ownership and Actions permissions.
+    personal_fork_workflows: Mapping[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def _discover() -> dict[str, Pattern]:

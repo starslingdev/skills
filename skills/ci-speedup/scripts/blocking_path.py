@@ -12725,6 +12725,9 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
         saving = ("Saving: uncredited - compiler build-state and generated-output "
                   "cache overhead can cancel the avoided work. Measure before and "
                   "after on the same workload before crediting seconds.")
+    elif pat == "OPT126":
+        saving = ("The usage estimate describes exposure. No reduction in runner minutes "
+                  "or developer wait is credited.")
     elif wait:
         saving = ("Cost: developer WALL-CLOCK wait before the job starts (queue / "
                   "wait-to-start) - NOT a runner-bill saving and NOT off the critical "
@@ -12787,7 +12790,8 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
     # Build the fence CONTENT separately from the ``` delimiters so it can be fence-safed
     # per-line (repo text — `title`, `locs` — assembled here must not close the fence), while the
     # delimiters are emitted structurally, never through the sanitizer.
-    body = ["ci-speedup measured the pattern below but does NOT prescribe the fix -",
+    proof = ("confirmed the configuration" if pat == "OPT126" else "measured the pattern")
+    body = [f"ci-speedup {proof} below but does NOT prescribe the fix -",
             "investigate it in the repo and apply a safe change.", "",
             f"Pattern: {pat} - {title}.",
             f"Where: {locs}."]
@@ -12931,6 +12935,10 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             "moving the step to its own job",
             "the new job's checkout and setup duration were not measured"))
         body += ["", *_SPLIT_JOB_CHECKLIST, ""]
+    if pat == "OPT126":
+        from detectors.opt126_personal_fork_actions import FORK_ACTIONS_RAILS
+
+        body.extend(FORK_ACTIONS_RAILS)
     if pat == "OPT125":
         body += [
             "Before removing anything, confirm that the merge queue is required and",
@@ -14584,7 +14592,7 @@ def _also_noticed_block(findings: list[dict[str, Any]],
         return any(m.get("non_pr_lane") is True
                    or m.get("opt17_health_interval")
                    or (_num(m.get("modeled_step_saving_ceiling_s")) or 0.0) > 0
-                   for m in members) or pat == "OPT82" or (
+                   for m in members) or pat in {"OPT82", "OPT126"} or (
             pat == "OPT32" and any(
                 isinstance(m.get("path_filter_measurement"), dict)
                 and m["path_filter_measurement"].get("status") == "unmeasured"
@@ -14699,6 +14707,10 @@ def _also_noticed_block(findings: list[dict[str, Any]],
         for member in ms:
             if (_num(member.get("modeled_step_saving_ceiling_s")) or 0.0) > 0:
                 lines.append("**Modeled step:** " + _flatten_cell(member["size_note"]))
+            if member.get("personal_fork_actions"):
+                from runner_pricing import fork_compute_exposure_line
+
+                lines.append(fork_compute_exposure_line(member, doc))
             schema = _as_dict(member.get("test_schema_build"))
             if schema.get("start_line") and schema.get("end_line"):
                 lines += ["", "**Schema-build boundaries (captured log):**", "",

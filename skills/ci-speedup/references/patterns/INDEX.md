@@ -75,6 +75,7 @@ This order is also the compiled file's order; contributors see `README.md`.
 - OPT107 — Default-Branch Full CI Runs Too Often to Stay Current (HIGH, data-driven) — dense post-merge validation can batch against the current tip
 - OPT117 — Job holds a runner while polling another run (MEDIUM, data-driven) — measured Actions status waiting
 - OPT125 — Default branch re-runs what the merge queue already passed (MEDIUM, data-driven) — post-merge run repeats a commit the queue passed
+- OPT126 — Active Actions workflows on a personal fork can consume compute (MEDIUM, data-driven) — verify exposure before changing fork CI
 ## Category 8 — Release Workflow
 - OPT41 — `TURBO_FORCE: true` Disabling All Caching (HIGH, static) — TURBO_FORCE in release
 - OPT42 — `TURBO_CACHE: remote:rw` in Release (HIGH, static) — TURBO_CACHE remote:rw in release

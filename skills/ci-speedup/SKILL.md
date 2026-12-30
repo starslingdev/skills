@@ -336,6 +336,8 @@ dropped (never reframed into a softer finding):
 1. **Specific root cause** — a named catalog pattern, not "a step is slow"
    or "a step's duration varies". An observation is not a finding. (The
    patterns cut under this rule: [references/detection-engine.md](references/detection-engine.md).)
+   A confirmed personal-fork Actions exposure (OPT126) is configuration hygiene. It may
+   show a modeled schedule bound without run history and never credits a speed or usage saving.
 2. **Positive instance evidence** — proof the defect actually costs time on
    *this* repo: the cacheable step ran uncached with measurable cost, the
    long leg measurably gates the matrix, etc. The *absence* of a signal
@@ -400,7 +402,8 @@ Reference docs (read on demand — each links one level deep from here; outside 
 ## Data handling
 
 Reads GitHub Actions run/job/log data and workflow YAML through a fixed,
-enumerated set of `gh` API calls, plus, when `sling` is set up, read-only `sling whoami` plus `runs list`, `top` and `time` scoped by `--repo`. Audit collection is read-only; phase 7 may
+enumerated set of `gh` API calls (including repository Actions permissions for a confirmed personal fork,
+and at most one branch-list page when its workflow uses literal push branches), plus, when `sling` is set up, read-only `sling whoami` plus `runs list`, `top` and `time` scoped by `--repo`. Audit collection is read-only; phase 7 may
 rerun exact-head CI after an authorized push, but never modifies repository
 contents, commits or pushes. Critical path + findings are **derived in-process,
 stored locally** (`findings.json` + report in scratch; the report lands in the working directory only on the opt-in save).
