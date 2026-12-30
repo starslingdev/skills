@@ -59,6 +59,10 @@ _SHIPS_RE = re.compile(
     r"(?<![a-z0-9])(release[sd]?|publish(ing)?|deploy(s|ment)?)(?![a-z0-9])", re.I)
 
 # The line the first trial commit adds and the second removes.
+# Event fields that differ between opening a pull request and pushing to it, or between
+# two pushes, so they can select different work.
+_PUSH_FIELD_RE = re.compile(
+    r"""\bevent(?:\.|\[\s*['"])(?:action|before|after|created|forced|commits|head_commit|compare)\b""")
 TRIAL_COMMENT = "# StarSling trial"
 
 DISCLOSURE = "StarSling makes this skill and sells this runner."
@@ -230,9 +234,13 @@ def prompt_lines(offer: dict) -> list[str]:
         "1. Find the installed ci-speedup skill's folder (SKILL_DIR below) and run:",
         "   python3 SKILL_DIR/scripts/runner_trial.py --help",
         "   If it is missing, ask the user to install the skill before anything else.",
-        "2. Read the workflow. Stop and say why if this job would not run on a draft pull",
-        "   request that changes only this file (triggers, path filters, if: conditions), or",
-        "   if running it again would deploy or publish something.",
+        "2. Read the workflow. Stop and say why if any of these is true:",
+        "   - The job does not run on pull_request or push (pull_request_target does not count).",
+        "   - It would not run, or would skip most of its usual work, on a draft pull request",
+        "     that changes only this file (path filters, if: conditions, affected-only tests).",
+        "   - The workflow reads github.event.action, .before, .after or .head_commit.",
+        "   - The file that sets this job's runs-on is in another repository.",
+        "   - Running it again would deploy or publish something.",
         "3. Ask the user to sign up and install the StarSling GitHub App on this",
         f"   repository's organization: {facts['signup']}",
         "   An organization owner approves the first install. If the App is already there, it",
@@ -244,8 +252,8 @@ def prompt_lines(offer: dict) -> list[str]:
         f"   BEFORE adds the comment line \"{TRIAL_COMMENT}\" above this job's runs-on.",
         "   If runs-on spans several lines, BEFORE also puts it on one line.",
         f"   AFTER removes that comment and changes only that runs-on line, to {new}.",
-        "   Keep every step, name and matrix value. If runs-on is an expression, such as a",
-        "   matrix value, extend it on that line so that only this job gets the new label.",
+        "   Keep every step, name and matrix value. For a matrix job, make runs-on an",
+        "   expression on that line that gives the new label to this job only.",
         "5. Show the user the change and what it will use, and ask before pushing anything:",
         f"   {runs} successful runs of this job on each side (1 warm-up, {MIN_TRIAL_RUNS} "
         "measured). Each push",
@@ -253,10 +261,11 @@ def prompt_lines(offer: dict) -> list[str]:
         "   that need this one.",
         "6. Push BEFORE and open a draft pull request. Once its run has started, push AFTER, so",
         "   the default branch has no time to change in between. When the job has finished once",
-        "   in both, run step 7: it says at once if the two runs cannot be compared, and then",
-        "   more runs would be wasted. Otherwise rerun this job, one run",
+        "   in both, run step 7. If it says not comparable, stop, show the reason, and ask",
+        "   before starting over: more runs cannot fix it. Otherwise rerun this job, one run",
         f"   at a time and taking turns between the two, until each has {runs} successful runs.",
-        "   If BEFORE was cancelled by the second push, rerun it too.",
+        "   If the second push cancelled BEFORE, wait for AFTER to finish, then rerun all of",
+        "   BEFORE once: gh run rerun RUN_ID",
         "   gh run view RUN_ID --json jobs --jq '.jobs[] | {name, databaseId}'",
         "   gh run rerun RUN_ID --job DATABASE_ID   (read the id again before each rerun)",
         "   If the job fails on StarSling, stop, show the error, and offer to undo the trial.",
@@ -319,25 +328,20 @@ def attempts(repo: str, run_id: int, job: str, *, fetch=_gh) -> list[dict]:
     run = fetch(f"repos/{repo}/actions/runs/{run_id}")
     pulls = run.get("pull_requests") or []
     pull = pulls[0] if len(pulls) == 1 else {}
-    # Reusable workflows it called: `owner/repo/.github/workflows/x.yml@ref`. One taken from
-    # this branch changes with it; any other is pinned elsewhere and must not have moved.
-    called, pinned = set(), set()
-    for row in run.get("referenced_workflows") or []:
-        name, _, ref = str(row.get("path")).partition("@")
-        ref = str(row.get("ref") or ref)
-        if name.lower().startswith(repo.lower() + "/") and (
-                run.get("head_sha") in (row.get("sha"), ref)
-                or ref.startswith("refs/pull/") or ref == f"refs/heads/{run.get('head_branch')}"):
-            called.add(name[len(repo) + 1:])
-        else:
-            pinned.add((name, ref, row.get("sha")))
+    count = int(run.get("run_attempt") or 1)
+    called, pinned = _called_workflows(repo, run)
+    if pinned:
+        # Rerunning a whole run looks a branch or tag up again, so read every attempt.
+        for attempt in range(1, count):
+            pinned |= _called_workflows(
+                repo, fetch(f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}"))[1]
     facts = {"origin": (str(run.get("path")).split("@")[0],
                         (run.get("head_repository") or {}).get("full_name"),
                         run.get("head_branch"), pull.get("number"), run.get("event")),
              "base": (pull.get("base") or {}).get("ref"), "called": called, "pinned": pinned,
              "sha": run.get("head_sha"), "created": run.get("created_at")}
     rows: dict[str, dict] = {}
-    for attempt in range(1, int(run.get("run_attempt") or 1) + 1):
+    for attempt in range(1, count + 1):
         page, named = 1, 0
         while True:
             jobs = fetch(f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs"
@@ -361,6 +365,24 @@ def attempts(repo: str, run_id: int, job: str, *, fetch=_gh) -> list[dict]:
                 break
             page += 1
     return [rows[key] for key in sorted(rows)]
+
+
+def _called_workflows(repo: str, run: dict) -> tuple[set, set]:
+    """The reusable workflows a run called (`owner/repo/.github/workflows/x.yml@ref`):
+    the paths taken from its own commit, then the ones taken from anywhere else."""
+    own_refs = {run.get("head_sha")}
+    if str((run.get("head_repository") or {}).get("full_name")).lower() == repo.lower():
+        own_refs.add(f"refs/heads/{run.get('head_branch')}")
+    called, pinned = set(), set()
+    for row in run.get("referenced_workflows") or []:
+        name, _, ref = str(row.get("path")).partition("@")
+        ref = str(row.get("ref") or ref)
+        if name.lower().startswith(repo.lower() + "/") and (
+                own_refs & {ref, row.get("sha")} or ref.startswith("refs/pull/")):
+            called.add(name[len(repo) + 1:])
+        else:
+            pinned.add((name, ref, row.get("sha")))
+    return called, pinned
 
 
 def _moment(value: str) -> datetime:
@@ -395,17 +417,20 @@ def workload_change(repo: str, job: str, before: dict, after: dict, *,
     called = path in before["called"] and path in after["called"]
     if path != before["origin"][0] and not called:
         return f"the changed file ({_plain(path)}) is not the workflow that ran"
-    old, new = (_file_text(fetch(f"repos/{repo}/contents/{quote(path)}?ref={row['sha']}"))
-                for row in (before, after))
+    def read(name: str, row: dict) -> str:
+        content = fetch(f"repos/{repo}/contents/{quote(name)}?ref={row['sha']}")
+        return base64.b64decode(content.get("content") or "").decode("utf-8")
+
+    old, new = read(path, before), read(path, after)
+    ran = old if path == before["origin"][0] else old + "\n" + read(before["origin"][0], before)
+    if any(_PUSH_FIELD_RE.search(line) for line in ran.splitlines()
+           if not line.lstrip().startswith("#")):
+        return "the workflow reads event details that differ between the two pushes"
     reason = _runner_line_change(old, new, job, after["label"], called)
     if reason is None and event == "pull_request" and _base_moved(repo, before, after, fetch):
         # A pull request run tests the branch merged with its base branch.
         return "the base branch changed between the two runs, or that could not be checked"
     return reason
-
-
-def _file_text(content: dict) -> str:
-    return base64.b64decode(content.get("content") or "").decode("utf-8")
 
 
 def _runner_line_change(old: str, new: str, job: str, label: str, called: bool) -> str | None:
@@ -419,9 +444,6 @@ def _runner_line_change(old: str, new: str, job: str, label: str, called: bool) 
         return "the workflow file changed in more than one line"
     if not all(re.match(r"\s*runs-on:\s*\S", line) for line in edits[0]):
         return "the changed line is not a `runs-on` line"
-    if re.search(r"\bevent\.(?:before|after)\b", old):
-        # Set on some pushes and not on others, so it can select different work.
-        return "the workflow reads the previous commit of a push, which differs between the runs"
     try:
         import yaml  # PyYAML is a stated requirement of the skill (SKILL.md)
     except ImportError:

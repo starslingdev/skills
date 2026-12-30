@@ -55,7 +55,8 @@ The report's prompt has the steps. The points that matter most:
 - The user signs up and installs the GitHub App. An organization owner approves the
   first install. Never create an account or an organization for them.
 - Both sides run in one new pull request from the default branch: BEFORE adds only a
-  comment to the workflow file, AFTER changes only the job's `runs-on`. Never use
+  comment to the workflow file (and puts `runs-on` on one line if it was not), AFTER
+  removes the comment and changes only the job's `runs-on`. Never use
   another person's branch or rerun their checks.
 - Ask before pushing. Say how many runs it takes, and that each push also starts the
   pull request's other checks. Ask again before going past that number.
@@ -77,7 +78,8 @@ gives no verdict unless all of this holds:
   `runs-on`, and it names the runner the job moved to.
 - The pull request's base branch did not move between the two runs, and neither did a
   reusable workflow from outside the branch.
-- The workflow does not read a push's previous commit (`github.event.before`).
+- The workflow does not read event details that differ between two pushes, such as
+  `github.event.action` or `github.event.before`.
 - Every timed run executed the same steps, on one kind of machine per side.
 - The two sides took turns: neither finished before the other started.
 

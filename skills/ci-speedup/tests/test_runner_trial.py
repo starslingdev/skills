@@ -7,6 +7,7 @@ from decimal import Decimal
 import json
 import re
 import shlex
+import subprocess
 import sys
 
 import pytest
@@ -417,7 +418,7 @@ _NEXT = {**_RUN, "sha": "bbb", "created": "2026-12-30T10:02:00Z", "label": _LABE
 
 
 def _change(before=_RUN, after=_NEXT, old=_YAML, new=_MOVED, status="ahead", job="test",
-            files=((_CI, "modified"),), pushes=("2026-12-30T09:00:00Z",)):
+            files=((_CI, "modified"),), pushes=("2026-12-30T09:00:00Z",), caller=""):
     def fetch(endpoint):
         if "/compare/aaa...bbb" in endpoint:
             return {"status": status,
@@ -426,6 +427,8 @@ def _change(before=_RUN, after=_NEXT, old=_YAML, new=_MOVED, status="ahead", job
             return {"status": "identical", "files": []}
         if "/contents/" in endpoint:
             text = old if endpoint.endswith("ref=aaa") else new
+            if caller and _CI in endpoint:
+                text = caller
             return {"content": base64.b64encode(text.encode()).decode()}
         assert endpoint == "repos/o/r/activity?ref=refs/heads/main&per_page=100"
         return [{"timestamp": when} for when in pushes]
@@ -463,6 +466,7 @@ _STRATEGY = "    strategy:\n      matrix:\n        os: [ubuntu-latest]\n"
     {side: text.replace("  lint:\n", "  lint:\n    name: ${{ matrix.task }}\n")
      for side, text in (("old", _YAML), ("new", _MOVED))},
     {**_named("Unit${{ matrix.suffix }}", _STRATEGY), "job": "Unit"},
+    {side: "# reads github.event.before\n" + text for side, text in (("old", _YAML), ("new", _MOVED))},
     {side: text.replace("CI: true", "SINCE: 2026-01-01")
      for side, text in (("old", _YAML), ("new", _MOVED))},
     _both(pinned={("x/y/.github/workflows/b.yml", "main", "111")}),
@@ -519,8 +523,12 @@ _INLINE = """jobs:
     ({"before": {**_RUN, "pinned": {("x/y/.github/workflows/b.yml", "main", "111")}},
       "after": {**_NEXT, "pinned": {("x/y/.github/workflows/b.yml", "main", "222")}}},
      "outside this branch changed"),
-    ({side: text.replace("CI: true", "BASE: ${{ github.event.before }}")
-      for side, text in (("old", _YAML), ("new", _MOVED))}, "previous commit"),
+    *(({side: text.replace("CI: true", f"BASE: ${{{{ github.{field} }}}}")
+        for side, text in (("old", _YAML), ("new", _MOVED))}, "event details")
+      for field in ("event.before", "event.after", "event.action == 'opened'",
+                    "event['before']", "event.head_commit.message")),
+    ({**_both(called={_REUSED}), "files": ((_REUSED, "modified"),), "job": "ci / test",
+      "caller": "with: {since: '${{ github.event.before }}'}"}, "event details"),
     (_swap("    # StarSling trial\n    runs-on: ubuntu-latest",
            "    runs-on: ubuntu-latest # x"), "one job's `runs-on`"),
     # A file that cannot be read.
@@ -600,7 +608,80 @@ def test_attempts_count_each_real_run_once():
         assert row["pinned"] == {("other/r/.github/workflows/a.yml", "v1", "111"),
                                  ("o/r/.github/workflows/b.yml", "main", "222")}
         assert (row["sha"], row["created"]) == ("abc", "2026-12-01T00:00:00Z")
-    assert all(row["github_hosted"] for row in rows) and len(calls) == 5
+    assert all(row["github_hosted"] for row in rows)
+    assert len(calls) == 8  # the run, its three earlier attempts, and four job lists
+
+
+@pytest.mark.parametrize("row,own", [
+    ({"path": f"o/r/{_REUSED}@refs/pull/7/merge", "sha": "m", "ref": "refs/pull/7/merge"}, True),
+    ({"path": f"o/r/{_REUSED}@trial", "sha": "m", "ref": "refs/heads/trial"}, True),
+    ({"path": f"o/r/{_REUSED}@abc", "sha": "abc"}, True),
+    ({"path": f"o/r/{_REUSED}@main", "sha": "m", "ref": "refs/heads/main"}, False),
+    ({"path": f"x/y/{_REUSED}@abc", "sha": "abc"}, False),
+])
+def test_only_a_workflow_from_the_same_commit_counts_as_part_of_it(row, own):
+    run = {"head_sha": "abc", "head_branch": "trial", "referenced_workflows": [row],
+           "head_repository": {"full_name": "o/r"}}
+    called, pinned = rt._called_workflows("o/r", run)
+    assert (called == {_REUSED} and not pinned) is own and (len(pinned) == 1) is not own
+    # A fork's branch may share its name with one of this repository's.
+    fork = {**run, "head_repository": {"full_name": "fork/r"}}
+    if row.get("ref") == "refs/heads/trial":
+        assert rt._called_workflows("o/r", fork)[1]
+
+
+def test_a_shared_workflow_that_moved_between_reruns_is_seen():
+    def fetch(endpoint):
+        if "/jobs" in endpoint:
+            return {"jobs": [{"name": "test", "conclusion": "success",
+                              "started_at": "2026-12-01T00:00:00Z",
+                              "completed_at": "2026-12-01T00:01:00Z"}]}
+        sha = "old" if endpoint.endswith("/attempts/1") else "new"
+        return {"run_attempt": 2, "referenced_workflows": [{"path": "x/y/b.yml@v1", "sha": sha}]}
+    (row,) = rt.attempts("o/r", 7, "test", fetch=fetch)
+    assert row["pinned"] == {("x/y/b.yml", "v1", "old"), ("x/y/b.yml", "v1", "new")}
+
+
+@pytest.mark.parametrize("extra,first", [
+    ((), "test ran faster on StarSling: 5m 00s, down from 10m 00s."),
+    (("src/a.py",), "Trial result for test: not comparable."),
+])
+def test_the_command_reads_both_runs_and_prints_the_result(monkeypatch, capsys, extra, first):
+    sides = {1: ("aaa", "ubuntu-latest", "GitHub Actions", 10, 0),
+             2: ("bbb", _LABEL, "Default", 5, 15)}
+
+    def fetch(endpoint):
+        run = re.search(r"/actions/runs/(\d)", endpoint)
+        if run:
+            sha, label, group, minutes, offset = sides[int(run[1])]
+            attempt = re.search(r"/attempts/(\d)/jobs", endpoint)
+            if attempt:
+                start = f"2026-12-30T1{attempt[1]}:{offset:02}:00Z"
+                return {"jobs": [{
+                    "name": "test", "conclusion": "success", "labels": [label],
+                    "runner_group_name": group, "steps": [{"name": "Run", "conclusion": "success"}],
+                    "started_at": start,
+                    "completed_at": start.replace(f":{offset:02}:", f":{offset + minutes:02}:")}]}
+            return {"path": _CI, "event": "push", "head_branch": "trial", "head_sha": sha,
+                    "head_repository": {"full_name": "o/r"}, "run_attempt": 4,
+                    "created_at": "2026-12-30T11:00:00Z"}
+        if "/compare/aaa...bbb" in endpoint:
+            return {"status": "ahead", "files": [
+                {"filename": name, "status": "modified"} for name in (_CI, *extra)]}
+        if "/contents/" in endpoint:
+            text = _YAML if endpoint.endswith("ref=aaa") else _MOVED
+            return {"content": base64.b64encode(text.encode()).decode()}
+        assert endpoint == "repos/o/r"
+        return {"private": True, "visibility": "private"}
+
+    # `fetch=_gh` is bound when each function is defined, so replace the command it runs.
+    def run(args, **_):
+        endpoint = next(arg for arg in args if arg.startswith("repos/"))
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(fetch(endpoint)), stderr="")
+
+    monkeypatch.setattr(rt.subprocess, "run", run)
+    assert rt.main(["--repo", "o/r", "--job", "test", "--before-run", "1", "--after-run", "2"]) == 0
+    assert capsys.readouterr().out.startswith(first)
 
 
 def test_two_jobs_with_one_name_are_not_mixed():
