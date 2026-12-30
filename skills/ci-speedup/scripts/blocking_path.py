@@ -314,6 +314,12 @@ def _is_pole_structural(f: dict[str, Any]) -> bool:
 _CATALOG_REPO = "starslingdev/skills"
 _CATALOG_PATH = "skills/ci-speedup/references/optimization-patterns.md"
 _DEFAULT_CATALOG_BRANCH = "main"
+_TEST_SELECTION_SAFETY = (
+    "Before relying on a scoped test selector, qualify it against the full suite. "
+    "Read the installed references/test-selection-safety.md or see "
+    f"https://github.com/{_CATALOG_REPO}/blob/{_DEFAULT_CATALOG_BRANCH}/"
+    "skills/ci-speedup/references/test-selection-safety.md"
+)
 
 
 def _num(v: Any) -> float | None:
@@ -6737,6 +6743,8 @@ def _build_agent_prompt(leaf: dict[str, Any] | None, pole: dict[str, Any],
                 f"- {addr}", ""]
 
     constraints = [f"- {meta['constraints']}"]
+    if any(f.get("pattern") == "OPT70" for f in structural or []):
+        constraints.append(f"- {_TEST_SELECTION_SAFETY}")
     if fix_key in {
         "per-invocation-startup", "per-item-build-startup",
         "per-item-scan-startup", "per-case-worker-pool-startup",
@@ -7019,6 +7027,8 @@ def _build_generic_agent_prompt(pole: dict[str, Any],
                 f"its catalog fix recipe ({effect}). The step above is the load-bearing "
                 "one that lever "
                 f"targets; {log_ref} to see what inside it the lever reshapes.", ""]
+    if "OPT70" in struct_pats:
+        out += [f"- {_TEST_SELECTION_SAFETY}", ""]
     if opt79:
         out += ["MEASURED CACHE PATTERN MATCHED",
                 "- OPT79 (a cache that costs more than it saves) matched this pole - "
