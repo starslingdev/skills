@@ -33,6 +33,7 @@ This order is also the compiled file's order; contributors see `README.md`.
 - OPT77 — Repeated Fixed Setup Across Independent Small Jobs (MEDIUM, data-driven) — small checks each pay full setup
 - OPT105 — Local Hook Work Is Repeated in Pull-Request CI (MEDIUM, data-driven) — measured PR steps repeat a resolved local-hook command
 - OPT113 — A Test Fixture Is Much Larger Than Its Contract Needs (MEDIUM, static) — test archives or hashes a full executable when bytes suffice
+- OPT128 — Disposable Postgres keeps full durability on a database test gate (MEDIUM, data-driven) — benchmark only disposable databases on measured test gates
 ## Category 3 — Docker
 - OPT17 — Sleep-Based Container Readiness (MEDIUM, static) — fixed sleeps or slow service health probes
 - OPT18 — All Containers Started for Single-Service Tests (MEDIUM, static) — compose up starts every service
