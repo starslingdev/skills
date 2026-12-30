@@ -13013,6 +13013,10 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             "Leave the merge-queue run complete. If the queue is ever turned off, the",
             "default-branch run must come back in the same change.",
         ]
+    if pat == "OPT130":
+        from detectors.opt130_playwright_ui_login import LOGIN_REUSE_RAILS
+
+        body.extend(LOGIN_REUSE_RAILS)
     body += [saving, "",
              "Read the catalog entry (background, fix recipe, and guardrail):",
              f"  {url}", ""]
@@ -19112,6 +19116,11 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                         f"**Catalog observation — {observation}: {_flatten_cell(finding['title'])}**",
                         "", _flatten_cell(finding["evidence"]),
                         f"**Catalog fix recipe:** {_catalog_anchor(catalog_url, [finding])}", ""]
+                    if observation == "OPT130":
+                        detector_note_lines += _hygiene_prompt(
+                            observation, finding["title"], [finding],
+                            _catalog_anchor(catalog_url, [finding]))
+                        detector_note_lines.append("")
                     break
         if detector_note.get("detector_timer_cadence_observation"):
             for finding in all_findings:

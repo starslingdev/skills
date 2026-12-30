@@ -113,6 +113,7 @@ This order is also the compiled file's order; contributors see `README.md`.
 - OPT103 — Lighthouse CI Audits Every URL N Times Per Pass, One After Another (MEDIUM, data-driven) — passes x URLs x runs, audited one after another
 - OPT106 — Runtime TypeScript Transpilation on the Long Pole (HIGH, data-driven) — a heavy long-pole step runs TypeScript through a runtime loader
 - OPT123 — One lint rule dominates the captured step (MEDIUM, data-driven) — rule time measured against the same step
+- OPT130 — Playwright logs in through the UI for each test (MEDIUM, data-driven) — repeated login on a merge-gating test step
 ## Category 12 — Build Caching (language-agnostic)
 - OPT61 — Missing Dependency Caching (HIGH, static) — compiled-language deps uncached
 - OPT62 — Build Artifacts Destroyed Before Every Run (HIGH, static) — rm -rf of build dirs every run
