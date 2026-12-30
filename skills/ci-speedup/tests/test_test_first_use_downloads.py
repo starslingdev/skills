@@ -101,3 +101,96 @@ def test_duration_needs_one_complete_native_download():
     assert _transfer(progress, captured, folder, "7.0.14") == ("download", 17)
     assert _transfer(progress[1:], captured[1:], folder, "7.0.14") == ("download", None)
     assert _transfer(progress * 2, captured * 2, folder, "7.0.14") == ("download", None)
+
+
+def test_an_absolute_hosted_home_cache_covers_the_duckdb_extensions(tmp_path, monkeypatch):
+    home = "/".join(("", "home", "runner"))
+    prefix = (
+        "      - uses: actions/cache/restore@v4\n"
+        f"        with: {{path: {home}/.duckdb/extensions, key: extension}}\n")
+    findings, _ = _run(tmp_path, monkeypatch, _TIMEOUT, prefix=prefix)
+    assert findings == [], "the Ubuntu runner's absolute cache path covers the home directory"
+
+
+def test_cache_save_is_not_a_restore(tmp_path, monkeypatch):
+    prefix = (
+        "      - uses: actions/cache/save@v4\n"
+        "        with: {path: ~/.duckdb/extensions, key: extension}\n")
+    findings, _ = _run(tmp_path, monkeypatch, _TIMEOUT, prefix=prefix)
+    assert len(findings) == 1, "saving a path does not restore the downloaded files"
+
+
+def test_a_duckdb_extension_directory_override_withholds_default_cache_advice(tmp_path, monkeypatch):
+    source = _SOURCE.replace('    duckdb.sql("INSTALL httpfs")',
+                             '    duckdb.sql("SET extension_directory = \'/tmp/extensions\'")\n'
+                             '    duckdb.sql("INSTALL httpfs")')
+    findings, _ = _run(tmp_path, monkeypatch, _TIMEOUT, source=source)
+    assert findings == [], "a source-level storage override makes the default folder unproven"
+
+
+def test_github_transfer_timestamps_are_normalized_for_python_floor(monkeypatch):
+    from datetime import datetime
+
+    import blocking_path
+    from detectors import opt133_test_downloads as detector
+
+    class FloorDatetime(datetime):
+        @classmethod
+        def fromisoformat(cls, value):
+            if value.endswith("Z") or ".0000000" in value:
+                raise ValueError("Python 3.9 datetime requires an offset and at most six fractional digits")
+            return super().fromisoformat(value)
+
+    # Exercise the detector's direct datetime lookup as if Python 3.9 were in use.
+    monkeypatch.setattr(detector, "datetime", FloorDatetime, raising=False)
+    monkeypatch.setattr(blocking_path, "datetime", FloorDatetime)
+    progress = ['Downloading MongoDB "7.0.14": 0% (0mb / 84mb)',
+                'Downloading MongoDB "7.0.14": 100% (84mb / 84mb)']
+    captured = [f"2026-12-30T21:00:{seconds:02d}.0000000Z {line}"
+                for seconds, line in zip((0, 17), progress)]
+    assert detector._transfer(progress, captured, "~/.cache/mongodb-binaries", "7.0.14") == (
+        "download", 17)
+
+
+def test_duckdb_source_lead_names_the_test_file_and_line(tmp_path, monkeypatch):
+    _, report = _run(tmp_path, monkeypatch, "1 passed in 0.2s")
+    assert "tests/test_remote.py:4" in report, "show where the test requests the file"
+    assert "BEGIN UNTRUSTED LOG CONTENT" in report
+
+
+def test_duckdb_download_preserves_the_app_fixture_observation(tmp_path, monkeypatch):
+    from test_app_rebuild_per_test import _LEAD
+
+    _, report, _ = _replay(
+        tmp_path, monkeypatch, steps=[("pytest -q", [
+            _TIMEOUT, "============================== 6 passed in 30.00s ==============================",
+        ])],
+        layout={"conftest.py": _LEAD, "tests/test_remote.py": _SOURCE},
+    )
+    assert "Catalog observation - OPT133" in report
+    assert "Catalog observation - OPT119" in report, "the download observation must not hide the app fixture"
+
+
+def test_later_js_step_still_gets_a_download_observation(tmp_path, monkeypatch):
+    _, report, doc = _replay(
+        tmp_path, monkeypatch,
+        steps=[("pytest -q", ["1 passed in 0.2s"]),
+               ("pnpm vitest run", ['Downloading MongoDB "7.0.14": 100% (84mb / 84mb)'])],
+        layout={"tests/test_remote.py": _SOURCE, "tests/remote.test.ts": _JS_MONGO},
+    )
+    matching = [finding for finding in doc["findings"] if finding["pattern"] == "OPT133"]
+    assert len(matching) == 2, "discover downloads in both declared test steps"
+    assert "7.0.14" in report and "httpfs" in report
+
+
+def test_confirmed_later_download_replaces_the_source_only_lead(tmp_path, monkeypatch):
+    _, report, doc = _replay(
+        tmp_path, monkeypatch,
+        steps=[("pytest -q", ["1 passed in 0.2s"]),
+               ("python -m pytest -q", [_TIMEOUT])],
+        layout={"tests/test_remote.py": _SOURCE},
+    )
+    matching = [finding for finding in doc["findings"] if finding["pattern"] == "OPT133"]
+    assert len(matching) == 1
+    assert "test step logged a download failure" in matching[0]["evidence"], "choose the later runtime proof"
+    assert "no captured download or download failure for it" not in report

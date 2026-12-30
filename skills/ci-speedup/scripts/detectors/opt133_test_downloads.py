@@ -4,9 +4,9 @@ from __future__ import annotations
 import ast
 import json
 from collections.abc import Iterable
-from datetime import datetime
 from fnmatch import fnmatchcase
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from posixpath import normpath
 import re
 from typing import Any
 
@@ -32,9 +32,23 @@ _MONGO_VERSION = re.compile(
     r"""\bMongoMemoryServer\.create\(\s*\{\s*binary:\s*\{\s*version:\s*['"](\d+\.\d+\.\d+)['"]\s*,?\s*\}\s*,?\s*\}\s*\)"""
 )  # report-defaults: internal
 _CACHE_PREFIX = re.compile(r"^(?:~|\$HOME|\$\{HOME\})/")  # report-defaults: internal
+_DUCKDB_STORAGE_OVERRIDE = re.compile(
+    r"""\b(?:set|reset)\s+(?:(?:global|local)\s+)?extension_directory\b"""
+    r"""|\bextension_directory\b['"]?\s*[:=]""", re.I,
+)  # report-defaults: internal
 
 
-def _python_extensions(text: str) -> set[str]:
+def _declared_host_home(job: dict) -> str | None:
+    """Recognize a literal standard hosted runner's home for absolute cache paths."""
+    label = str(job.get("runs-on") or "")
+    if re.fullmatch(r"ubuntu-(?:latest|\d{2}\.\d{2})(?:-arm)?", label):
+        return PurePosixPath("/", "home", "runner").as_posix()
+    if re.fullmatch(r"macos-(?:latest|\d+)(?:-intel)?", label):
+        return PurePosixPath("/", "Users", "runner").as_posix()
+    return None
+
+
+def _python_extensions(text: str) -> set[tuple[str, int]]:
     try:
         tree = ast.parse(text)
     except (SyntaxError, RecursionError, ValueError):
@@ -54,14 +68,14 @@ def _python_extensions(text: str) -> set[str]:
         if not isinstance(arg, ast.Constant) or not isinstance(arg.value, str):
             continue
         if call.func.attr in {"sql", "execute"} and (match := _INSTALL.fullmatch(arg.value.strip())):
-            found.add(match[1].lower())
+            found.add((match[1].lower(), call.lineno))
         if call.func.attr == "install_extension" and not call.keywords:
             if match := _INSTALL.fullmatch("INSTALL " + arg.value):
-                found.add(match[1].lower())
+                found.add((match[1].lower(), call.lineno))
     return found
 
 
-def _js_assets(text: str) -> set[tuple[str, str]]:
+def _js_assets(text: str) -> set[tuple[str, str, int]]:
     from scan import _tal_strip_js_comments
 
     source = _tal_strip_js_comments(text)
@@ -70,13 +84,15 @@ def _js_assets(text: str) -> set[tuple[str, str]]:
         module = re.escape(match[1])
         owners = re.findall(rf"(?m)^\s*const (\w+) = new {module}\.Database\(", source)
         for owner in owners:
-            for statement in re.findall(
+            for statement in re.finditer(
                 rf"""\b{re.escape(owner)}\.(?:run|exec)\(\s*['"]([^'"\n]+)['"]""", source
             ):
-                if install := _INSTALL.fullmatch(statement.strip()):
-                    assets.add((_DUCKDB_FOLDER, install[1].lower()))
+                if install := _INSTALL.fullmatch(statement[1].strip()):
+                    line = source.count("\n", 0, statement.start()) + 1
+                    assets.add((_DUCKDB_FOLDER, install[1].lower(), line))
     if _MONGO_IMPORT.search(source):
-        assets.update((_MONGO_FOLDER, version) for version in _MONGO_VERSION.findall(source))
+        for match in _MONGO_VERSION.finditer(source):
+            assets.add((_MONGO_FOLDER, match[1], source.count("\n", 0, match.start()) + 1))
     return assets
 
 
@@ -95,17 +111,33 @@ def _cache_unproven(workflow: dict, job: dict, steps: list[dict], folder: str) -
             name in env for name in home_overrides | {"HOME"}
         ):
             return True
+    home = _declared_host_home(job)
+    target = f"{home}{folder[1:]}" if home else folder
     for step in _cache_action_steps({"steps": steps}):
+        if str(step.get("uses") or "").lower().startswith("actions/cache/save@"):
+            continue  # saving a cache never restores a file for this job
         with_args = step.get("with") or {}
         if not isinstance(with_args, dict) or not isinstance(with_args.get("path"), str):
             return True
         for entry in with_args["path"].splitlines():
-            value = _resolved_cache_env_path(entry.strip(), workflow, job, step)
+            entry = entry.strip()
+            if not entry or entry.startswith("!"):
+                continue
+            value = _resolved_cache_env_path(entry, workflow, job, step)
             if value is None or "$" in _CACHE_PREFIX.sub("", value):
                 return True
-            path = _CACHE_PREFIX.sub("~/", value).rstrip("/")
-            if (path == folder or folder.startswith(path + "/")
-                    or path.startswith(folder + "/") or fnmatchcase(folder, path)):
+            path = _CACHE_PREFIX.sub("~/", value)
+            if path.startswith("~/"):
+                path = f"{home}{path[1:]}" if home else path
+            elif not path.startswith("/"):
+                # The cache action resolves relative patterns in the workspace.
+                # Those globs cannot establish a restore into a home folder.
+                continue
+            elif home is None:
+                return True  # an absolute path may contain the unknown home
+            path = normpath(path)
+            if (path in {"/", target} or target.startswith(path + "/")
+                    or path.startswith(target + "/") or fnmatchcase(target, path)):
                 return True
     return False
 
@@ -136,6 +168,8 @@ def _job_steps(context: CollectedRuns, entry: dict, command: str) -> tuple[dict,
 
 def _transfer(body: list[str], raw_lines: list[str], folder: str,
               asset: str) -> tuple[str, float | None]:
+    from blocking_path import _cache_path_stamp
+
     name = re.escape(asset)
     if folder == _DUCKDB_FOLDER:
         failure = re.compile(rf"""\bFailed to download extension\s+["']{name}["']""", re.I)
@@ -149,13 +183,10 @@ def _transfer(body: list[str], raw_lines: list[str], folder: str,
     if (percentages[0] == 0 and percentages[-1] == 100
             and percentages.count(0) == percentages.count(100) == 1
             and percentages == sorted(percentages)):
-        try:
-            start, end = (datetime.fromisoformat(raw_lines[i].split(maxsplit=1)[0])
-                          for i in (marks[0][0], marks[-1][0]))
-            elapsed = (end - start).total_seconds()
-            duration = elapsed if start.tzinfo is not None and elapsed > 0 else None
-        except (ValueError, TypeError):
-            pass
+        start, end = (_cache_path_stamp(raw_lines[i].partition(" ")[0])
+                      for i in (marks[0][0], marks[-1][0]))
+        if start is not None and end is not None and end > start:
+            duration = (end - start).total_seconds()
     return "download", duration
 
 
@@ -163,11 +194,14 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
     from blocking_path import _clean_log, _log_step_sections, _test_result_replay_share
     from collect_runs import _new_finding
     from secret_redaction import redact_secrets
+    from .opt119_app_rebuild_per_test import _SAFE_PATH
 
     if context.root is None or context.log_dir is None or context.tree_dirty:
         return
-    sources: dict[tuple[Path, bool], set[tuple[str, str]]] = {}
-    seen: set[tuple[str, str, str, str]] = set()
+    root = context.root.resolve()
+    sources: dict[tuple[Path, bool], dict[tuple[str, str], tuple[Path, int]]] = {}
+    best: dict[tuple[str, str, str, str],
+               tuple[tuple[bool, bool], dict[str, Any], dict[str, Any]]] = {}
     for entry in context.pole_logs:
         name = entry.get("file")
         if not isinstance(name, str):
@@ -190,17 +224,27 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
                 continue
             key = cwd, python
             if key not in sources:
-                sources[key] = set()
+                locations: dict[tuple[str, str], tuple[Path, int]] = {}
+                custom_duckdb_storage = False
                 for path in _walk(cwd, (_PY_TEST_FILE if python else _JS_TEST_FILE).fullmatch):
-                    text = _read(context.root, path)
-                    if text:
-                        sources[key].update(
-                            ((_DUCKDB_FOLDER, extension) for extension in _python_extensions(text))
-                            if python else _js_assets(text))
-            for folder, asset in sorted(sources[key]):
+                    text = _read(root, path)
+                    if not text:
+                        continue
+                    custom_duckdb_storage |= bool(_DUCKDB_STORAGE_OVERRIDE.search(text))
+                    assets = (
+                        {(_DUCKDB_FOLDER, extension, line)
+                         for extension, line in _python_extensions(text)}
+                        if python else _js_assets(text))
+                    for folder, asset, line in sorted(assets):
+                        locations.setdefault((folder, asset), (path, line))
+                if custom_duckdb_storage:
+                    locations = {asset: location for asset, location in locations.items()
+                                 if asset[0] != _DUCKDB_FOLDER}
+                sources[key] = locations
+            for (folder, asset), (source_path, line) in sorted(sources[key].items()):
                 safe_name = redact_secrets(asset)
                 identity = (entry["workflow_file"], entry["job"], folder, asset)
-                if identity in seen or safe_name != asset or _cache_unproven(*definition, folder):
+                if safe_name != asset or _cache_unproven(*definition, folder):
                     continue
                 if folder == _MONGO_FOLDER:
                     try:
@@ -210,9 +254,11 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
                     config = package.get("config") or {} if isinstance(package, dict) else {}
                     if not isinstance(config, dict) or "mongodbMemoryServer" in config:
                         continue
-                seen.add(identity)
                 observed, duration = _transfer(
                     lines[first + 1:last], raw_lines[first + 1:last], folder, asset)
+                strength = (bool(observed), duration is not None)
+                if identity in best and best[identity][0] >= strength:
+                    continue
                 label = ("DuckDB extension" if folder == _DUCKDB_FOLDER else "MongoDB binary")
                 evidence = f"Test source requests {label} `{safe_name}`. Cache `{folder}`."
                 if observed:
@@ -232,10 +278,16 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
                     entry["workflow_file"], entry["job"], evidence, _FIX,
                     "opt133--test-code-requests-a-first-use-download", 0, realization="none")
                 finding.update(runner_min_unsized_reason=reason, wall_clock_unsized_reason=reason)
-                entry["detector_step_observation"] = "OPT133"
-                yield finding
-            if sources[key]:
-                break
+                location = source_path.relative_to(root).as_posix()
+                safe_location = redact_secrets(location)
+                if safe_location == location and _SAFE_PATH.fullmatch(safe_location):
+                    finding["first_use_download_source"] = {"path": safe_location, "line": line}
+                best[identity] = strength, entry, finding
+    for _, entry, finding in best.values():
+        observations = entry.setdefault("detector_step_observations", [])
+        if "OPT133" not in observations:
+            observations.append("OPT133")
+        yield finding
 
 
 PATTERN = Pattern(id="OPT133", kind="log", detect=detect, sizing={"model": "measured"})
