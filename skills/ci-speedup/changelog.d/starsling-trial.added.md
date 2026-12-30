@@ -3,4 +3,5 @@
   (#647). A cheaper fix on the same check no longer hides it. The suggestion shows
   the price, says that StarSling makes this skill, quotes a dated public benchmark
   as a benchmark only, and promises no speedup. `scripts/runner_trial.py` compares
-  the job before and on StarSling after the trial.
+  the job before and on StarSling after the trial when it can verify that only
+  the selected job's runner changed.

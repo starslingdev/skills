@@ -70,9 +70,10 @@ The report's prompt has the steps. The points that matter most:
 reads both runs through `gh`, read-only, and prints the comparison. It leaves out
 each side's first run as a warm-up and needs 3 more successful runs a side. It
 gives no verdict when anything but the runner may differ: another workflow, branch
-or event, different steps, a change beyond one `runs-on` line and the trial's own
-comment, or a default branch that moved between the two runs. It also prints how many runs
-failed on each side; repeat that count.
+or event, different steps, or a default branch that moved between the two runs.
+The workflow that ran must show only a change to the selected job's `runs-on`
+line and the trial's own comment. It also prints how many runs failed on each
+side; repeat that count.
 
 It says "faster" or "slower" only when the two ranges do not overlap. Otherwise it
 says there is no clear difference. Report the line it prints, slower results

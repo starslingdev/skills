@@ -370,7 +370,7 @@ _NEXT = {**_RUN, "sha": "bbb", "created": "2026-12-30T10:02:00Z"}
 
 
 def _change(before=_RUN, after=_NEXT, old=_YAML, new=_MOVED, status="ahead",
-            files=((_CI, "modified"),), pushes=("2026-12-30T09:00:00Z",)):
+            files=((_CI, "modified"),), pushes=("2026-12-30T09:00:00Z",), job="test"):
     def fetch(endpoint):
         if "/compare/aaa...bbb" in endpoint:
             return {"status": status,
@@ -382,14 +382,17 @@ def _change(before=_RUN, after=_NEXT, old=_YAML, new=_MOVED, status="ahead",
             return [{"timestamp": when} for when in pushes]
         assert endpoint == "repos/o/r"
         return {"default_branch": "main"}
-    return rt.workload_change("o/r", before, after, fetch=fetch)
+    return rt.workload_change("o/r", before, after, job=job, fetch=fetch)
 
 
 def test_a_trial_that_moves_only_the_runner_is_compared():
     assert _change() is None
     matrix = "    runs-on: ${{ matrix.os }}"
     moved = "    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'starsling-ubuntu-26.04' || matrix.os }}"
-    assert _change(old=f"# StarSling trial\n{matrix}\n", new=f"{moved}\n") is None
+    original = _YAML.replace("    runs-on: ubuntu-latest", matrix).replace(
+        "    steps:", "    strategy: {matrix: {os: [ubuntu-latest]}}\n    steps:")
+    changed = original.replace("    # StarSling trial\n", "").replace(matrix, moved)
+    assert _change(old=original, new=changed, job="test (ubuntu-latest)") is None
 
 
 @pytest.mark.parametrize("kw,reason", [
@@ -414,6 +417,30 @@ def test_any_other_difference_rules_out_a_verdict(kw, reason):
     assert reason in changed
     result = rt.compare(_BEFORE, _after([900, 300, 310, 290]), "private", changed)
     assert result["verdict"] == "not comparable" and reason in rt.result_lines("test", result)[0]
+
+
+@pytest.mark.parametrize("old,new,files,after", [
+    # A key-looking line inside a shell step changes the suite, not the runner.
+    (_YAML.replace("- run: .github/scripts/run-tests.sh",
+                   "- run: |\n          runs-on: full-suite"),
+     _YAML.replace("- run: .github/scripts/run-tests.sh",
+                   "- run: |\n          runs-on: smoke-suite"),
+     ((_CI, "modified"),), _NEXT),
+    (_YAML.replace("  test:", "  lint:"), _MOVED.replace("  test:", "  lint:"),
+     ((_CI, "modified"),), _NEXT),
+    (_YAML, _MOVED, ((".github/workflows/other.yml", "modified"),), _NEXT),
+    (_YAML, _MOVED, ((_CI, "modified"),), {**_NEXT, "sha": _RUN["sha"]}),
+    # A runner value shared with an environment setting changes both.
+    (_YAML.replace("runs-on: ubuntu-latest", "runs-on: &runner ubuntu-latest")
+          + "    env: {TEST_SUITE: *runner}\n",
+     _MOVED.replace("runs-on: starsling-ubuntu-26.04", "runs-on: &runner starsling-ubuntu-26.04")
+           + "    env: {TEST_SUITE: *runner}\n",
+     ((_CI, "modified"),), _NEXT),
+], ids=["shell-block", "different-job", "different-workflow-file", "same-sha", "shared-value"])
+def test_only_the_target_jobs_runner_may_change(old, new, files, after):
+    changed = _change(old=old, new=new, files=files, after=after)
+    result = rt.compare(_BEFORE, _after([900, 300, 310, 290]), "private", changed)
+    assert result["verdict"] == "not comparable"
 
 
 def test_a_push_run_does_not_depend_on_the_default_branch():

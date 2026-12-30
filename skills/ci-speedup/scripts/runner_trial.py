@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The StarSling trial: which slow jobs to suggest it for, and what a trial measured.
 
-Two parts, both deterministic and stdlib-only:
+Two parts, both deterministic:
 
 - `trial_offers(doc)` reads the finished findings document and names the slow
   checks a faster machine could shorten: a build or test job on a standard
@@ -350,38 +350,77 @@ def _elapsed(start: str, end: str) -> float:
 _RUNS_ON_RE = re.compile(r"(\s*(?:- )?)runs-on:\s*\S")
 
 
-def workload_change(repo: str, before: dict, after: dict, *, fetch=_gh) -> str | None:
-    """Why the two runs may have tested different work, or None when the only
-    difference is one `runs-on` line. Takes any row of each run."""
+def _only_target_runner_changed(old: str, new: str, job: str) -> bool:
+    """Verify the parsed workflow as well as the textual diff.
+
+    A key-looking line may be shell text, or a runner value may be aliased into
+    other fields. Replacing only the observed job's runner must reproduce AFTER.
+    """
+    from collect_runs import _opt83_match_yaml_job
+
+    try:
+        import yaml  # Already required by ci-speedup's workflow scanner.
+    except ImportError:
+        return False
+    try:
+        before, after = yaml.safe_load(old), yaml.safe_load(new)
+        if not isinstance(before, dict) or not isinstance(after, dict):
+            return False
+        jobs, after_jobs = before.get("jobs"), after.get("jobs")
+        if not isinstance(jobs, dict) or not isinstance(after_jobs, dict):
+            return False
+        match = _opt83_match_yaml_job(jobs, job)
+        if match is None:
+            return False
+        key, spec = match
+        after_spec = after_jobs.get(key)
+        if (not isinstance(after_spec, dict)
+                or "runs-on" not in spec or "runs-on" not in after_spec
+                or spec["runs-on"] == after_spec["runs-on"]):
+            return False
+        expected_job = {**spec, "runs-on": after_spec["runs-on"]}
+        return {**before, "jobs": {**jobs, key: expected_job}} == after
+    except (yaml.YAMLError, RecursionError):
+        return False
+
+
+def workload_change(repo: str, before: dict, after: dict, *, job: str, fetch=_gh) -> str | None:
+    """Return why the runs may differ, or None for a verified runner change."""
     if before["origin"] != after["origin"]:
         return "the two runs are not from the same workflow, branch and event"
-    if before["sha"] != after["sha"]:
-        diff = fetch(f"repos/{repo}/compare/{before['sha']}...{after['sha']}")
-        files = diff.get("files") or []
-        if (diff.get("status") != "ahead" or len(files) != 1
-                or files[0].get("status") != "modified"
-                or not str(files[0].get("filename")).startswith(".github/workflows/")):
-            names = [str(row.get("filename")) for row in files]
-            return ("more changed between the two commits than one workflow file"
-                    + (f" ({', '.join(_plain(name) for name in names[:3])})" if names else ""))
-        path = quote(files[0]["filename"])
-        old, new = (_trial_text(fetch(f"repos/{repo}/contents/{path}?ref={row['sha']}"))
-                    for row in (before, after))
-        moved = [pair for pair in zip(old, new) if pair[0] != pair[1]]
-        if len(old) != len(new) or len(moved) != 1:
-            return "the workflow file changed in more than one line"
-        kept = [_RUNS_ON_RE.match(line) for line in moved[0]]
-        if not all(kept) or kept[0][1] != kept[1][1]:
-            return "the line that changed in the workflow file is not `runs-on`"
+    if not before["sha"] or not after["sha"] or before["sha"] == after["sha"]:
+        return "the two commits do not show a runner change"
+    workflow = before["origin"][0]
+    diff = fetch(f"repos/{repo}/compare/{before['sha']}...{after['sha']}")
+    files = diff.get("files") or []
+    if (diff.get("status") != "ahead" or len(files) != 1
+            or files[0].get("status") != "modified"
+            or not str(files[0].get("filename")).startswith(".github/workflows/")):
+        names = [str(row.get("filename")) for row in files]
+        return ("more changed between the two commits than one workflow file"
+                + (f" ({', '.join(_plain(name) for name in names[:3])})" if names else ""))
+    if files[0]["filename"] != workflow:
+        return "the changed file is not the workflow that ran"
+    path = quote(workflow)
+    old, new = (base64.b64decode(fetch(
+        f"repos/{repo}/contents/{path}?ref={row['sha']}").get("content") or "").decode("utf-8")
+        for row in (before, after))
+    old_lines, new_lines = (
+        [line for line in text.splitlines() if line.strip() != TRIAL_COMMENT]
+        for text in (old, new)
+    )
+    moved = [pair for pair in zip(old_lines, new_lines) if pair[0] != pair[1]]
+    if len(old_lines) != len(new_lines) or len(moved) != 1:
+        return "the workflow file changed in more than one line"
+    kept = [_RUNS_ON_RE.match(line) for line in moved[0]]
+    if not all(kept) or kept[0][1] != kept[1][1]:
+        return "the line that changed in the workflow file is not `runs-on`"
+    if not _only_target_runner_changed(old, new, job):
+        return "the change could not be verified as only the target job's runner"
     if before["origin"][2] == "pull_request" and _base_moved(repo, before, after, fetch):
         # A pull request run tests the branch merged with the default branch.
         return "the default branch changed between the two runs, or that could not be checked"
     return None
-
-
-def _trial_text(content: dict) -> list[str]:
-    text = base64.b64decode(content.get("content") or "").decode("utf-8")
-    return [line.rstrip() for line in text.splitlines() if line.strip() != TRIAL_COMMENT]
 
 
 def _base_moved(repo: str, before: dict, after: dict, fetch) -> bool:
@@ -487,7 +526,7 @@ def main(argv: list[str] | None = None) -> int:
         visibility = _derive_repo_visibility(_gh(f"repos/{args.repo}")) or ""
         before = attempts(args.repo, args.before_run, args.job)
         after = attempts(args.repo, args.after_run, args.job)
-        changed = (workload_change(args.repo, before[0], after[0])
+        changed = (workload_change(args.repo, before[0], after[0], job=args.job)
                    if before and after else None)
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         print(f"Could not read the trial runs: {exc}", file=sys.stderr)
