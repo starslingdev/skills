@@ -361,7 +361,7 @@ def test_tier2_summary_line_counts_promoted_findings_and_tops_by_minutes():
     ]
     _add_tier2_spine(doc)
     s = build_summary(doc)
-    assert "Tier 2: 2 neutral bill findings, ~120 min/mo (top: OPT46 linux.yml)." in s
+    assert "Tier 2: 2 neutral runner-minute findings, ~120 min/mo (top: OPT46 linux.yml)." in s
     assert "modeled.yml" not in s
 
 
@@ -373,7 +373,7 @@ def test_tier2_summary_line_ignores_unbacked_candidates():
          "tier2_neutrality": {"proof": "post_completion_waste"}},
     ])
     s = build_summary(doc)
-    assert "Tier 2: 0 neutral bill findings." in s
+    assert "Tier 2: 0 neutral runner-minute findings." in s
     assert "linux.yml" not in s
 
 
@@ -390,7 +390,7 @@ def test_tier2_summary_line_ignores_spine_without_totals():
 
     s = build_summary(doc)
 
-    assert "Tier 2: 0 neutral bill findings." in s
+    assert "Tier 2: 0 neutral runner-minute findings." in s
     assert "linux.yml" not in s
 
 
@@ -466,12 +466,12 @@ def test_tier2_summary_prefers_exact_job_over_matrix_base_decoys():
     })
 
     assert summary_tier2_promoted(doc) == []
-    assert "Tier 2: 0 neutral bill findings." in build_summary(doc)
+    assert "Tier 2: 0 neutral runner-minute findings." in build_summary(doc)
 
 
 def _summary_tier2_line(text: str) -> tuple[int, float]:
     """(count, total_min) parsed from a rendered 'Tier 2: …' summary line."""
-    m = re.search(r"Tier 2: (\d+) neutral bill finding(?:s)?(?:, ~([\d,.]+) min/mo)?",
+    m = re.search(r"Tier 2: (\d+) neutral runner-minute finding(?:s)?(?:, ~([\d,.]+) min/mo)?",
                   text)
     assert m, f"no Tier 2 summary line in:\n{text}"
     total = float(m.group(2).replace(",", "")) if m.group(2) else 0.0

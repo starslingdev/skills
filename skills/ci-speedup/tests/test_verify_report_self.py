@@ -4166,8 +4166,10 @@ _FRAMING_LINT_TEMPLATES = (
     "slowest check a PR waits on",
     "slowest a PR waits on",
     "wall-clock-neutral runner spend",
+    "wall-clock-neutral runner capacity",
     "machine-derived proof",
     "modeled bill opportunities remain",
+    "modeled runner-minute opportunities remain",
 )
 
 
@@ -8146,9 +8148,9 @@ def test_tier2_modeled_fallback_headline_must_be_bound(tmp_path: Path):
     f["billing_class"] = "unpriced"
     f["usd_saving_per_month"] = None
     report, report_path, findings_path = _tier2_artifacts(tmp_path, doc)
-    assert "modeled bill opportunities remain" in report
+    assert "modeled runner-minute opportunities remain" in report
     tampered = report.replace(
-        "> **After the gate.** modeled bill opportunities remain in Also noticed - not promoted: unmeasured.\n\n",
+        "> **After the gate.** modeled runner-minute opportunities remain in Also noticed - not promoted: unmeasured.\n\n",
         "",
         1)
     chk = vr.check_tier2_headline_matches_stamp(tampered, findings_path, report_path)

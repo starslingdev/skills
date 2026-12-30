@@ -40,8 +40,16 @@ def test_close_guidance_bans_opt_ids_in_the_chat():
 def test_close_guidance_glosses_jargon():
     close = re.sub(r"\s+", " ", _phase6())
     assert "the slowest check gating your merge" in close, "'pole' is not glossed"
-    assert "cloud CI billing minutes" in close, "'runner-minutes' is not glossed"
+    assert "time spent running CI jobs" in close, "'runner-minutes' is not glossed"
     assert 'Avoid "lever" and "critical path"' in close
+
+
+def test_close_describes_runner_capacity_without_promising_a_bill_saving():
+    close = re.sub(r"\s+", " ", _phase6())
+    assert '"Save runner time (~N min/mo)"' in close
+    assert "Take the bill savings" not in close
+    assert "free on this public repository" in close
+    assert "use only the report's list-price estimate" in close
 
 
 def test_askuserquestion_label_is_plain():
@@ -119,7 +127,7 @@ def test_close_two_gating_poles_get_their_own_slots_and_bill_folds_to_prose():
     # close prose. These pins keep that shape from regressing while CI stays green.
     assert "exactly TWO gating poles" in close
     assert 'plus "Fix both"' in close, "the two-pole combined 'Fix both' option is missing"
-    assert "the bill option folds out to the close prose" in close
+    assert "the runner-time option folds out to the close prose" in close
     # ≥3 poles keep the OLD fold (top pole + "Fix all"), unchanged by the two-pole rule.
     assert "With ≥3 poles" in close and "Fix all gating checks" in close
     # A folded-out bill must stay named in prose in BOTH the source-backed and modeled

@@ -11517,7 +11517,7 @@ def _tier2_short_title(f: dict[str, Any]) -> str:
     """Compact per-row label for the glanceable Contents rows (OD12-rev1): the
     catalog title minus its trailing parenthetical qualifier, capped at a word
     boundary. Display-only - the FULL catalog title still renders on the row's
-    'Bill root-cause' body line, and nothing re-derives from this label."""
+    'Runner capacity' body line, and nothing re-derives from this label."""
     t = _flatten_cell(str(f.get("title") or f.get("pattern") or ""))
     t = re.sub(r"\s*\([^()]*\)\s*$", "", t).strip() or t
     if len(t) <= _TIER2_SHORT_TITLE_MAX:
@@ -12395,10 +12395,24 @@ def _tier2_measured_summary(f: dict[str, Any]) -> str:
                              or f.get("title") or f.get("pattern") or "").strip())
 
 
+def _tier2_capacity_line(f: dict[str, Any], doc: dict[str, Any]) -> str:
+    from runner_pricing import runner_capacity_line
+
+    rows = _tier2_spine_source_rows(f, doc) if doc.get("runner_pricing_version") == 1 else []
+    if any(not _tier2_source_rows_matching_jobs(rows, [job])
+           for job in _as_list(f.get("affected_jobs"))):
+        rows = []
+    minutes = _num(f.get("runner_min_saving"))
+    return runner_capacity_line(minutes, _fmt_tier2_saved_min(minutes), rows,
+                                doc.get("repo_visibility"))
+
+
 def _tier2_section_lead(
         promoted: list[dict[str, Any]],
         acct: dict[str, int],
         cs: "claims.ClaimSet") -> list[str]:
+    from runner_pricing import CAPACITY_PRICE_NOTE
+
     total_min = sum(_num(f.get("runner_min_saving")) or 0.0 for f in promoted)
     naive_min = total_min + sum(_num(f.get("runner_min_overlap_s")) or 0.0 for f in promoted)
     count = len(promoted)
@@ -12419,13 +12433,13 @@ def _tier2_section_lead(
             "derivation_basis": "jobs_api_timestamps",
         },
         rendered=(
-            "These findings cut wall-clock-neutral runner spend without touching your "
+            "These findings free wall-clock-neutral runner capacity without touching your "
             "merge gate; each R-numbered finding carries a machine-derived proof it "
             "cannot slow a PR.")))
     totals = (f"**{_fmt_tier2_saved_min(total_min)} credited after de-overlap** "
               f"(naive sum {_fmt_tier2_saved_min(naive_min)}; {count} neutral "
-              f"finding{'s' if count != 1 else ''}{extra}). All figures are "
-              "runner-minutes; multiply by your runner's per-minute rate to get dollars.")
+              f"finding{'s' if count != 1 else ''}{extra}). Prices use published rates. "
+              f"{CAPACITY_PRICE_NOTE}")
     return [f"> {sentence}", f"> {totals}", ""]
 
 
@@ -12497,11 +12511,12 @@ def _tier2_block(findings: list[dict[str, Any]], catalog_url: str,
         evidence_table = _tier2_measured_table(f)
         if evidence_table:
             lines += [*evidence_table, ""]
-        lines += [f"**💸 Bill root-cause - {pat} · {title}** - risk **{_sev_of([f])}**",
+        lines += [f"**⚙️ Runner capacity - {pat} · {title}** - risk **{_sev_of([f])}**",
                   "",
                   f"- **What ci-speedup measured:** {_tier2_measured_summary(f)}{range_s}",
                   f"- **Why this can't slow your merge:** {cert_line}",
-                  f"- {_tier2_source_line(f, doc or {})}"]
+                  f"- {_tier2_source_line(f, doc or {})}",
+                  _tier2_capacity_line(f, doc or {})]
         overlap_s = _num(f.get("runner_min_overlap_s")) or 0.0
         if overlap_s > 0:
             note = str(f.get("tier2_overlap_note") or "duplicate sampled run credit displaced")
@@ -12546,7 +12561,7 @@ def _tier2_bottom_line(findings: list[dict[str, Any]],
             subject="unpromoted-modeled",
             fields={"promoted_count": 0, "derivation_basis": "jobs_api_timestamps"},
             rendered=_strip_emdashes(
-                "> **After the gate.** modeled bill opportunities remain in Also "
+                "> **After the gate.** modeled runner-minute opportunities remain in Also "
                 "noticed - not promoted: unmeasured."))), ""]
     return []
 
@@ -12734,7 +12749,7 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
         rmin = _rmin_of(members)
         cert = _tier2_cert_summary(members[0])
         saving = (f"Saving: {_fmt_tier2_saved_min(rmin)} of runner capacity"
-                  " - a bill/capacity reduction, not a merge-wait cut. "
+                  " reclaimed without changing merge wait. "
                   f"Neutrality certificate: {cert}.")
         # PR-Z (§6 card-shape contract: "certificate + guardrail embedded"):
         # a finding whose measured-evidence note carries a GUARDRAIL sentence
@@ -12778,7 +12793,7 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
                       "rather than cutting the bill.")
         else:
             saving = (f"Saving: {bill} - off the merge-gating critical path, so ~0 developer "
-                      "wall-clock (a cloud-bill cut, not a merge-wait cut).")
+                      "wall-clock.")
     # Bill-only prompts (not wait, not saves_wc/tier2) compose evidence across the listed members
     # so the prompt's "What ci-speedup saw" matches its own multi-job "Where" — the same
     # guard the Evidence line uses. wait/saves_wc keep their single-member `prefer` source.

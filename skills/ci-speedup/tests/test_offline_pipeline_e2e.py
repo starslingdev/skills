@@ -3332,8 +3332,8 @@ def test_tier2_stamps_drive_the_runner_minute_render_surface(tmp_path):
         assert "## Runner-minute reductions (wall-clock-neutral)" not in without_stamps
         assert with_stamps != without_stamps
     elif modeled_value:
-        assert "modeled bill opportunities remain in Also noticed" in with_stamps
-        assert "modeled bill opportunities remain in Also noticed" not in without_stamps
+        assert "modeled runner-minute opportunities remain in Also noticed" in with_stamps
+        assert "modeled runner-minute opportunities remain in Also noticed" not in without_stamps
         assert with_stamps != without_stamps
     else:
         assert with_stamps == without_stamps
