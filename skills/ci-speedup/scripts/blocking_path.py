@@ -12956,6 +12956,10 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
                 "the repeated checkout/setup floor and chosen shard count were not measured"),
             *_SPLIT_JOB_CHECKLIST,
         ]
+    if pat == "OPT128":
+        from detectors.opt128_disposable_postgres_durability import POSTGRES_DURABILITY_RAILS
+
+        body.extend(POSTGRES_DURABILITY_RAILS)
     if pat == "OPT97" and _BMF_ENABLED:
         body.append(_bmf_added_cost_line(
             "moving the step to its own job",
@@ -12980,10 +12984,6 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             "Leave the merge-queue run complete. If the queue is ever turned off, the",
             "default-branch run must come back in the same change.",
         ]
-    if pat == "OPT128":
-        from detectors.opt128_disposable_postgres_durability import POSTGRES_DURABILITY_RAILS
-
-        body.extend(POSTGRES_DURABILITY_RAILS)
     body += [saving, "",
              "Read the catalog entry (background, fix recipe, and guardrail):",
              f"  {url}", ""]
