@@ -12875,6 +12875,10 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
     if workflow_builds:
         for recipe in dict.fromkeys(str(m["fix_strategy"]) for m in workflow_builds):
             body.append(recipe)
+    if any(member.get("opt13_workspace_source") for member in members):
+        from detectors.workspace_source import WORKSPACE_SOURCE_RAILS
+
+        body.extend(WORKSPACE_SOURCE_RAILS)
     if wait and pat == "OPT43":
         comparisons = [
             member.get("queue_label_comparison")

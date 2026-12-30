@@ -447,6 +447,10 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
         _static_matrix_leg_match, _step_span,
     )
 
+    from .workspace_source import detect_workspace_source
+
+    yield from detect_workspace_source(context)
+
     workflows, graph, volumes = context.workflows, context.graph, context.volumes
     stale: set[str] = set()
     counted: set[str] = set()

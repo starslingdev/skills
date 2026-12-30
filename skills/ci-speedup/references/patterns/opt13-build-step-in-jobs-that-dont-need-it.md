@@ -63,6 +63,23 @@ pattern. Collection also recognizes two measured forms:
   build log must report cache misses. A CLI flag such as Turbo's
   `--remote-only` alone does not distinguish read-only from read-write.
 
+A separate build-placement observation applies when the required test job
+or one of its prerequisites has a measured workspace build. The sampled
+runner must show actual test files importing a workspace package through
+a compiled entry with matching source. The check withholds for an unreadable
+resolver, an unmatched export, and explicit built-output consumers. The
+step time is an observed ceiling before adding source transformation and
+keeping a built-output validation job. No wall-clock or runner-minute
+saving is credited until this replacement is benchmarked.
+
+For this case, resolve only the listed exports to source in the test
+runner, or use an explicit export condition. Give child processes and worker
+threads the same resolution or leave their suites on the build. Keep bundle,
+CLI, declaration and CommonJS tests on a job that builds once and still
+gates merging. Compare the collected test list to prove that every test
+runs in at least one of the two places. [Vite 7's resolve options](https://v7.vite.dev/config/shared-options.html)
+document aliases and export conditions for the Vitest resolver.
+
 Both forms read the build inputs from the current workflow file, so they
 count only runs that executed that file: the run's head commit carries the
 current workflow content, or the run started after the file's last change.
