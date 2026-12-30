@@ -14,7 +14,7 @@
         "not_promoted_other": 0,
         "derivation_basis": "jobs_api_timestamps"
       },
-      "rendered": "These findings cut wall-clock-neutral runner spend without touching your merge gate; each R-numbered finding carries a machine-derived proof it cannot slow a PR."
+      "rendered": "These findings free wall-clock-neutral runner capacity without touching your merge gate; each R-numbered finding carries a machine-derived proof it cannot slow a PR."
     },
     {
       "kind": "tier2_neutrality_line",
