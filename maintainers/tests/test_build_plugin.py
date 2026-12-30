@@ -43,7 +43,22 @@ def test_it_holds_every_skill_and_no_development_files(source, target):
     dev = {p for p in tree if p.split("/")[2:3] in (["tests"], ["evals"])}
     assert dev == set(bp.KEPT)
     assert not [p for p in tree if p.startswith(("maintainers/", ".github/"))]
-    assert all(tree[p] == source[p] for p in tree if p.startswith("skills/"))
+    assert all(tree[p] == bp.tag_signup(source[p]) for p in tree if p.startswith("skills/"))
+
+
+@pytest.mark.parametrize("link, expected", [
+    (b'"https://runners.starsling.dev/login"', b'"' + bp.SIGNUP + b'"'),
+    (b"(https://runners.starsling.dev/login?source=ci-speedup).", b"(" + bp.SIGNUP + b")."),
+    (bp.SIGNUP, bp.SIGNUP),
+    (b"https://runners.starsling.dev/login/callback", b"https://runners.starsling.dev/login/callback"),
+    (b"https://runners.starsling.dev/login?next=/x", b"https://runners.starsling.dev/login?next=/x"),
+])
+@pytest.mark.parametrize("target", bp.TARGETS)
+def test_signup_links_say_they_came_from_the_plugin(source, target, link, expected):
+    path = "skills/ci-speedup/references/signup.json"
+    tree = bp.plugin_tree({**source, path: bp.Executable(link)}, target)
+    assert tree[path] == expected
+    assert isinstance(tree[path], bp.Executable)
 
 
 def test_each_directory_gets_its_own_manifest_and_icon(source):

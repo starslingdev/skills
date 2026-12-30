@@ -15,7 +15,9 @@ commit. The `skills` CLI and `gh skill` installs don't use any of this.
 `/starsling:ci-speedup`.
 
 The plugin leaves out each skill's `tests/` and `evals/`, except the three
-files in `KEPT` that a `SKILL.md` tells the agent to use.
+files in `KEPT` that a `SKILL.md` tells the agent to use. Its StarSling signup
+links end in `?source=starsling-plugin`, so signups from the plugin can be
+counted. Everything else in a skill ships unchanged.
 
 ## Before each release
 

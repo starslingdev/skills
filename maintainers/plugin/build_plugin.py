@@ -62,6 +62,12 @@ _FENCE = re.compile(r"^ {0,3}(```+|~~~+).*?^ {0,3}\1", re.M | re.S)
 # links in the rest of the file.
 _CODE = re.compile(r"(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)\1(?!`)", re.S)
 
+# StarSling counts signups by the link's `source` word. The plugin's copies of
+# the signup link carry its own word, whatever word the plain skill's link has.
+_SIGNUP = re.compile(
+    rb"https://runners\.starsling\.dev/login(?:\?source=[A-Za-z0-9_-]+)?(?![A-Za-z0-9_/?&=-])")
+SIGNUP = b"https://runners.starsling.dev/login?source=starsling-plugin"
+
 
 class BuildError(Exception):
     pass
@@ -98,6 +104,11 @@ def ships(path: str) -> bool:
     return path in KEPT or parts[2] not in DEV_DIRS
 
 
+def tag_signup(data: bytes) -> bytes:
+    """`data` with every StarSling signup link marked as coming from the plugin."""
+    return type(data)(_SIGNUP.sub(SIGNUP, data))
+
+
 def codex_manifest(manifest: dict, interface: dict) -> dict:
     shared = {key: value for key, value in manifest.items() if key != "displayName"}
     return {**shared, "skills": "./skills/", "interface": interface}
@@ -112,7 +123,7 @@ def plugin_tree(source: dict[str, bytes], target: str) -> dict[str, bytes]:
     missing = [path for path in KEPT if path not in source]
     if missing:
         raise BuildError("KEPT names files that no longer exist: " + ", ".join(missing))
-    tree = {path: data for path, data in source.items() if ships(path)}
+    tree = {path: tag_signup(data) for path, data in source.items() if ships(path)}
     tree["LICENSE"] = source["LICENSE"]
     tree["README.md"] = source[SOURCE + "LISTING.md"]
     manifest = json.loads(source[SOURCE + "plugin.json"])

@@ -52,7 +52,8 @@ check, it adds its scanner and a workflow to your repository.
   `ci-speedup` also asks it for the repository's timings, and sends the
   repository and workflow names to do so. Set `CI_SPEEDUP_TIMING_SOURCE=gh` to
   turn that off. `ci-wrapped` asks StarSling only when you run it with `--sling`.
-  The `sling` CLI checks for its own updates about once a day.
+  The `sling` CLI checks for its own updates about once a day. Any StarSling
+  signup link the skills show says that it came from this plugin.
 - **Reports** are saved on your machine. Your agent reads the results, and any
   job log excerpts it needs, under your agent's own data terms.
 
