@@ -15,6 +15,9 @@ _CHUNK_TIMEOUT = re.compile(
     r"Blob storage chunk did not respond in [1-9]\d*ms\.?$"
 )  # report-defaults: internal
 _INTERRUPTED = frozenset({"cancelled", "timed_out"})  # report-defaults: internal
+_JOB_PERMALINK = re.compile(
+    r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[1-9][0-9]*/job/[1-9][0-9]*"
+)  # report-defaults: internal
 _FIX = (
     "Set a short `timeout-minutes` per attempt based on the slowest healthy transfer. "
     "Allow the first attempt to fail and retry only if the first attempt failed. "
@@ -150,8 +153,26 @@ def _tail_finding(context: CollectedRuns, path: str, job_name: str,
     if p95 < floor or len(slow) < _OPT80_MIN_TAIL_RUNS:
         return None
     probe = sorted(slow, key=lambda row: row.step_start, reverse=True)[:_OPT80_LOG_PROBE_MAX]
-    confirmed = (sum(_stalled(row, context.job_log(row.job) or "") for row in probe)
-                 if context.job_log else 0)
+    log_checks = {}
+    if context.job_log:
+        for row in probe:
+            log = context.job_log(row.job)
+            if not log:
+                result = "unavailable"
+            else:
+                result = "confirmed_stall" if _stalled(row, log) else "no_stall_evidence"
+            log_checks[row.job["id"]] = result
+    attempts = []
+    for row in observations:
+        job_id = str(row.job["id"])
+        url = row.job.get("html_url")
+        permalink = (url if isinstance(url, str) and _JOB_PERMALINK.fullmatch(url)
+                     and url.endswith(f"/job/{job_id}") else None)
+        attempts.append({
+            "job_id": job_id, "job_url": permalink, "seconds": row.seconds,
+            "conclusion": row.conclusion, "log_check": log_checks.get(row.job["id"], "not_probed"),
+        })
+    confirmed = sum(result == "confirmed_stall" for result in log_checks.values())
     timed_out = sum(row.conclusion == "timed_out" for row in slow)
     cancelled = sum(row.conclusion == "cancelled" for row in slow)
     excess = sum(row.seconds - p50 for row in slow)
@@ -179,6 +200,7 @@ def _tail_finding(context: CollectedRuns, path: str, job_name: str,
             "sampled_runs": len(observations), "p50_s": p50, "p95_s": p95,
             "slow_runs": len(slow), "timed_out_runs": timed_out, "cancelled_runs": cancelled,
             "log_confirmed_stalls": confirmed, "observed_excess_s": excess,
+            "attempts": attempts,
         },
         runner_min_unsized_reason=_UNSIZED, wall_clock_unsized_reason=_UNSIZED,
         guardrail=_FIX,
@@ -198,7 +220,7 @@ def detect(context: CollectedRuns):
             observations = {}
             for rows in samples:
                 jobs = [job for job in rows if job.get("name") == name]
-                if len(jobs) != 1 or not jobs[0].get("id"):
+                if len(jobs) != 1 or not re.fullmatch(r"[1-9][0-9]*", str(jobs[0].get("id") or "")):
                     continue
                 row = _observation(jobs[0], display)
                 if row is not None:

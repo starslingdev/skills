@@ -47,6 +47,8 @@ def _replay(tmp_path, monkeypatch, *, durations=(10,) * 6 + (90, 95, 100),
         jobs = copy.deepcopy(template_jobs)
         for number, job in enumerate(jobs):
             job["id"] = 4001 + index * 10 + number
+            job["html_url"] = (f"https://github.com/{recording['repo']}/actions/runs/"
+                               f"{run['id']}/job/{job['id']}")
         job = jobs[-1]
         start = datetime.fromisoformat(job["started_at"].replace("Z", "+00:00"))
         finish = (start + timedelta(seconds=duration)).isoformat()
@@ -76,6 +78,8 @@ def _replay(tmp_path, monkeypatch, *, durations=(10,) * 6 + (90, 95, 100),
             lines.extend([f"{finish} Artifact download completed successfully.",
                           recording["logs"]["1103"]])
         recording["logs"][str(job["id"])] = "\n".join(lines)
+    if not durations:
+        recording["workflows"] = []
     response.write_text(json.dumps(recording))
     (fixture / "analyses.json").write_text(json.dumps({"ci": {
         "cause": "The gate runs a series of test scripts.",
@@ -172,4 +176,71 @@ def test_verifier_rejects_credit_for_the_unbenchmarked_retry(tmp_path, monkeypat
     check = verify_report.check_pole_not_reframed_as_hygiene(
         (out / "report.md").read_text(), findings_path)
     assert not check.ok
+    assert "credits an unbenchmarked artifact change" in check.detail
+
+
+def test_artifact_tail_retains_each_attempt_and_log_check(tmp_path, monkeypatch):
+    findings, _ = _replay(tmp_path, monkeypatch)
+    [finding] = _tail(findings)
+    attempts = finding["artifact_download_tail"].get("attempts", [])
+    assert len(attempts) == 9, "each timed download attempt needs traceable evidence"
+    slow = {row["seconds"]: row for row in attempts if row["seconds"] >= 90}
+    assert slow[90]["conclusion"] == "success"
+    assert slow[95]["conclusion"] == "cancelled"
+    assert slow[100]["conclusion"] == "timed_out"
+    assert all(row["log_check"] == "confirmed_stall" for row in slow.values())
+    assert all(row["job_url"].endswith(f"/job/{row['job_id']}") for row in attempts)
+    assert all(row["log_check"] == "not_probed" for row in attempts if row["seconds"] == 10)
+
+
+@pytest.mark.parametrize("field", [
+    "p50_s", "p95_s", "slow_runs", "timed_out_runs", "cancelled_runs",
+    "log_confirmed_stalls", "observed_excess_s", "sampled_runs",
+])
+def test_verifier_rederives_the_artifact_tail_totals(tmp_path, monkeypatch, field):
+    import verify_report
+
+    _replay(tmp_path, monkeypatch)
+    out = tmp_path / "scratch/artifact-tail"
+    path = out / "findings.json"
+    doc = json.loads(path.read_text())
+    [finding] = _tail(doc["findings"])
+    finding["artifact_download_tail"][field] += 1
+    path.write_text(json.dumps(doc))
+    check = verify_report.check_pole_not_reframed_as_hygiene(
+        (out / "report.md").read_text(), path)
+    assert not check.ok, f"wrong {field} must fail even when the appendix still renders"
+    assert field in check.detail
+
+
+@pytest.mark.parametrize("no_poles", [False, True])
+def test_verifier_requires_artifact_observations_even_without_the_appendix(
+        tmp_path, monkeypatch, no_poles):
+    import verify_report
+
+    if no_poles:
+        _, report = _replay(tmp_path, monkeypatch, durations=(), upload=_UPLOAD)
+    else:
+        _, report = _replay(tmp_path, monkeypatch)
+    assert bool(verify_report._pole_header_sections(report)) is not no_poles
+    assert "## 🧹 Also noticed - residual hygiene" in report
+    omitted = report.replace("## 🧹 Also noticed - residual hygiene", "## Other", 1)
+    path = tmp_path / "scratch/artifact-tail/findings.json"
+    check = verify_report.check_pole_not_reframed_as_hygiene(omitted, path)
+    assert not check.ok, "artifact observations must survive a missing appendix"
+    assert "hides its artifact finding" in check.detail
+
+
+def test_verifier_checks_artifact_credit_in_a_report_with_no_poles(tmp_path, monkeypatch):
+    import verify_report
+
+    _, report = _replay(tmp_path, monkeypatch, durations=(), upload=_UPLOAD)
+    assert not verify_report._pole_header_sections(report)
+    path = tmp_path / "scratch/artifact-tail/findings.json"
+    doc = json.loads(path.read_text())
+    duplicate = next(row for row in doc["findings"] if row.get("artifact_duplicate_content"))
+    duplicate["runner_min_saving"] = 10
+    path.write_text(json.dumps(doc))
+    check = verify_report.check_pole_not_reframed_as_hygiene(report, path)
+    assert not check.ok, "no-pole reports also forbid unbenchmarked artifact credit"
     assert "credits an unbenchmarked artifact change" in check.detail

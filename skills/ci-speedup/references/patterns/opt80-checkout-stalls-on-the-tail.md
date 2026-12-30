@@ -367,6 +367,9 @@ window. Probe at most four tail logs, and read at most four additional uncached
 job lists for interrupted or failed runs inside the successful sample's time
 window. Count a cancellation during a slow download as time observed, without
 claiming that the download caused the cancellation.
+The findings JSON records each timed attempt's job link when available,
+elapsed seconds, conclusion, and log-check result. The report verifier
+re-derives the distribution and tail totals from those attempts.
 
 Give each attempt its own `timeout-minutes`, informed by the slowest healthy
 transfer. Continue after a first failure and use that step's outcome to gate
