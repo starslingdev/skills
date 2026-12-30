@@ -18,6 +18,7 @@ This order is also the compiled file's order; contributors see `README.md`.
 - OPT79 — A Cache That Costs More Than It Saves (MEDIUM, data-driven) — cache restore slower than the install
 - OPT93 — NuGet Restores to a Slower Disk on Windows Runners (MEDIUM, data-driven) — measured cache placement on Windows
 - OPT96 — Cache Never Saved on the Default Branch (MEDIUM, static) — PR caches lack a reachable default-branch save
+- OPT131 — Pull requests spend time saving a cache the default branch seeds (MEDIUM, data-driven) — time spent uploading a usable default-branch cache from PRs
 - OPT101 — Cache and Build Use Different Directories (MEDIUM, data-driven) — missing cache path on every successful save attempt
 - OPT112 — Restored Go Build Cache Trimmed Before Reuse (HIGH, data-driven) — the same exact Go cache archive makes the job measurably slower once it is past cmd/go's five-day trim limit
 ## Category 2 — Redundancy

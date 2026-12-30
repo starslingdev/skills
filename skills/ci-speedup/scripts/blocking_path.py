@@ -12931,6 +12931,16 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             "moving the step to its own job",
             "the new job's checkout and setup duration were not measured"))
         body += ["", *_SPLIT_JOB_CHECKLIST, ""]
+    if pat == "OPT131":
+        body += [
+            "Verify the default branch fills the same cache. Keep the key, paths and"
+            " restore keys, and confirm a PR still restores a compatible archive.",
+            "Use actions/cache/restore on pull requests and save only on the default"
+            " branch. For setup-action caches, preserve the equivalent restore and"
+            " switch off its implicit PR save.",
+            "If no compatible default-branch writer exists, address cache seeding"
+            " (OPT96) first. Review cache permissions separately with ci-secure.",
+        ]
     if pat == "OPT125":
         body += [
             "Before removing anything, confirm that the merge queue is required and",

@@ -32,6 +32,7 @@ from typing import Callable
 import collect_runs as cr
 from detectors import opt13_repeated_builds as _opt13
 from detectors import opt125_queue_tested_main_rerun as _opt125
+from detectors import opt131_pr_cache_uploads as _opt131
 from github_bulk_reads import BULK_BATCH_SIZE, MAX_BATCHES_PER_SURFACE
 from pr_sample_contract import (
     PR_SAMPLE_CANDIDATE_PAGE_CAP,
@@ -129,6 +130,7 @@ def _run_list_reads(f: Facts, every: bool) -> int:
         + 3              # schedule volume, schedule runs, schedule successes
         + 2              # default-branch push volume
         + 1              # OPT125 default-branch push volume
+        + int(f.with_logs)  # OPT131 PR-only volume
     )
     deeper = PR_SAMPLE_CANDIDATE_PAGE_CAP - 1  # PR sample's deeper candidate pages
     if every:
@@ -166,6 +168,7 @@ def _log_reads(f: Facts, every: bool) -> int:
         total += poles * (1 + _MAGNITUDE_SAMPLE_MAX)     # drilled pole logs + spread
         total += w * _CACHE_EVIDENCE_CAP                 # cache-finding evidence
         total += w * _opt13._OPT13_CACHE_PROOF_LOG_CAP  # OPT13 repeated-build cache proof
+        total += _opt131.MAX_LOG_READS  # OPT131 PR upload scope
     return total
 
 
@@ -203,7 +206,8 @@ FAMILIES: tuple[Family, ...] = (
     Family("repos/*/actions/cache/usage", "core", "json", _const(0), _const(1), _const(1)),
     Family("repos/*/actions/runners", "core", "json", _const(0), _const(1), _const(1)),
     Family("repos/*/actions/caches", "core", "json", _const(0), _const(1),
-           _const(cr._DRILL_DISTINCT_MATRICES)),
+           lambda f: cr._DRILL_DISTINCT_MATRICES + (
+               2 * _opt131.MAX_LOG_READS if f.with_logs else 0)),
     Family("repos/*/actions/workflows/*/runs", "core", "json", _wf(2),
            lambda f: _run_list_reads(f, False), lambda f: _run_list_reads(f, True)),
     # Config-era boundary: one last-change lookup per workflow with >= 2 runs.
