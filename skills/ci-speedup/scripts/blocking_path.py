@@ -5136,9 +5136,10 @@ def _registered_log_guard(lines: list[str], text: str | None = None) -> dict[str
 # on the rest.
 _OPT70_HISTORY_GUIDANCE = (
     "- When the job only lists changed files, try `fetch-depth: 2` and "
-    "`git diff --name-only HEAD^1 HEAD` on a `pull_request` that tests the default merge commit "
+    "`git diff --no-renames --name-only HEAD^1 HEAD` on a `pull_request` that tests the default merge commit "
     "(no explicit `head.sha` checkout). Verify `git rev-list --parents -n 1 HEAD` lists exactly "
-    "two parents, the selector accepts an explicit pair of commits, and nothing later needs "
+    "two parents. Keep both paths of a rename. Verify that the selector accepts an explicit "
+    "pair of commits and nothing later needs "
     "older history. The PR must target the branch the selector compares against. A stacked PR "
     "compared against the default branch still needs the merge base. Before switching, "
     "compare both changed-file lists on several recent PRs, including a rename, a lockfile change, "

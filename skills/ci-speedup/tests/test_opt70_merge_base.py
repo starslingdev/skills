@@ -1,5 +1,6 @@
 """OPT70's checkout guidance keeps cheap history and fail-closed selection together."""
 from pathlib import Path
+import subprocess
 
 import pytest
 
@@ -20,7 +21,7 @@ def _assert_history_guidance(text):
     full = text.find("fetch-depth: 0")
     assert 0 <= shallow < blobless < deepen < full, "lead with the safe two-commit checkout"
     for required in (
-        "git diff --name-only HEAD^1 HEAD",
+        "git diff --no-renames --name-only HEAD^1 HEAD",
         "pull_request",
         "default merge commit",
         "head.sha",
@@ -59,3 +60,27 @@ def test_opt70_handoff_prefers_two_commits_when_eligible(leaf):
 
     other = bp._build_agent_prompt(*context, structural=[{"pattern": "OPT72"}])
     assert "blob:none" not in other
+
+
+
+def test_two_commit_diff_includes_both_rename_paths(tmp_path):
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=tmp_path, check=True,
+                              text=True, capture_output=True).stdout
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    git("config", "diff.renames", "true")
+    (tmp_path / "old.py").write_text("def related():\n    pass\n")
+    git("add", "old.py")
+    git("commit", "-qm", "base")
+    git("switch", "-qc", "feature")
+    git("mv", "old.py", "new.py")
+    git("commit", "-qm", "rename")
+    git("switch", "-q", "main")
+    git("merge", "--no-ff", "-qm", "synthetic PR merge", "feature")
+
+    recipe = _PATTERN.read_text(encoding="utf-8").split("**Fix recipe**:", 1)[1]
+    command = next(part for part in recipe.split("`") if part.startswith("git diff --"))
+    assert git(*command.split()[1:]).splitlines() == ["new.py", "old.py"]
