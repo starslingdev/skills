@@ -91,6 +91,7 @@ This order is also the compiled file's order; contributors see `README.md`.
 
 ## Category 10 — Timing Anomalies
 - OPT121 — Test process stays open after its final summary (MEDIUM, data-driven) — time between the test summary and the end of the drilled step
+- OPT127 — Tests reach localhost over IPv6 before an IPv4-only service (MEDIUM, data-driven) — IPv6 loopback refusals before an IPv4 connection in a drilled test step
 - OPT100 — Infrastructure Faults Fail the Whole Run (MEDIUM, data-driven) — classify first-step infrastructure failures before retrying
 - OPT49 — Slow Setup Step (MEDIUM, data-driven) — cut; id retired
 - OPT50 — Post Steps Taking Too Long (MEDIUM, data-driven) — cut; id retired
