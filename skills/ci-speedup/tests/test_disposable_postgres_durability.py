@@ -23,7 +23,8 @@ _DEFAULT_DOCKER = "docker run --rm -d --name test-db -e POSTGRES_DB=test postgre
 def _audit(tmp_path, monkeypatch, *, service=_DEFAULT_SERVICE, docker=None,
            test_name="Run Postgres database tests", test_command="pytest tests/database",
            log_output=(), other_requirement=False, test_env=(),
-           runner_group="GitHub Actions", boundary=None, block_command=False, job_env=()):
+           runner_group="GitHub Actions", boundary=None, block_command=False, job_env=(),
+           before_docker=()):
     root = tmp_path / "postgres"
     shutil.copytree(FIXTURE_ROOT / "serial-chain", root)
     workflow = root / "workflows/ci.yml"
@@ -35,7 +36,7 @@ def _audit(tmp_path, monkeypatch, *, service=_DEFAULT_SERVICE, docker=None,
     if test_env:
         test_steps.extend(["        env:", *(f"          {line}" for line in test_env)])
     if docker:
-        test_steps.insert(0, f"      - run: {docker}")
+        test_steps[:0] = [f"      - run: {run}" for run in (*before_docker, docker)]
     source = workflow.read_text(encoding="utf-8")
     job_env_block = "    env:\n" + "".join(f"      {line}\n" for line in job_env) if job_env else ""
     source = source.replace("  t32:\n", "  t32:\n" + job_env_block + (service or ""))
@@ -122,6 +123,26 @@ def test_defaults_on_the_database_test_gate_are_reported_without_credit(
 def test_nonqualifying_or_already_tuned_tests_are_quiet(tmp_path, monkeypatch, kw):
     findings, report = _audit(tmp_path, monkeypatch, **kw)
     assert findings == [] and "OPT128" not in report
+
+
+def test_selecting_an_unknown_docker_context_withholds_the_finding(tmp_path, monkeypatch):
+    findings, _ = _audit(tmp_path, monkeypatch, service=None, docker=_DEFAULT_DOCKER,
+                         before_docker=("docker context use remote-build",))
+    assert findings == []
+
+
+def test_listing_docker_contexts_keeps_the_finding(tmp_path, monkeypatch):
+    findings, _ = _audit(tmp_path, monkeypatch, service=None, docker=_DEFAULT_DOCKER,
+                         before_docker=("docker context ls",))
+    assert len(findings) == 1
+
+
+@pytest.mark.parametrize("selector", ["--ignore=tests/postgres", "--ignore tests/postgres",
+                                     "--ignore-glob='*/postgres/*'", "--deselect tests/postgres"])
+def test_excluded_database_tests_do_not_count_as_evidence(tmp_path, monkeypatch, selector):
+    findings, _ = _audit(tmp_path, monkeypatch, test_name="Run tests",
+                         test_command=f"pytest tests {selector}")
+    assert findings == []
 
 
 @pytest.mark.parametrize("setup_seconds,expected", [(220, True), (5, False)])

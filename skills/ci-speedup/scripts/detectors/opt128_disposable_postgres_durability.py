@@ -26,7 +26,10 @@ _DURABILITY = re.compile(
 )  # report-defaults: internal
 _DB_TEST_SCOPE = re.compile(r"(?<![\w])(?:postgres(?:ql)?|database|db)(?![\w])", re.I)  # report-defaults: internal
 _POSTGRES_SCOPE = re.compile(r"(?<![\w])postgres(?:ql)?(?![\w])", re.I)  # report-defaults: internal
-_DB_TEST_EXCLUSION = re.compile(r"(?i)(?:\bnot\s+|!)" + _DB_TEST_SCOPE.pattern)  # report-defaults: internal
+_DB_TEST_EXCLUSION = re.compile(
+    r"(?:\bnot\s+|!)" + _DB_TEST_SCOPE.pattern
+    + r"|(?<!\S)--(?:ignore(?:-glob)?|deselect)(?=[=\s]|$)", re.I,
+)  # report-defaults: internal
 _SHIPPING = re.compile(r"(?<![a-z0-9])(?:deploy|publish|release)(?![a-z0-9])", re.I)  # report-defaults: internal
 _ENV_KEYS = frozenset({
     "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_HOST_AUTH_METHOD", "PGDATA",
@@ -37,6 +40,7 @@ _DB_ASSIGNMENT = re.compile(
     r"\b(?:" + "|".join(sorted(_DB_URL_KEYS | _DB_HOST_KEYS | {"PGOPTIONS"})) + r")="
 )  # report-defaults: internal
 _DOCKER_REMOTE_KEYS = frozenset({"DOCKER_CONTEXT", "DOCKER_HOST"})  # report-defaults: internal
+_DOCKER_CONTEXT_USE = re.compile(r"\bdocker[ \t]+context[ \t]+use(?=\s|$)")  # report-defaults: internal
 _HEALTH_OPTIONS = frozenset({
     "--health-cmd", "--health-interval", "--health-timeout", "--health-retries",
     "--health-start-period", "--health-start-interval",
@@ -276,6 +280,9 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
             # lifetime bounded by the CI job without requiring a cleanup step.
             if not samples or not all(hosted_job(sample) for sample in samples):
                 continue
+            if any(_DOCKER_CONTEXT_USE.search(str(step.get("run") or ""))
+                   for step in earlier if isinstance(step, dict)):
+                continue  # the selected daemon's lifetime is unknown
             source, alias = "job-local Docker container", docker[0]
         else:
             continue
