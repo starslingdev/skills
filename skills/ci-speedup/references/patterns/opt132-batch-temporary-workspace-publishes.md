@@ -20,12 +20,26 @@ can add up when every test job waits for the same batch.
 **Detection:** Follow the required job's dependency chain to an explicit test
 command, and inspect the jobs those tests wait for. A prerequisite must use
 a recursive pnpm publish or a simple foreground loop around npm publish with
-an explicit registry. A successful run must show at least two distinct
-package publications in strictly ordered, non-overlapping timestamped
-start/end pairs to the same loopback registry or an explicitly declared
-Verdaccio service in the job container. Withhold for public registries, release
-jobs, dry runs, overlapping output, missing timestamps, or when the publish
-command and completed step cannot be matched to the same run.
+an explicit registry. Match against the workflow version used by the observed
+successful run and confirm the required job started after the publisher
+finished. Require at least two distinct publications in ordered,
+non-overlapping npm CLI timestamp pairs. The same registry must be scoped to
+the job, such as loopback on a positively identified GitHub-hosted runner or
+an explicitly declared Verdaccio service in the job container. Withhold for
+public registries, release jobs, dry runs, configured batch publishing,
+overlapping output and missing or unpaired timestamps. Read at most four new
+predecessor logs in one audit; reuse logs already captured for the report.
+
+```json report-defaults-contract
+{
+  "opt132-predecessor-logs": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt132_workspace_publish.py:MAX_LOG_READS": 4
+    }
+  }
+}
+```
 
 **Sizing:** Report the published package count and the observed publish-step
 duration in that run. The duration includes packing and lifecycle scripts.
@@ -50,7 +64,10 @@ the merge wait.
 documents recursive workspace publishing, and [npm 11's publish reference](https://docs.npmjs.com/cli/v11/commands/npm-publish)
 documents the registry option and publish lifecycle. The detector uses npm CLI's
 timestamped publish notices and successful package confirmations from the observed
-run. It takes neither a concurrency limit nor an expected saving from those docs.
+run. This also covers pnpm versions such as pnpm 10 that delegate publishing to
+npm. A native pnpm 11 completion log alone does not prove the registry or the
+absence of concurrent publishes, so it stays unclassified. The detector takes
+neither a concurrency limit nor an expected saving from these docs.
 
 **Risk:** MEDIUM. Concurrent publishes can change package visibility or interfere
 with lifecycle scripts, and a background command's failure is easy to miss.

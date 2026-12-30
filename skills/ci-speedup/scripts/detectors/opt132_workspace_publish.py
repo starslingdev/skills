@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 import re
 import shlex
@@ -15,7 +15,7 @@ from . import CollectedRuns, Pattern
 _TITLE = "Workspace packages publish one at a time before CI tests"  # report-defaults: internal
 _FIX = "batch-temporary-workspace-publishes"  # report-defaults: internal
 _ANCHOR = "opt132--workspace-packages-publish-one-at-a-time-before-ci-tests"  # report-defaults: internal
-MAX_LOG_READS = 4  # report-defaults: internal
+MAX_LOG_READS = 4  # report-defaults: tracked
 _LOG_LIMIT = 2 * 1024 * 1024  # report-defaults: internal
 _LOOP = re.compile(
     r'for (?P<var>[a-zA-Z_]\w*) in [^;&|\n]+;\s*do\s+'
@@ -40,7 +40,7 @@ PUBLISH_RAILS = (
     "Collect errors from every package and fail the step if any publish failed.",
     "Compare the published package names and versions before and after. Check whether "
     "prepack or other publish scripts rebuild shared files before deciding what can run once.",
-)
+)  # report-defaults: internal
 
 
 def _publish_script(script: str) -> bool:
@@ -58,7 +58,7 @@ def _publish_script(script: str) -> bool:
     except ValueError:
         return False
     if any(token.startswith(("--dry-run", "--json", "--silent", "--parallel",
-                             "--workspace-concurrency")) or
+                             "--workspace-concurrency", "--batch")) or
            re.search(r"[;&|<>\x60]", token) for token in argv):
         return False
     has_registry = ("--registry" in argv or any(arg.startswith("--registry=") for arg in argv))
@@ -70,11 +70,12 @@ def _publish_script(script: str) -> bool:
             and any(arg in {"-r", "--recursive"} for arg in argv[1:]))
 
 
-def _local_registry(url: str, services: set[str]) -> str | None:
+def _local_registry(url: str, services: set[str], hosted: bool) -> str | None:
     try:
         parsed = urlsplit(url)
         if (parsed.scheme in {"http", "https"}
-                and parsed.hostname in {"localhost", "127.0.0.1", "::1", *services}
+                and (parsed.hostname in services
+                     or (hosted and parsed.hostname in {"localhost", "127.0.0.1", "::1"}))
                 and not (parsed.username or parsed.password)):
             return url.rstrip("/")
     except ValueError:
@@ -83,7 +84,7 @@ def _local_registry(url: str, services: set[str]) -> str | None:
 
 
 def _serial_packages(raw: str, script: str, started: datetime, completed: datetime,
-                     services: set[str]) -> int:
+                     services: set[str], *, hosted: bool) -> int:
     from blocking_path import _cache_path_stamp, _clean_log, _log_step_sections
 
     lines = _clean_log(raw)
@@ -102,7 +103,11 @@ def _serial_packages(raw: str, script: str, started: datetime, completed: dateti
             return 0
 
         pending = registry = None
-        previous = started
+        previous = None
+        # Actions step times may be truncated to whole seconds while log lines
+        # keep fractional timestamps. Accept all of the reported final second.
+        end_exclusive = (completed + timedelta(seconds=1)
+                         if completed.microsecond == 0 else None)
         packages: set[str] = set()
         for index in range(end + 1, stop):
             line = lines[index].strip()
@@ -113,11 +118,12 @@ def _serial_packages(raw: str, script: str, started: datetime, completed: dateti
                     return 0
                 continue
             stamp = _cache_path_stamp(raw_lines[index].split(" ", 1)[0])
-            if stamp is None or not previous < stamp <= completed:
+            if (stamp is None or stamp < started or (previous is not None and stamp <= previous)
+                    or (stamp >= end_exclusive if end_exclusive else stamp > completed)):
                 return 0
             previous = stamp
             if publishing:
-                target = _local_registry(publishing[1], services)
+                target = _local_registry(publishing[1], services, hosted)
                 if pending or target is None or (registry is not None and target != registry):
                     return 0
                 pending, registry = stamp, target
@@ -154,11 +160,16 @@ def _ancestors(job: str, graph: dict) -> set[str]:
 
 def _publishers(workflow: str, job: str, nodes: dict,
                 declarations: dict) -> Iterable[tuple[str, dict, str]]:
-    from blocking_path import _matrix_base_raw
+    from collect_runs import (
+        _name_template_is_degenerate, _name_template_regex, _static_matrix_leg_match,
+    )
 
-    gates = [key for key, node in nodes.items() if node.get("name") == job]
-    if not gates and (base := _matrix_base_raw(job)):
-        gates = [key for key, node in nodes.items() if node.get("name") == base]
+    gates = [key for key, node in nodes.items() if (node.get("name") or key) == job]
+    if not gates:
+        gates = [key for key, node in nodes.items() if
+                 (not _name_template_is_degenerate(name := node.get("name") or key)
+                  and _name_template_regex(name).fullmatch(job))
+                 or _static_matrix_leg_match(name, node.get("matrix"), job)]
     if len(gates) != 1 or _RELEASE.search(Path(workflow).stem):
         return
     gate = gates[0]
@@ -193,7 +204,8 @@ def _service_registries(declaration: dict) -> set[str]:
 
 def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
     from blocking_path import _cache_path_stamp
-    from collect_runs import _new_finding
+    from collect_runs import _new_finding, _run_config_era
+    from runner_pricing import hosted_job
     from .opt118_dom_environment import _read
 
     if context.log_dir is None or context.tree_dirty:
@@ -212,6 +224,15 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
                     if any(item.get("id") == entry["job_id"] for item in row)), ())
         if not run:
             continue
+        measured_gate = next(item for item in run if item.get("id") == entry["job_id"])
+        boundary, eras = context.config_eras.get(workflow) or (None, None)
+        run_context = {"head_sha": measured_gate.get("_run_head_sha"),
+                       "created_at": measured_gate.get("_run_created_at")}
+        if not boundary or _run_config_era(run_context, boundary, eras) != "post":
+            continue
+        gate_started = _cache_path_stamp(measured_gate.get("started_at"))
+        if gate_started is None:
+            continue
         declarations = (context.workflows.get(workflow) or {}).get("jobs") or {}
         for name, declaration, script in _publishers(
                 workflow, job, context.graph.get(workflow) or {}, declarations):
@@ -223,7 +244,8 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
                 continue
             upstream = candidates[0]
             jid = upstream.get("id")
-            if not jid:
+            job_end = _cache_path_stamp(upstream.get("completed_at"))
+            if not jid or job_end is None or gate_started < job_end:
                 continue
             step_name = f"Run {script.splitlines()[0]}"
             names = {step.get("name") or step_name for step in _steps(declaration)
@@ -247,7 +269,8 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
             raw = logs[jid]
             if not raw or len(raw) > _LOG_LIMIT:
                 continue
-            count = _serial_packages(raw, script, start, end, _service_registries(declaration))
+            count = _serial_packages(raw, script, start, end, _service_registries(declaration),
+                                     hosted=hosted_job(upstream))
             if count < 2:
                 continue
             seconds = (end - start).total_seconds()
