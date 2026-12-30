@@ -1,0 +1,175 @@
+"""Artifact tails and oversized uploads through collection and verification."""
+
+from datetime import datetime, timedelta
+import copy
+import json
+import shutil
+
+import pytest
+
+from test_e2e_fixture_set import FIXTURE_ROOT, run_fixture
+
+
+def _replay(tmp_path, monkeypatch, *, durations=(10,) * 6 + (90, 95, 100),
+            proof=True, guarded=False, upload="", split_runner=False):
+    fixture = tmp_path / "artifact-tail"
+    shutil.copytree(FIXTURE_ROOT / "serial-chain", fixture)
+    workflow = fixture / "workflows/ci.yml"
+    declaration = (
+        "      - uses: actions/download-artifact@v4\n"
+        "        with: {name: snapshot}\n")
+    if guarded:
+        declaration = (
+            "      - uses: actions/download-artifact@v4\n"
+            "        id: transfer\n"
+            "        continue-on-error: true\n"
+            "        timeout-minutes: 1\n"
+            "        with: {name: snapshot}\n"
+            "      - uses: actions/download-artifact@v4\n"
+            "        if: steps.transfer.outcome == 'failure'\n"
+            "        timeout-minutes: 1\n"
+            "        with: {name: snapshot}\n")
+    document = workflow.read_text()
+    if upload:
+        document = document.replace("      - run: go run ./cmd/server", upload)
+    workflow.write_text(document.replace("      - run: make test-32",
+                                         declaration + "      - run: make test-32"))
+    response = fixture / "responses.json"
+    recording = json.loads(response.read_text())
+    workflow_runs = recording["workflows"][0]["runs"]
+    template = workflow_runs[0]
+    template_jobs = recording["jobs"][str(template["id"])]
+    template_checks = recording["checks"].get(template["head_sha"], [])
+    workflow_runs[:] = []
+    for index, duration in enumerate(durations):
+        run = dict(template, id=3001 + index, head_sha=f"artifact-{index}")
+        run["head_branch"] = f"feature-{index}"
+        jobs = copy.deepcopy(template_jobs)
+        for number, job in enumerate(jobs):
+            job["id"] = 4001 + index * 10 + number
+        job = jobs[-1]
+        start = datetime.fromisoformat(job["started_at"].replace("Z", "+00:00"))
+        finish = (start + timedelta(seconds=duration)).isoformat()
+        conclusion = {95: "cancelled", 100: "timed_out"}.get(duration, "success")
+        download = {
+            "number": 1, "name": "Run actions/download-artifact@v4",
+            "conclusion": conclusion, "status": "completed",
+            "started_at": job["started_at"], "completed_at": finish,
+        }
+        if split_runner and index == 0:
+            job["labels"] = ["ubuntu-24.04"]
+        job["steps"][0].update(number=2, started_at=finish)
+        job["steps"].insert(0, download)
+        if conclusion != "success":
+            job.update(conclusion=conclusion, completed_at=finish, steps=[download])
+            run["conclusion"] = conclusion
+        workflow_runs.append(run)
+        recording["jobs"][str(run["id"])] = jobs
+        recording["checks"][run["head_sha"]] = template_checks
+        lines = [f"{download['started_at']} Starting download of artifact to: /work"]
+        if proof and duration >= 90:
+            proof_offset = duration + 1 if proof == "outside" else 35
+            stamp = (start + timedelta(seconds=proof_offset)).isoformat()
+            lines.insert(1, f"{stamp} ##[debug]response.message: Artifact download failed: "
+                            "Blob storage chunk did not respond in 30000ms")
+        if conclusion == "success":
+            lines.extend([f"{finish} Artifact download completed successfully.",
+                          recording["logs"]["1103"]])
+        recording["logs"][str(job["id"])] = "\n".join(lines)
+    response.write_text(json.dumps(recording))
+    (fixture / "analyses.json").write_text(json.dumps({"ci": {
+        "cause": "The gate runs a series of test scripts.",
+        "breakdown": [["test execution", "sequential test scripts"]],
+        "evidence": ["+ ./run-test.sh tests/unit_0.sh", "done tests/unit_0.sh"],
+        "prompt": "Check which test scripts share state before proposing changes.",
+    }}))
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    doc, report, checks = run_fixture(fixture, monkeypatch, scratch)
+    assert [check for check in checks if not check.skipped and not check.ok] == []
+    return doc["findings"], report
+
+
+def _tail(findings):
+    return [finding for finding in findings if finding.get("artifact_download_tail")]
+
+
+def test_artifact_tail_counts_interrupted_runs_and_reports_observed_excess(tmp_path, monkeypatch):
+    findings, report = _replay(tmp_path, monkeypatch)
+    tails = _tail(findings)
+    assert len(tails) == 1, "a slow download tail must include cancelled and timed-out transfers"
+    [finding] = tails
+    tail = finding["artifact_download_tail"]
+    assert tail["slow_runs"] == 3
+    assert tail["timed_out_runs"] == 1
+    assert tail["cancelled_runs"] == 1
+    assert tail["p50_s"] == 10
+    assert tail["observed_excess_s"] == 255
+    assert tail["log_confirmed_stalls"] == 3
+    assert finding["wall_clock_p50_s"] is None
+    assert finding["runner_min_saving"] is None
+    assert "download stall" in report
+    assert "timeout-minutes" in report
+    assert "retry only if the first attempt failed" in report
+
+
+@pytest.mark.parametrize("proof", [False, "outside"])
+def test_slow_tail_without_timeout_log_only_reports_durations(tmp_path, monkeypatch, proof):
+    findings, report = _replay(tmp_path, monkeypatch, proof=proof)
+    tails = _tail(findings)
+    assert len(tails) == 1, "step timings alone should report a slow tail without naming a stall"
+    assert tails[0]["artifact_download_tail"]["log_confirmed_stalls"] == 0
+    assert "slow tail" in report
+    assert "download stall" not in report
+
+
+@pytest.mark.parametrize("options", [
+    {"durations": (90,) * 9},
+    {"guarded": True},
+    {"split_runner": True},
+])
+def test_large_steady_or_guarded_download_stays_quiet(tmp_path, monkeypatch, options):
+    findings, _ = _replay(tmp_path, monkeypatch, **options)
+    assert _tail(findings) == []
+
+
+_UPLOAD = (
+    "      - run: tar -cf out/snapshot.tar -C out data\n"
+    "      - uses: actions/upload-artifact@v4\n"
+    "        with: {name: snapshot, path: out/}")
+
+
+@pytest.mark.parametrize("upload,expected", [
+    (_UPLOAD, True),
+    (_UPLOAD.replace("path: out/", "path: out/snapshot.tar"), False),
+    (_UPLOAD.replace("-C out data", "-C another data"), False),
+    (_UPLOAD.replace("tar -cf", "echo tar -cf"), False),
+    (_UPLOAD.replace("out/snapshot.tar -C", "tmp/snapshot.tar -C"), False),
+    (_UPLOAD.replace("        with:", "        if: always()\n        with:"), False),
+    (_UPLOAD.replace("path: out/", "path: 'out/*.tar'"), False),
+])
+def test_duplicate_artifact_content_does_not_depend_on_download_tail(
+        tmp_path, monkeypatch, upload, expected):
+    findings, report = _replay(tmp_path, monkeypatch, durations=(10,) * 9, upload=upload)
+    duplicates = [finding for finding in findings if finding.get("artifact_duplicate_content")]
+    assert bool(duplicates) is expected, "the archive and its source are both inside the upload"
+    assert _tail(findings) == []
+    if expected:
+        assert "only the form consumers read" in report
+        assert duplicates[0]["runner_min_saving"] is None
+
+
+def test_verifier_rejects_credit_for_the_unbenchmarked_retry(tmp_path, monkeypatch):
+    import verify_report
+
+    _replay(tmp_path, monkeypatch)
+    out = tmp_path / "scratch/artifact-tail"
+    findings_path = out / "findings.json"
+    findings_doc = json.loads(findings_path.read_text())
+    [tail] = _tail(findings_doc["findings"])
+    tail["runner_min_saving"] = 10
+    findings_path.write_text(json.dumps(findings_doc))
+    check = verify_report.check_pole_not_reframed_as_hygiene(
+        (out / "report.md").read_text(), findings_path)
+    assert not check.ok
+    assert "credits an unbenchmarked artifact change" in check.detail

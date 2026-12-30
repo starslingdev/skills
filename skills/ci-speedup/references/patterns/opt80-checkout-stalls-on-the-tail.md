@@ -3,6 +3,7 @@ pattern: OPT80
 impact: MEDIUM
 class: data-driven
 detector: actions-checkout-tail-stall
+detector_module: opt80_artifact_download_tail
 affected_files: '.github/workflows/*.yml,.github/workflows/*.yaml'
 fix_strategy: checkout-stalls-on-the-tail
 title_template: 'Checkout Stalls on the Tail'
@@ -347,3 +348,31 @@ sampled runs and in two minutes on the other two. Both slow runs' logs sit at
 `Receiving objects: 17%` for eighty-five seconds before finishing. The credited
 saving is the average's inflation — mean minus p50 — times how often the job
 runs, and nothing at all is credited to the ten runs that were already fine.
+
+
+## Artifact downloads with a slow tail
+
+A step that runs `actions/download-artifact` may also have a healthy median
+and a long right tail. Use a single identifiable action step on one runner
+class. Compare the median of successful transfers with the p95 of observed
+attempts, including the time spent before cancellation or timeout. Require at
+least six complete transfers, at least two slow attempts, and a p95 at least
+three times the successful median and at least 30 seconds above it. A steadily
+large upload can cost time without creating this pattern. Jobs with multiple
+download steps are withheld because the durations may already include a retry.
+
+A slow tail by itself is a timing observation. Call out a stall only when the
+toolkit records a storage chunk timeout inside the download step's own log
+window. Probe at most four tail logs, and read at most four additional uncached
+job lists for interrupted or failed runs inside the successful sample's time
+window. Count a cancellation during a slow download as time observed, without
+claiming that the download caused the cancellation.
+
+Give each attempt its own `timeout-minutes`, informed by the slowest healthy
+transfer. Continue after a first failure and use that step's outcome to gate
+one retry of the same transfer. If both attempts fail, the job must fail.
+Allow enough job time for both attempts and the downstream tests. Keep this as
+a separate tail result: sum only the observed time above the completed median
+on slow attempts, including elapsed time for interrupted attempts. That is
+measured time spent above baseline in this sample, not a median gain or a
+credited saving. Benchmark the retry overhead and the failure rate first.

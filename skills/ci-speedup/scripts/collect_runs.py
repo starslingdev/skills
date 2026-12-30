@@ -6375,7 +6375,6 @@ _LEGACY_SIZING: dict[str, dict[str, Any]] = {
     # that excess. "measured" so _size_finding never overwrites it with a static
     # hit_rate — a modeled number here would re-create exactly the inference
     # OPT49 was cut for.
-    "OPT80": {"model": "measured"},  # checkout stalls on the tail
     # Local-hook duplication owns measured step-time sizing on both axes.
     "OPT105": {"model": "measured"},
     # Hidden Failures and Dead Config.

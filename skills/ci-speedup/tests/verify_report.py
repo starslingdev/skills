@@ -14126,6 +14126,17 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
             if pat not in block_keys:
                 return Check(name, False, "OPT17 hides the unbenchmarked health interval")
             continue
+        artifact_tail = pat == "OPT80" and isinstance(f.get("artifact_download_tail"), dict)
+        artifact_duplicate = pat == "OPT110" and f.get("artifact_duplicate_content") is True
+        if artifact_tail or artifact_duplicate:
+            # An artifact tail or a duplicated upload can occur on the pole,
+            # but neither observation credits a typical merge-wait or compute gain.
+            if f.get("wall_clock_p50_s") is not None or f.get("runner_min_saving") is not None:
+                return Check(name, False, f"{pat} credits an unbenchmarked artifact change")
+            if not any(f"<summary><strong>{pat} - {f.get('title')}</strong>" in block
+                       for block in appendix.split("<details>")):
+                return Check(name, False, f"{pat} hides its artifact finding")
+            continue
         if pat == "OPT129" and isinstance(f.get("docker_build_context"), dict):
             # Unsized by design: the engine's `_on_pole_job` keeps this card on
             # a drilled pole so the measured transfer, or the static shape, is shown.
