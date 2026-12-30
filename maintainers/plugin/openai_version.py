@@ -7,11 +7,16 @@ it leaves out `ci-wrapped`, which prices jobs on StarSling. Everything else is t
 same skill Claude's package ships.
 
 The skills are edited once, in `skills/`. Each edit below names the exact text it
-replaces, so rewording that text there stops this build until the edit matches
-again. `offers` then refuses whatever the edits missed.
+replaces, or for a long passage where it starts and ends and its hash, so changing
+that text there stops this build until the edit matches again. `offers` then looks
+for common price and signup wording that the edits missed. It can't know every way
+to phrase an offer, so read the package before submitting it.
+
+Installing StarSling's GitHub App stays: the `sling` skill reads nothing without it.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 
@@ -22,15 +27,16 @@ LEFT_OUT_SKILL = "ci-wrapped"
 _TRIAL = "skills/ci-speedup/scripts/runner_trial.py"
 _TRIAL_DOC = "skills/ci-speedup/references/starsling-trial.md"
 _FACTS = "skills/ci-speedup/references/starsling-runner.json"
-_SOLD_FACTS = ("price_source", "signup", "usd_per_minute", "free_minutes_first_month")
+_KEPT_FACTS = ("checked", "label_source", "vcpu", "memory_gb", "github_standard_vcpu",
+               "label_for", "benchmark")
 
-# (file, text to replace, new text), or with a fourth item: replace from the text
-# up to that item, which stays.
+# (file, text to replace, new text), or for a long passage two more items: the text
+# it runs up to, which stays, and the start of the replaced passage's SHA-256.
 _LISTING_EDITS = (
     ("README.md", "critical security holes, and see your\nyear in CI.",
      "critical security holes."),
     ("README.md", "your workflow configuration, scan it for", "your workflow configuration and scan it for"),
-    ("README.md", "| `ci-wrapped` |", "", "| `sling` |"),
+    ("README.md", "| `ci-wrapped` |", "", "| `sling` |", "94ae78595376"),
     ("README.md", " with PyYAML.\n  `ci-wrapped` needs Python 3.10 or newer.", " with PyYAML."),
     ("README.md", "for `ci-speedup` run history and for\n  `ci-wrapped`.", "for `ci-speedup` run history."),
     ("README.md", "`ci-speedup`, `ci-secure` and\n  `ci-wrapped` read", "`ci-speedup` and `ci-secure`\n  read"),
@@ -46,6 +52,9 @@ _NEUTRAL_EDITS = (
     ("skills/ci-score/references/close-contract.md",
      "(`AskUserQuestion` on Claude Code; for Codex's", "(for Codex's"),
     ("skills/ci-speedup/SKILL.md", "`AskUserQuestion` on Claude Code; on Codex,", "on Codex,"),
+    ("skills/ci-speedup/SKILL.md", "(AskUserQuestion where\n   available)", "(the picker where\n   available)"),
+    ("skills/ci-speedup/SKILL.md", "(AskUserQuestion where available)", "(the picker where available)"),
+    ("skills/ci-speedup/SKILL.md", "(AskUserQuestion or the", "(the picker or the"),
     ("skills/ci-secure/SKILL.md", "(`AskUserQuestion` on Claude Code; on a", "(on a"),
     ("skills/ci-secure/SKILL.md", " (e.g.\n`~/.claude/skills/ci-secure`)", ""),
 )
@@ -58,7 +67,7 @@ _OFFER_EDITS = (
     (_TRIAL, "def price_line(", f'''PAID = "{PAID_NOTE}"
 
 
-''', "def benchmark_line("),
+''', "def benchmark_line(", "d4f5435a67e1"),
     (_TRIAL, '''may shorten it. ${facts['usd_per_minute']} a minute, "
             f"with free minutes to test it ([details]''', '''may shorten it "
             f"([details]'''),
@@ -66,7 +75,7 @@ _OFFER_EDITS = (
         f"   say that it is a paid service, point the user to {facts['about']}",
         "   and let them decide and set it up themselves. The StarSling GitHub App needs",
         "   access to this repository. Wait until they say it is ready. Do not create",
-''', '        "   an account or an organization for them.'),
+''', '        "   an account or an organization for them.', "0150f696cfef"),
     (_TRIAL, '''        f"- **Price:** {price_line(offer, classify=classify)}",
 ''', '''        f"- **Before you decide:** {PAID}",
 '''),
@@ -75,33 +84,37 @@ _OFFER_EDITS = (
 ''', '''        "a larger runner instead.",
 '''),
     (_TRIAL, "    # The free standard machine on a public repository", "",
-     '    size = "" if today is None'),
-    (_TRIAL, '    old = quote_job(before[0]["label"]', "", "    return out\n\n\ndef result_lines("),
+     '    size = "" if today is None', "b8e34a01bd1b"),
+    (_TRIAL, '    old = quote_job(before[0]["label"]', "", "    return out\n\n\ndef result_lines(", "ae787f96e9d6"),
     (_TRIAL, '    old, new = result.get("before_usd")', "    lines.append(PAID)\n",
-     "    lines.append(DISCLOSURE)"),
+     "    lines.append(DISCLOSURE)", "5cbe12b39b2d"),
     (_TRIAL_DOC, "- The price, from the report:",
      f"- StarSling is a paid service. Link to {ABOUT} for details, and state no price.\n",
-     "- The core count."),
+     "- The core count.", "dc19f51bafb1"),
     (_TRIAL_DOC, "Prices, labels, free minutes and the benchmark come from",
      "Labels and the benchmark come from\n"
      "[starsling-runner.json](starsling-runner.json), with the date they were checked.\n\n",
-     "## Running it"),
+     "## Running it", "2b4d73ae01d7"),
     (_TRIAL_DOC, "- The user signs up and installs the GitHub App. An organization owner approves the\n"
      "  first install. Never create",
      "- The user decides whether to use StarSling and sets it up. Never create"),
     (_TRIAL_DOC, "included, with the cost per run beside it.", "included."),
     (_TRIAL_DOC, "- **Faster and cheaper:**",
      "- **Faster:** say again that StarSling is a paid service, and let the user choose.\n",
-     "- **Slower, or no clear difference:**"),
+     "- **Slower, or no clear difference:**", "7ed5990d9fdc"),
+    ("skills/ci-speedup/SKILL.md", "says why this check, the price, that StarSling makes this skill,",
+     "says why this check, that StarSling is a paid service and makes this skill,"),
     ("skills/ci-speedup/ARCHITECTURE.md", "The price, labels, free minutes and benchmark live in",
      "The labels and benchmark live in"),
 )
 
 # Matched against lower-case text.
 _OFFER = re.compile(
-    r"runners\.starsling\.dev|starsling\.dev/(?:pricing|start|compare)|(?<!-)free.minutes|"
-    r"credit card|sign(?:s|ed|ing)?[ -]?up\b|free (?:trial|tier)\b|['\"]usd_per_minute['\"]")
-_PRICE = re.compile(r"\$[\d{]")
+    r"(?:runners|app)\.starsling\.dev|starsling\.dev/(?:pricing|start|compare)|"
+    r"(?<!-)free.minutes|minutes (?:for )?free\b|credit card|trial credit|"
+    r"\bsign(?:s|ed|ing)?[ -]?up\b|\bsubscribe to starsling|(?:create|open|get) an? starsling account|"
+    r"free (?:trial|tier)\b|['\"]usd_per_minute['\"]")
+_PRICE = re.compile(r"\$(?:\d|\{(?!\{))|\d ?(?:cents?|¢|usd)\b")
 _TEXT = (".md", ".py", ".json", ".yaml", ".yml", ".txt", ".html", ".js", ".mjs", ".sh")
 
 
@@ -110,27 +123,48 @@ class EditError(Exception):
 
 
 def _apply(tree: dict[str, bytes], edits: tuple) -> None:
-    for path, old, new, *until in edits:
+    for path, old, new, *passage in edits:
         text = tree[path].decode("utf-8") if path in tree else ""
-        end = text.find(until[0], text.find(old)) if until else 0
-        if text.count(old) != 1 or end < 0:
+        if text.count(old) != 1:
             raise EditError(f"openai_version.py: {path} no longer has the text {old[:60]!r}")
         start = text.index(old)
-        stop = end if until else start + len(old)
+        stop = start + len(old)
+        if passage:
+            until, digest = passage
+            stop = text.find(until, start)
+            now = hashlib.sha256(text[start:stop].encode()).hexdigest()[:len(digest)]
+            if stop < 0 or now != digest:
+                raise EditError(f"openai_version.py: in {path}, the passage from {old[:60]!r} changed. "
+                                f"Check the edit still fits, then set its hash to {now}")
         tree[path] = type(tree[path])((text[:start] + new + text[stop:]).encode())
 
 
-def openai_tree(tree: dict[str, bytes]) -> dict[str, bytes]:
+def _release_names(changelog: bytes, pending: bool) -> bytes:
+    """A changelog without its entries, which quote prices. A skill reads its release
+    name from the first dated heading, and whether anything came after it."""
+    text = changelog.decode("utf-8")
+    releases = re.findall(r"^## +\[?v?\d.*$", text, re.M)
+    unreleased = text[:text.index(releases[0])] if releases else text
+    pending = pending or re.search(r"^\s*[-*] ", unreleased, re.M) is not None
+    lines = ["# Changelog", "", "Release names only.", ""]
+    lines += ["- Changes since the latest release.", ""] if pending else []
+    return "\n".join([*lines, *releases, ""]).encode()
+
+
+def openai_tree(shared: dict[str, bytes]) -> dict[str, bytes]:
     """The shared plugin files as the ChatGPT and Codex package ships them."""
-    tree = {path: data for path, data in tree.items()
+    tree = {path: data for path, data in shared.items()
             if not path.startswith(f"skills/{LEFT_OUT_SKILL}/")
-            # The history quotes prices, and no skill needs it to run.
-            and not path.endswith("/CHANGELOG.md") and "/changelog.d/" not in path}
+            and "/changelog.d/" not in path}
+    for path in [path for path in tree if path.endswith("/CHANGELOG.md")]:
+        pending = any(name.startswith(path[:-len("CHANGELOG.md")] + "changelog.d/")
+                      and not name.endswith("/README.md") for name in shared)
+        tree[path] = _release_names(tree[path], pending)
     _apply(tree, _LISTING_EDITS + _NEUTRAL_EDITS)
     if _FACTS in tree or _TRIAL in tree:
         _apply(tree, _OFFER_EDITS)
         facts = json.loads(tree[_FACTS])
-        kept = {key: value for key, value in facts.items() if key not in _SOLD_FACTS}
+        kept = {key: value for key, value in facts.items() if key in _KEPT_FACTS}
         tree[_FACTS] = (json.dumps({**kept, "about": ABOUT}, indent=2) + "\n").encode()
     return tree
 
@@ -142,8 +176,10 @@ def offers(tree: dict[str, bytes]) -> list[str]:
         if path.startswith(f"skills/{LEFT_OUT_SKILL}/"):
             found.append(f"{path} is part of {LEFT_OUT_SKILL}, which this package leaves out")
         elif path.endswith(_TEXT):
-            for number, line in enumerate(data.decode("utf-8").lower().splitlines(), 1):
-                match = _OFFER.search(line) or ("starsling" in line and _PRICE.search(line))
+            lines = data.decode("utf-8").lower().splitlines()
+            for number, line in enumerate(lines, 1):
+                near = " ".join(lines[max(0, number - 2):number + 1])
+                match = _OFFER.search(line) or ("starsling" in near and _PRICE.search(line))
                 if match:
                     found.append(f"{path}:{number} has a price or signup offer: {match[0][:60]!r}")
     return found

@@ -24,9 +24,11 @@ ChatGPT and Codex get the same skills with a few edits, listed in
 `openai_version.py`. OpenAI doesn't allow a plugin to sell a digital service, so
 that package can suggest StarSling and link to its website, but has no StarSling
 price, free minutes or signup step, and leaves out `ci-wrapped`. Edit the skills
-only in `skills/`. If you reword a passage that file edits, the build stops and
-names the passage: update the edit to match. The build also stops if a price or
-signup step gets in another way.
+only in `skills/`. If you change a passage that file edits, the build stops and
+names it: update the edit to match. The build also stops at common price and
+signup wording, but it can't know every phrasing, so read the package before you
+submit it. Changelogs keep only their release names. The steps to install
+StarSling's GitHub App stay, because `sling` can't read anything without it.
 
 ## Before each release
 

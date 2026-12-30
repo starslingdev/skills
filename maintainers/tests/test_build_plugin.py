@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import json
 import struct
 import subprocess
@@ -101,6 +102,12 @@ def test_the_openai_package_never_mentions_the_skill_it_leaves_out(source):
     "It costs $0.008 a minute on StarSling.",
     'f"on StarSling for ${rate}"',
     "facts['usd_per_minute']",
+    "Create a StarSling account.",
+    "Subscribe to StarSling.",
+    "StarSling costs 0.8 cents a minute.",
+    "Get 1,000 minutes free.",
+    "Use your trial credit.",
+    "https://app.starsling.dev/login",
 ])
 def test_a_price_or_signup_offer_is_found(text):
     found = ov.offers({"skills/sling/new.md": b"fine\n" + text.encode()})
@@ -123,8 +130,43 @@ def test_an_offer_in_the_openai_listing_stops_the_build(source):
     assert len(found) == 1 and found[0].startswith(".codex-plugin/plugin.json:")
 
 
-def test_github_prices_are_not_offers():
-    assert ov.offers({"a.md": b"GitHub's 4-core runner is $0.012 a minute.\n"}) == []
+def test_a_price_on_the_line_after_the_name_is_found():
+    assert ov.offers({"a.md": b"StarSling runners cost\n$0.008 a minute.\n"})
+
+
+@pytest.mark.parametrize("text", [
+    "GitHub's 4-core runner is $0.012 a minute.",
+    "runs-on: ${{ inputs.runner || 'starsling-ubuntu-24.04' }}",
+    "Design up front."])
+def test_other_text_is_not_an_offer(text):
+    assert ov.offers({"a.md": text.encode()}) == []
+
+
+def test_new_text_inside_a_replaced_passage_stops_the_build():
+    edits = (("a.md", "Start", "", "End", hashlib.sha256(b"Start old ").hexdigest()[:12]),)
+    tree = {"a.md": b"Start old End"}
+    ov._apply(tree, edits)
+    assert tree == {"a.md": b"End"}
+    with pytest.raises(ov.EditError, match="changed"):
+        ov._apply({"a.md": b"Start old new End"}, edits)
+
+
+def test_every_replaced_passage_is_pinned():
+    edits = ov._LISTING_EDITS + ov._NEUTRAL_EDITS + ov._OFFER_EDITS
+    assert {len(edit) for edit in edits} == {3, 5}
+
+
+def test_the_openai_changelog_names_the_same_release_without_entries(source, tmp_path):
+    for target in bp.TARGETS:
+        bp.write_folder(bp.plugin_tree(source, target), tmp_path / target)
+    skill = "skills/ci-speedup"
+    code = ("import sys, pathlib; sys.path.insert(0, sys.argv[1] + '/scripts'); "
+            "import installed_skill as i; print(i.latest_release(pathlib.Path(sys.argv[1])))")
+    names = {subprocess.run([sys.executable, "-c", code, str(tmp_path / target / skill)],
+                            check=True, capture_output=True, text=True).stdout
+             for target in bp.TARGETS}
+    assert len(names) == 1 and names != {"None\n"}
+    assert "(#" not in (tmp_path / "openai" / skill / "CHANGELOG.md").read_text()
 
 
 def test_reworded_text_stops_the_openai_build(source):
