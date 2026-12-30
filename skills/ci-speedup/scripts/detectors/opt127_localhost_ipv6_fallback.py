@@ -27,6 +27,13 @@ _IPV4_ERROR = re.compile(
     r"ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|refused|time(?:d)?\s*out|timeout|fail|error|unable|cannot",
     re.I,
 )  # report-defaults: internal
+# A server announcing the address it serves on names the address without any
+# client having reached it.
+_IPV4_LISTEN = re.compile(
+    r"\b(?:listen(?:s|ing)?|bound|bind(?:ing)?|serving|server\s+(?:is\s+)?(?:running|started)"
+    r"|running\s+(?:at|on)|started\s+(?:at|on)|available\s+(?:at|on))\b",
+    re.I,
+)  # report-defaults: internal
 _LOCALHOST = re.compile(r"\blocalhost\b", re.I)  # report-defaults: internal
 _ENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")  # report-defaults: internal
 LOCALHOST_RAILS = (
@@ -55,7 +62,7 @@ def _ipv6_failure_port(line: str) -> int | None:
 
 
 def _ipv4_success(line: str, port: int) -> bool:
-    if _IPV4_ERROR.search(line):
+    if _IPV4_ERROR.search(line) or _IPV4_LISTEN.search(line):
         return False
     return re.search(rf"(?<![\d.])127\.0\.0\.1:{port}(?!\d)", line) is not None
 
@@ -93,20 +100,22 @@ def _stamp(moment: datetime) -> str:
 def _localhost_env(context: CollectedRuns, entry: dict[str, Any],
                    step_names: set[str]) -> list[str]:
     """Env keys in the workflow, the job or its test steps whose value names `localhost`."""
+    from collect_runs import _opt79_yaml_step_display, _opt83_match_yaml_job
+
     workflow = context.workflows.get(entry.get("workflow_file")) or {}
     if not isinstance(workflow, dict):
         return []
     scopes = [workflow.get("env")]
     jobs = workflow.get("jobs")
-    for job_id, job in (jobs.items() if isinstance(jobs, dict) else ()):
-        if isinstance(job, dict) and str(job.get("name", job_id)) == str(entry.get("job")):
-            scopes.append(job.get("env"))
-            for step in job.get("steps") or ():
-                if not isinstance(step, dict):
-                    continue
-                label = str(step.get("name") or f"Run {step.get('run') or ''}".strip())
-                if label in step_names:
-                    scopes.append(step.get("env"))
+    # A matrix leg (`test (18)`) and an unnamed multi-line step (`Run <first line>`)
+    # are matched the way GitHub names them.
+    match = _opt83_match_yaml_job(jobs, str(entry.get("job"))) if isinstance(jobs, dict) else None
+    if match is not None:
+        _, job = match
+        scopes.append(job.get("env"))
+        for step in job.get("steps") or ():
+            if isinstance(step, dict) and _opt79_yaml_step_display(step) in step_names:
+                scopes.append(step.get("env"))
     keys = {str(key) for env in scopes if isinstance(env, dict)
             for key, value in env.items()
             if isinstance(value, str) and _LOCALHOST.search(value)
@@ -144,8 +153,9 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
             log = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
             continue
-        if (_test_result_replay_share(log) or {}).get("replayed"):
-            # Replayed output describes an earlier run's connections.
+        if (_test_result_replay_share(log) or {}).get("cached_lines"):
+            # Replayed output describes an earlier run's connections, and its lines
+            # carry this run's timestamps, so one replayed task withholds the log.
             continue
         captured, _, _ = _opt80_log_records(log)
         clean = [(stamp, line.strip()) for stamp, raw in captured

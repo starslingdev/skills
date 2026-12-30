@@ -58,6 +58,19 @@ def test_ipv6_refusal_followed_by_ipv4_success_is_reported(tmp_path, monkeypatch
         "Error: connect ECONNREFUSED ::1:5432", "Error: connect ECONNREFUSED 127.0.0.1:5432"]),
     ("IPv4 success only before the refusal", [
         "connected to 127.0.0.1:5432", "Error: connect ECONNREFUSED ::1:5432"]),
+    # A server announcing its IPv4 address is not a client reaching it.
+    ("IPv4 listen announcement", [
+        "Error: connect ECONNREFUSED ::1:5432", "listening on 127.0.0.1:5432"]),
+    ("IPv4 server start banner", [
+        "dial tcp [::1]:8080: connect: connection refused",
+        "Server running at http://127.0.0.1:8080/"]),
+    # One replayed cached task is enough to make the log's connections unsafe to date.
+    ("mixed cached and live Turbo tasks", [
+        "web:unit-test: cache hit, replaying logs",
+        "Error: connect ECONNREFUSED ::1:5432",
+        _IPV4_OK[5432],
+        "api:unit-test: cache miss, executing",
+    ]),
 ])
 def test_without_a_refusal_then_ipv4_success_nothing_fires(tmp_path, monkeypatch, case, lines):
     findings, _ = _replay(tmp_path, monkeypatch, lines)
@@ -90,6 +103,31 @@ def test_localhost_config_strengthens_the_log_evidence(tmp_path, monkeypatch):
     assert finding["localhost_ipv6_fallback"]["config_localhost"] == ["DATABASE_URL"]
     assert "DATABASE_URL" in finding["evidence"]
     assert "localhost" in finding["evidence"]
+
+
+def _env_context(jobs):
+    from types import SimpleNamespace
+    return SimpleNamespace(workflows={"ci.yml": {"jobs": jobs}})
+
+
+def test_localhost_config_is_read_from_a_matrix_leg():
+    from detectors.opt127_localhost_ipv6_fallback import _localhost_env
+    context = _env_context({"test": {
+        "strategy": {"matrix": {"node": [18, 20]}},
+        "env": {"DATABASE_URL": "postgres://localhost:5432/test"},
+        "steps": [{"run": "npm test"}],
+    }})
+    entry = {"workflow_file": "ci.yml", "job": "test (18)"}
+    assert _localhost_env(context, entry, {"Run npm test"}) == ["DATABASE_URL"]
+
+
+def test_localhost_config_is_read_from_an_unnamed_multiline_step():
+    from detectors.opt127_localhost_ipv6_fallback import _localhost_env
+    context = _env_context({"test": {
+        "steps": [{"run": "npm ci\nnpm test", "env": {"REDIS_URL": "redis://localhost:6379"}}],
+    }})
+    entry = {"workflow_file": "ci.yml", "job": "test"}
+    assert _localhost_env(context, entry, {"Run npm ci"}) == ["REDIS_URL"]
 
 
 def _replay(tmp_path, monkeypatch, lines, *, conclusion=None, stamped=True, env=None):

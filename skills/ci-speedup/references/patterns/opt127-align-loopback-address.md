@@ -30,8 +30,9 @@ same port without an error. Each shape needs an error code and a port next to
 the address, so test output that only names `::1`, such as an IPv6 parsing
 assertion, never matches. Hold back when the step failed, when the IPv4
 attempt on that port also failed, when the only IPv4 line comes before the
-refusal, when a line has no readable timestamp to place it in the step, or
-when the output was replayed from cache. A workflow, job or step environment
+refusal or is a server announcing the address it listens on, when a line has
+no readable timestamp to place it in the step, or when any test task's output
+in the log was replayed from cache. A workflow, job or step environment
 value that names `localhost` is quoted beside the log evidence. It never
 produces the finding on its own.
 
