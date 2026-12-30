@@ -74,9 +74,48 @@ def _excluded(lines: list[str], name: str) -> bool | None:
             if name in pattern or pattern in {"*", "**"}:
                 return None
             continue
-        if pattern in {"*", "**", name, f"**/{name}", f"{name}/**"}:
+        if _matches_top_level(pattern, name):
             excluded = True
     return excluded
+
+
+def _glob_regex(pattern: str) -> str:
+    """Docker's `.dockerignore` glob as a regex: `**` spans directories,
+    `*` and `?` stay inside one path segment."""
+    out, i = [], 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        elif pattern[i] == "[" and (end := pattern.find("]", i + 1)) > i + 1:
+            out.append("[" + pattern[i + 1:end] + "]")
+            i = end + 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return "".join(out)
+
+
+def _matches_top_level(pattern: str, name: str) -> bool:
+    """Whether `pattern` excludes the top-level directory `name` or every
+    file inside it."""
+    candidates = [pattern]
+    for suffix in ("/**", "/*"):
+        if pattern.endswith(suffix):
+            candidates.append(pattern[:-len(suffix)])
+    try:
+        return any(re.fullmatch(_glob_regex(c), name) for c in candidates if c)
+    except re.error:
+        return False
 
 
 def _effective_cwd(step: dict, job: dict, doc: dict) -> str:

@@ -87,6 +87,10 @@ def test_dockerignore_that_misses_one_directory_names_it(tmp_path, monkeypatch):
     "/.git/\n/node_modules/\n",
     "**/.git\n**/node_modules\n",
     "./.git\nnode_modules/**\n",
+    # Docker matches each line as a glob, so these exclude the same paths.
+    ".git*\nnode_modules/*\n",
+    "**/.git/**\n**/node_modules/**\n",
+    ".gi?\nnode_modul[e]s\n",
     # An allowlist excludes everything it does not re-include.
     "*\n!src\n!package.json\n",
 ])
