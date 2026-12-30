@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The StarSling trial: which slow jobs to suggest it for, and what a trial measured.
 
-Two parts, both deterministic and stdlib-only:
+Two parts, both deterministic:
 
 - `trial_offers(doc)` reads the finished findings document and names the slow
   checks a faster machine could shorten: a build or test job on a standard
