@@ -40937,6 +40937,13 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
                 req_names if required_checks is not None and required_checks.complete
                 else frozenset(),
             )
+            from detectors.opt126_docker_build_context import ground as _ground_opt126
+
+            _ground_opt126(
+                findings, pole_logs, data_dir, _wf_docs, jobs_per_run_by_wf,
+                req_names if required_checks is not None and required_checks.complete
+                else frozenset(),
+            )
 
     # A cache log distribution belongs to the same workflow/job finding even
     # when the finding is not OPT96. Reuse the already-fetched pole logs; this
