@@ -267,6 +267,10 @@ def prompt_lines(offer: dict) -> list[str]:
         "   only needs this repository added. Wait until they say it is done. Do not create",
         "   an account or an organization for them. If they cannot get it approved, stop here",
         "   and go back to the report's other fixes.",
+        "   To add this repository to an App that is already there, an owner opens",
+        "   https://github.com/organizations/ORGANIZATION/settings/installations",
+        "   If this repository is a fork, also ask the user to open its Actions tab and turn",
+        "   on its workflows. GitHub keeps them off in a new fork.",
         "4. Branch from the default branch and prepare two commits, both only in the file that",
         "   sets this job's runs-on: this one, or the reusable workflow it calls.",
         f"   BEFORE adds the comment line \"{TRIAL_COMMENT}\" above this job's runs-on.",
@@ -282,8 +286,10 @@ def prompt_lines(offer: dict) -> list[str]:
         "6. Push BEFORE and open a draft pull request. Once its run has started, push AFTER, so",
         "   the default branch has no time to change in between. When the job has finished once",
         "   in both, run step 7. If it says not comparable, stop, show the reason, and ask",
-        "   before starting over: more runs cannot fix it. Otherwise rerun this job, one run",
-        f"   at a time and taking turns between the two, until each has {runs} successful runs.",
+        "   before starting over: more runs cannot fix it. If it says the sides ran different",
+        "   steps so far, do one more run of each and step 7 again. Otherwise rerun this job,",
+        "   one run at a time and taking turns between the two, until each has",
+        f"   {runs} successful runs.",
         "   If the second push cancelled BEFORE, wait for AFTER to finish, then rerun all of",
         "   BEFORE once: gh run rerun RUN_ID",
         "   gh run view RUN_ID --json jobs --jq '.jobs[] | {name, databaseId}'",
@@ -338,6 +344,28 @@ def _gh(endpoint: str) -> Any:
     return json.loads(result.stdout)
 
 
+def _job_steps(names: list[str], github_hosted: bool) -> list[str]:
+    """The steps without the two a self-hosted runner can add itself: GitHub lists its
+    start hook right after "Set up job" and its end hook right before "Complete job".
+    Anywhere else, or on GitHub's own machines, a step with that name is the job's."""
+    names = list(names)
+    if not github_hosted:
+        if names[:2] == ["Set up job", "Set up runner"]:
+            del names[1]
+        if names[-2:] == ["Complete runner", "Complete job"]:
+            del names[-2]
+    return names
+
+
+def _step_difference(rows: list[dict]) -> str | None:
+    """Names the steps that not every run executed; None when all ran the same ones."""
+    if len({tuple(row["steps"]) for row in rows}) < 2:
+        return None
+    steps = [set(row["steps"]) for row in rows]
+    odd = sorted(set().union(*steps) - set.intersection(*steps))
+    return f" ({', '.join(_plain(step) for step in odd[:3])})" if odd else ""
+
+
 def attempts(repo: str, run_id: int, job: str, *, fetch=_gh) -> list[dict]:
     """The named job's finished attempts of one run, oldest first.
 
@@ -380,7 +408,7 @@ def attempts(repo: str, run_id: int, job: str, *, fetch=_gh) -> list[dict]:
                         "ok": row["conclusion"] == "success",
                         "label": " ".join(sorted(row.get("labels") or [])),
                         "github_hosted": hosted_job(row),
-                        "steps": _opt81_executed_steps(row)})
+                        "steps": _job_steps(_opt81_executed_steps(row), hosted_job(row))})
             if len(jobs) < 100:
                 break
             page += 1
@@ -523,28 +551,34 @@ def compare(before: list[dict], after: list[dict], visibility: str,
 
     failed = [sum(not row["ok"] for row in side) for side in (before, after)]
     before, after = ([row for row in side if row["ok"]] for side in (before, after))
-    warmup, before, after = after[:1], before[1:], after[1:]
+    warmups, before, after = (before[:1], after[:1]), before[1:], after[1:]
     if changed:
         return {"verdict": "not comparable", "failed": failed, "reason": changed}
+    # Whatever more runs cannot fix is said first, before anyone pays for them.
+    sides = [side or first for side, first in zip((before, after), warmups)]
+    if all(sides):
+        if any(len({(row["label"], row["github_hosted"]) for row in side}) != 1
+               for side in sides):
+            return {"verdict": "not comparable", "failed": failed,
+                    "reason": "a side ran on more than one runner"}
+        kinds = [classify(side[0]["label"]) for side in sides]
+        if (kinds[1] is None or kinds[1][0] != "starsling"
+                or (kinds[0] or ("",))[0] == "starsling"):
+            return {"verdict": "not comparable", "failed": failed,
+                    "reason": "the runs did not move from another runner to StarSling"}
+    different = _step_difference(before + after)
+    if different is not None:
+        return {"verdict": "not comparable", "failed": failed,
+                "reason": f"the runs did not execute the same steps{different}"}
     if len(before) < MIN_TRIAL_RUNS or len(after) < MIN_TRIAL_RUNS:
+        # A cold cache can add a step to a warm-up only, so this is a warning, not a verdict.
+        different = None if before and after else _step_difference([*warmups[0], *warmups[1]])
         return {"verdict": "not enough runs", "failed": failed,
                 "reason": (f"{len(before)} before and {len(after)} after, not counting each "
-                           f"side's warm-up; {MIN_TRIAL_RUNS} of each are needed")}
-    before_labels, after_labels = ({row["label"] for row in side} for side in (before, after))
-    if any(len({(row["label"], row["github_hosted"]) for row in side}) != 1
-           for side in (before, after)):
-        return {"verdict": "not comparable", "failed": failed,
-                "reason": "a side ran on more than one runner"}
-    kinds = [classify(next(iter(labels))) for labels in (before_labels, after_labels)]
-    if kinds[1] is None or kinds[1][0] != "starsling" or (kinds[0] or ("",))[0] == "starsling":
-        return {"verdict": "not comparable", "failed": failed,
-                "reason": "the runs did not move from another runner to StarSling"}
-    steps = [set(row["steps"]) for row in before + after]
-    if len({tuple(row["steps"]) for row in before + after}) != 1:
-        odd = sorted(set().union(*steps) - set.intersection(*steps))
-        return {"verdict": "not comparable", "failed": failed,
-                "reason": "the runs did not execute the same steps"
-                          + (f" ({', '.join(_plain(step) for step in odd[:3])})" if odd else "")}
+                           f"side's warm-up; {MIN_TRIAL_RUNS} of each are needed"
+                           + ("" if different is None else
+                              f". The two sides ran different steps so far{different}: run each "
+                              "side once more and compare again before the rest"))}
     if before[-1]["start"] < after[0]["start"] or after[-1]["start"] < before[0]["start"]:
         # Anything that drifts over time would look like the runner's doing.
         return {"verdict": "not comparable", "failed": failed,
@@ -553,7 +587,7 @@ def compare(before: list[dict], after: list[dict], visibility: str,
     b, a = ([row["seconds"] for row in side] for side in (before, after))
     verdict = ("faster" if max(a) < min(b) else "slower" if min(a) > max(b)
                else "no clear difference")
-    out = {"verdict": verdict, "before": b, "after": a, "warmup_s": warmup[0]["seconds"],
+    out = {"verdict": verdict, "before": b, "after": a, "warmup_s": warmups[1][0]["seconds"],
            "failed": failed,
            "before_label": before[0]["label"], "after_label": after[0]["label"]}
     old = quote_job(before[0]["label"], visibility, statistics.median(b),

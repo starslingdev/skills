@@ -82,12 +82,16 @@ gives no verdict unless all of this holds:
   reusable workflow from outside the branch.
 - The workflow does not read event details that differ between two pushes, such as
   `github.event.action` or `github.event.before`.
-- Every timed run executed the same steps, on one kind of machine per side.
+- Every timed run executed the same steps, on one kind of machine per side. The start
+  and end steps a self-hosted runner adds itself (`Set up runner`, `Complete runner`)
+  do not count; any other different step does.
 - The two sides took turns: neither finished before the other started.
 
 It cannot see what a job downloads while it runs, a remote cache, or a changed
 secret or variable. Run it once both sides have one finished run: it says at once if
-the two cannot be compared, before more runs are paid for. It also prints how many runs failed on each side; repeat that count.
+the two cannot be compared, before more runs are paid for. Different steps in the
+first runs are only a warning, because a cold cache can cause them: run each side once
+more and compare again. It also prints how many runs failed on each side; repeat that count.
 
 It says "faster" or "slower" only when the two ranges do not overlap. Otherwise it
 says there is no clear difference. Report the line it prints, slower results

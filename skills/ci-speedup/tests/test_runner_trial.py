@@ -589,6 +589,62 @@ def test_different_steps_are_named():
     assert "(Install)" in result["reason"]
 
 
+_JOB_STEPS = ("Set up job", "Checkout", "Run tests", "Complete job")
+_HOOKED_STEPS = ("Set up job", "Set up runner", "Checkout", "Run tests", "Complete runner",
+                 "Complete job")
+
+
+@pytest.mark.parametrize("group,names,kept", [
+    # A self-hosted runner's own start and end hooks, as GitHub lists them.
+    ("Default", _HOOKED_STEPS, _JOB_STEPS),
+    ("Default", _JOB_STEPS, _JOB_STEPS),
+    # A step of the job that shares a hook's name stays, and so does any other new step.
+    ("GitHub Actions", _HOOKED_STEPS, _HOOKED_STEPS),
+    ("Default", ("Set up job", "Checkout", "Set up runner", "Complete runner", "Run tests",
+                 "Complete job"),
+     ("Set up job", "Checkout", "Set up runner", "Complete runner", "Run tests", "Complete job")),
+    ("Default", ("Set up job", "Set up runner", "Set up runner", "Run tests", "Complete job"),
+     ("Set up job", "Set up runner", "Run tests", "Complete job")),
+    ("Default", ("Set up job", "Set up runner", "Install", "Complete job"),
+     ("Set up job", "Install", "Complete job")),
+])
+def test_only_the_steps_the_runner_adds_itself_are_left_out(group, names, kept):
+    label = "ubuntu-latest" if group == "GitHub Actions" else _LABEL
+
+    def fetch(endpoint):
+        return {"jobs": [{"name": "test", "conclusion": "success", "labels": [label],
+                          "runner_group_name": group,
+                          "started_at": "2026-12-01T00:00:00Z",
+                          "completed_at": "2026-12-01T00:01:00Z",
+                          "steps": [{"name": n, "conclusion": "success"} for n in names]}]
+                } if "/jobs" in endpoint else {"run_attempt": 1}
+    (row,) = rt.attempts("o/r", 7, "test", fetch=fetch)
+    assert tuple(row["steps"]) == kept
+
+
+def test_different_steps_stop_the_trial_at_the_first_measured_run_of_each_side():
+    result = rt.compare(_BEFORE[:2], _after([300, 310], steps=("Checkout", "Install")),
+                        "private", None)
+    assert result["verdict"] == "not comparable" and "Install" in result["reason"]
+
+
+def test_different_warm_up_steps_are_a_warning_not_a_verdict():
+    """A cold cache can add a step to a warm-up only, so one run a side cannot rule it out."""
+    other = _after([300], steps=("Checkout", "Run tests", "Install"))
+    result = rt.compare(_BEFORE[:1], other, "private", None)
+    assert result["verdict"] == "not enough runs" and "(Install)" in result["reason"]
+    same = rt.compare(_BEFORE[:1], _after([300]), "private", None)
+    assert "different steps" not in same["reason"]
+    # The measured runs agree, so the warm-up's extra step no longer matters.
+    result = rt.compare(_BEFORE, other + _after([300, 310, 290, 305])[1:], "private", None)
+    assert result["verdict"] == "faster"
+
+
+def test_a_trial_on_the_wrong_runner_stops_after_one_run_each():
+    result = rt.compare(_BEFORE[:1], _rows([300], "ubuntu-latest"), "private", None)
+    assert result["verdict"] == "not comparable"
+
+
 def test_attempts_count_each_real_run_once():
     """Rerunning another job carries this one forward with its old start time."""
     def job(start, end, conclusion="success", name="test"):
