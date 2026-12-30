@@ -144,6 +144,52 @@ def test_node_modules_needs_an_earlier_install(tmp_path, monkeypatch):
     assert _hits(monkeypatch, root, _workflow(_RUN_BUILD, steps)) == []
 
 
+@pytest.mark.parametrize("install", [
+    "npm install --global pnpm", "npm i -g yarn", "yarn --version", "yarn build",
+    "pnpm install -g turbo",
+])
+def test_tool_setup_is_not_a_dependency_install(tmp_path, monkeypatch, install):
+    root = _repo(tmp_path, dockerignore=".git\n")
+    steps = _STEPS.replace("npm ci", install)
+    assert _hits(monkeypatch, root, _workflow(_RUN_BUILD, steps)) == []
+
+
+@pytest.mark.parametrize("install", ["yarn", "yarn install --frozen-lockfile", "pnpm i",
+                                     "npm install", "bun install"])
+def test_dependency_installs_put_node_modules_in_the_context(tmp_path, monkeypatch, install):
+    root = _repo(tmp_path, dockerignore=".git\n")
+    hit, = _hits(monkeypatch, root, _workflow(_RUN_BUILD, _STEPS.replace("npm ci", install)))
+    assert hit.facts["docker_build_context"]["unexcluded"] == ["node_modules"]
+
+
+@pytest.mark.parametrize("cleanup, ignore", [
+    ("rm -rf node_modules", ".git\n"),
+    ("rm -rf .git", "node_modules\n"),
+])
+def test_paths_removed_before_the_build_stay_quiet(tmp_path, monkeypatch, cleanup, ignore):
+    root = _repo(tmp_path, dockerignore=ignore)
+    steps = _STEPS + f"      - run: {cleanup}\n"
+    assert _hits(monkeypatch, root, _workflow(_RUN_BUILD, steps)) == []
+
+
+def test_a_broad_copy_in_an_unbuilt_stage_stays_quiet(tmp_path, monkeypatch):
+    dockerfile = ("FROM node:22 AS dev\nCOPY . .\n"
+                  "FROM node:22\nCOPY package.json ./\n")
+    root = _repo(tmp_path, dockerfile=dockerfile)
+    assert _hits(monkeypatch, root, _workflow(_RUN_BUILD)) == []
+
+
+@pytest.mark.parametrize("dockerfile", [
+    "FROM node:22 AS build\nCOPY . .\nFROM nginx\nCOPY --from=build /app/dist /srv\n",
+    "FROM node:22 AS base\nCOPY . .\nFROM base\nRUN npm test\n",
+    "FROM node:22\nCOPY . .\nFROM nginx\nCOPY --from=0 /app /srv\n",
+])
+def test_a_broad_copy_in_a_stage_the_final_stage_needs_counts(tmp_path, monkeypatch, dockerfile):
+    root = _repo(tmp_path, dockerfile=dockerfile)
+    hit, = _hits(monkeypatch, root, _workflow(_RUN_BUILD))
+    assert "COPY . ." in hit.evidence
+
+
 @pytest.mark.parametrize("build", [
     # The action builds from the Git context when `context` is not set.
     "      - uses: docker/build-push-action@v6\n        with:\n          push: false\n",
@@ -168,7 +214,7 @@ def test_without_a_repository_root_the_scan_stays_quiet(monkeypatch):
 # ---- measured: the BuildKit context transfer on the drilled gate --------------
 
 def _replay(tmp_path, monkeypatch, *, dockerignore=None, transfer="412.53MB 18.4s done",
-            build_s=40):
+            build_s=40, build=_RUN_BUILD):
     fixture = tmp_path / "docker-context"
     shutil.copytree(FIXTURE_ROOT / "serial-chain", fixture)
     (fixture / "Dockerfile").write_text(_BROAD_DOCKERFILE)
@@ -179,7 +225,7 @@ def _replay(tmp_path, monkeypatch, *, dockerignore=None, transfer="412.53MB 18.4
     source = workflow.read_text()
     old = "      - run: make test-32"
     assert old in source
-    source = source.replace(old, _STEPS + _RUN_BUILD + old)
+    source = source.replace(old, _STEPS + build + old)
     workflow.write_text(source)
     responses = fixture / "responses.json"
     data = json.loads(responses.read_text())
@@ -255,3 +301,14 @@ def test_small_transfers_stay_unmeasured_observations(tmp_path, monkeypatch, tra
     assert "measured" not in row["docker_build_context"]
     assert row["sizing_basis"] == "uncredited"
     assert row["wall_clock_p50_s"] is None and row["runner_min_saving"] is None
+
+
+def test_a_step_with_two_builds_is_not_measured(tmp_path, monkeypatch):
+    # BuildKit IDs restart per build, so one step's transfers cannot be tied
+    # to the build the static half matched.
+    build = _RUN_BUILD.replace("docker build -t app .",
+                               "docker build -t app . && docker build -t other -f Other .")
+    rows, _ = _replay(tmp_path, monkeypatch, build=build)
+    row, = rows
+    assert "measured" not in row["docker_build_context"]
+    assert row["sizing_basis"] == "uncredited"

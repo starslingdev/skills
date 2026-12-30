@@ -23,9 +23,10 @@ TITLE = "Docker build context includes .git or node_modules"  # report-defaults:
 _STATIC_REASON = "no captured build log measured the context transfer"  # report-defaults: internal
 _MEASURED_REASON = (
     "the build has not been timed with those paths excluded")  # report-defaults: internal
-_INSTALL = re.compile(
-    r"(?:^|[\s;&|(])(?:npm\s+(?:ci|install|i)|pnpm\s+(?:install|i)|yarn(?:\s+install)?"
-    r"|bun\s+install)(?:\s|$)", re.MULTILINE)  # report-defaults: internal
+_SEGMENT = re.compile(r"[;&|()\n]")  # report-defaults: internal
+_GLOBAL_FLAGS = {"-g", "--global", "--location=global"}  # report-defaults: internal
+_YARN_NON_INSTALL_FLAGS = {"-v", "--version", "-h", "--help"}  # report-defaults: internal
+_BUILD = re.compile(r"\bdocker\s+(?:buildx\s+)?build\b")  # report-defaults: internal
 _DIR_CHANGE = re.compile(r"(?:^|[\s;&|(])(?:cd|pushd)\s")  # report-defaults: internal
 _TRANSFER = re.compile(
     r"^#(\d+) transferring context: (\d+(?:\.\d+)?[kMG]?B) (\d+(?:\.\d+)?)s(?: done)?$"
@@ -33,13 +34,76 @@ _TRANSFER = re.compile(
 _STEP_TIMESTAMP_PRECISION_S = 1  # report-defaults: internal
 
 
+def _segments(run: str) -> list[list[str]]:
+    """The whitespace tokens of each shell command in a `run` script."""
+    return [part.split() for part in _SEGMENT.split(run) if part.split()]
+
+
+def _installs_dependencies(run: str) -> bool:
+    """Whether a command installs the project's packages into `node_modules`."""
+    for tokens in _segments(run):
+        tool, rest = tokens[0], tokens[1:]
+        if _GLOBAL_FLAGS & set(rest):
+            continue
+        if tool == "npm" and rest[:1] in (["ci"], ["install"], ["i"]):
+            return True
+        if tool == "pnpm" and rest[:1] in (["install"], ["i"]):
+            return True
+        if tool == "bun" and rest[:1] == ["install"]:
+            return True
+        if tool == "yarn" and (rest[:1] == ["install"] or all(
+                token.startswith("-") and token not in _YARN_NON_INSTALL_FLAGS
+                for token in rest)):
+            return True
+    return False
+
+
+def _removes(run: str, name: str) -> bool:
+    """Whether a command deletes the top-level `name`."""
+    return any(tokens[0] == "rm" and any(
+        token.removeprefix("./").rstrip("/") == name for token in tokens[1:])
+        for tokens in _segments(run))
+
+
+def _built_stages(instructions: list[tuple[str, str]]) -> set[int]:
+    """The stages a build with no `--target` runs: the last one and what it
+    reads through `FROM <stage>` or `--from=<stage>`."""
+    names: dict[str, int] = {}
+    needs: list[list[str]] = []
+    for keyword, body in instructions:
+        if keyword == "FROM":
+            words = [word for word in body.split() if not word.startswith("--")]
+            if len(words) >= 3 and words[1].lower() == "as":
+                names[words[2].lower()] = len(needs)
+            needs.append([words[0].lower()] if words else [])
+        elif needs and keyword in {"COPY", "ADD", "RUN"}:
+            needs[-1] += [ref.lower() for ref in re.findall(r"--(?:mount=[^\s]*?)?from=([^\s,]+)", body)]
+    if not needs:
+        return set()
+    built, todo = set(), [len(needs) - 1]
+    while todo:
+        index = todo.pop()
+        if index in built:
+            continue
+        built.add(index)
+        for ref in needs[index]:
+            target = names.get(ref, int(ref) if ref.isdigit() else None)
+            if target is not None and target < len(needs):
+                todo.append(target)
+    return built
+
+
 def _broad_copies(text: str) -> list[str]:
     """COPY/ADD instructions that copy the whole context (`.` or `./`)."""
     from scan import _opt102_dockerfile_instructions
 
-    found = []
-    for keyword, body in _opt102_dockerfile_instructions("\n" + text):
-        if keyword not in {"COPY", "ADD"}:
+    instructions = _opt102_dockerfile_instructions("\n" + text)
+    built = _built_stages(instructions)
+    found, stage = [], -1
+    for keyword, body in instructions:
+        if keyword == "FROM":
+            stage += 1
+        if keyword not in {"COPY", "ADD"} or stage not in built:
             continue
         joined = re.sub(r"\\\s*\n\s*", " ", body).strip()
         if re.search(r"(?:^|\s)--from(?:=|\s)", joined):
@@ -133,19 +197,26 @@ def _present(steps: list, index: int, job: dict, doc: dict, root: Path,
 
     present = []
     earlier = [step for step in steps[:index] if isinstance(step, dict)]
-    if context == root and any(
-            re.match(r"^actions/checkout@", _uses(step)) and not (
-                isinstance(step.get("with"), dict) and step["with"].get("path"))
-            for step in earlier):
-        present.append(".git")
+
+    def removed_after(position: int, name: str) -> bool:
+        return any(_removes(_run(step), name) for step in earlier[position + 1:])
+
+    if context == root:
+        checkouts = [position for position, step in enumerate(earlier)
+                     if re.match(r"^actions/checkout@", _uses(step)) and not (
+                         isinstance(step.get("with"), dict) and step["with"].get("path"))]
+        if checkouts and not removed_after(checkouts[-1], ".git"):
+            present.append(".git")
     if (context / "package.json").is_file():
-        for step in earlier:
+        for position in range(len(earlier) - 1, -1, -1):
+            step = earlier[position]
             cwd = _effective_cwd(step, job, doc)
             if "${{" in cwd or Path(cwd).is_absolute():
                 continue
-            if (_INSTALL.search(_run(step)) and not _DIR_CHANGE.search(_run(step))
+            if (_installs_dependencies(_run(step)) and not _DIR_CHANGE.search(_run(step))
                     and (root / cwd).resolve() == context):
-                present.append("node_modules")
+                if not removed_after(position, "node_modules"):
+                    present.append("node_modules")
                 break
     return present
 
@@ -172,7 +243,7 @@ def detect(doc, raw):
             if marker == "docker/build-push-action@" and "context" not in config:
                 continue  # the action builds from the Git context, not the checkout
             run = _run(step)
-            if run and _DIR_CHANGE.search(run[:re.search(r"\bdocker\b", run).start()]):
+            if run and _DIR_CHANGE.search(run[:_BUILD.search(run).start()]):
                 continue
             if config.get("target"):
                 continue  # an unselected stage's COPY never reads the context
@@ -231,6 +302,10 @@ def detect(doc, raw):
                            "dockerignore": ignore_rel,
                            "unexcluded": unexcluded,
                            "copy": copies[0],
+                           # BuildKit restarts its step IDs per build, so one
+                           # step's transfers cannot be tied to this build.
+                           **({"multiple_builds": True}
+                              if len(_BUILD.findall(run)) > 1 else {}),
                        }},
             )
             break
@@ -272,7 +347,8 @@ def ground(findings: list[dict[str, Any]], pole_logs: list[dict[str, Any]], data
             continue
         matching = [f for f in candidates if f.get("workflow_file") == workflow
                     and f.get("affected_jobs") == [match[0]]
-                    and "measured" not in f["docker_build_context"]]
+                    and "measured" not in f["docker_build_context"]
+                    and not f["docker_build_context"].get("multiple_builds")]
         if len(matching) != 1:
             continue
         finding = matching[0]
