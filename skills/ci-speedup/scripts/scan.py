@@ -11731,7 +11731,8 @@ def _opt96_push_runs_on(opts: object, branch: str) -> bool:
 
 
 def _detect_opt96(parsed: list[tuple[str, dict, str]], root: Path,
-                  default_branch: str | None = None, branch_source: str | None = None):
+                  default_branch: str | None = None, branch_source: str | None = None,
+                  *, seeded: list[dict] | None = None):
     """Correlate PR cache readers with push or schedule writers (plus
     `workflow_run` / `repository_dispatch`) reachable on the default branch,
     following local reusable workflows and local composite actions.
@@ -11746,15 +11747,17 @@ def _detect_opt96(parsed: list[tuple[str, dict, str]], root: Path,
     held-back reader is an entry in `held_back` (the report's `opt96_unresolved`
     disclosure), not a workflow-file coverage gap."""
     try:
-        return _detect_opt96_inner(parsed, root, default_branch, branch_source)
+        return _detect_opt96_inner(parsed, root, default_branch, branch_source, seeded)
     except Exception as exc:  # noqa: BLE001 — a malformed workflow must never crash scan()
+        if seeded is not None:
+            seeded.clear()
         logger.warning("OPT96 detector failed: %s", exc)
         return [], [{"workflow_file": None, "job": None, "family": None,
                      "reason": f"the cache-seeding check could not read the workflows "
                                f"({type(exc).__name__}); no cache-seeding finding was produced"}]
 
 
-def _detect_opt96_inner(parsed, root, default_branch, branch_source):
+def _detect_opt96_inner(parsed, root, default_branch, branch_source, seeded=None):
     branches = [default_branch] if default_branch else ["main", "master"]
     docs = {rel: (doc, raw) for rel, doc, raw in parsed}
     graph = _build_workflow_call_graph(parsed)
@@ -11929,6 +11932,9 @@ def _detect_opt96_inner(parsed, root, default_branch, branch_source):
         family, aliases = info["family"], info["aliases"]
         state = satisfied(kind, pattern, aliases, writers)
         if state == "yes":
+            if seeded is not None and default_branch:
+                seeded.append({"workflow_file": rel, "job": job, "kind": kind,
+                               "pattern": pattern, "default_branch": default_branch})
             continue
         record = {"workflow_file": rel, "job": job, "family": family}
         if state == "maybe":
@@ -11969,7 +11975,8 @@ def _detect_opt96_inner(parsed, root, default_branch, branch_source):
 def _cross_workflow_hits(parsed: list[tuple[str, dict, str]], root: Path,
                          default_branch: str | None = None,
                          branch_source: str | None = None,
-                         opt96_held: list[dict] | None = None):
+                         opt96_held: list[dict] | None = None,
+                         opt96_seeded: list[dict] | None = None):
     """Return ``(hits, incomplete)`` aggregated across the cross-workflow /
     repo-file detectors. Only the turbo pass can produce coverage gaps. OPT96's
     held-back readers go to `opt96_held` (its own disclosure), never `incomplete`."""
@@ -11982,7 +11989,8 @@ def _cross_workflow_hits(parsed: list[tuple[str, dict, str]], root: Path,
     out += _detect_opt110_unused_artifacts(parsed, root)
     turbo_hits, incomplete = _detect_turbo(root, _ci_turbo_tasks(root, parsed))
     out += turbo_hits
-    cache_hits, cache_held = _detect_opt96(parsed, root, default_branch, branch_source)
+    cache_hits, cache_held = _detect_opt96(
+        parsed, root, default_branch, branch_source, seeded=opt96_seeded)
     out += cache_hits
     if opt96_held is not None:
         opt96_held.extend(cache_held)
@@ -14128,8 +14136,9 @@ def scan(root: Path, catalog_path: Path, default_branch: str | None = None) -> d
 
     # --- Cross-workflow / repo-context pass ---
     opt96_held: list[dict] = []
+    opt96_seeded: list[dict] = []
     cross_hits, cross_incomplete = _cross_workflow_hits(
-        parsed, root, default_branch, branch_source, opt96_held)
+        parsed, root, default_branch, branch_source, opt96_held, opt96_seeded)
     scan_incomplete.extend(cross_incomplete)
     for pat, wf, hit in cross_hits:
         entry = catalog_by_id.get(pat)
@@ -14156,6 +14165,8 @@ def scan(root: Path, catalog_path: Path, default_branch: str | None = None) -> d
         extra_opt96 = {}
     if opt96_held:
         extra_opt96["opt96_unresolved"] = opt96_held
+    if opt96_seeded:
+        extra_opt96["opt96_seeded_readers"] = opt96_seeded
 
     # --- Source-file pass (OPT19) — sized inline from the measured sleep
     # total, which collect_runs' "measured" model preserves. ---

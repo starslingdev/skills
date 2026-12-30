@@ -104,6 +104,15 @@ def test_job_logs_are_priced_without_with_logs():
     assert drilled.log_high > plain.log_high
 
 
+def test_request_high_reserves_cache_inventory_reads_for_pr_uploads():
+    from detectors import opt131_pr_cache_uploads as detector
+
+    cache = next(family for family in est.FAMILIES if family.route == "repos/*/actions/caches")
+    facts = est.Facts(workflows=1, job_pages=1, repo_runs=None, self_hosted=False,
+                      scanner_schedules=0, with_logs=True)
+    assert cache.high(facts) >= 1 + 2 * detector.MAX_SAMPLED_PRS
+
+
 def _corpus_probe_facts(root: Path) -> est.Facts:
     workflows = json.loads(
         (_CORPUS / "repos_synthetic_repo_actions_workflows_per_page_100.json").read_text())

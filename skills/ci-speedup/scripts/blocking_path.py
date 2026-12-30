@@ -314,6 +314,12 @@ def _is_pole_structural(f: dict[str, Any]) -> bool:
 _CATALOG_REPO = "starslingdev/skills"
 _CATALOG_PATH = "skills/ci-speedup/references/optimization-patterns.md"
 _DEFAULT_CATALOG_BRANCH = "main"
+_TEST_SELECTION_SAFETY = (
+    "Before relying on a scoped test selector, qualify it against the full suite. "
+    "Read the installed references/test-selection-safety.md or see "
+    f"https://github.com/{_CATALOG_REPO}/blob/{_DEFAULT_CATALOG_BRANCH}/"
+    "skills/ci-speedup/references/test-selection-safety.md"
+)
 
 
 def _num(v: Any) -> float | None:
@@ -5128,6 +5134,20 @@ def _registered_log_guard(lines: list[str], text: str | None = None) -> dict[str
 # The rail names no section of the enclosing prompt: only two of the five paths
 # emit a "ceiling"/"THE MEASURED CAUSE" heading, so a pointer at one would dangle
 # on the rest.
+_OPT70_HISTORY_GUIDANCE = (
+    "- For a changed-only selector, start with blobless history (`filter: blob:none`). "
+    "Fetch the PR head and target branch into comparison refs and resolve their `git merge-base`. "
+    "Keep the existing checkout for tests, including GitHub's synthetic merge commit. "
+    "Never switch the tested ref to get comparison history. "
+    "The blob filter does not undo a shallow checkout. "
+    "Alternatively, fetch both refs shallowly and use `git fetch --deepen=<n>` in steps. "
+    "Use unfiltered `fetch-depth: 0` only as the full-history fallback. "
+    "`fetch-depth: 1` alone can break changed-only selectors. "
+    "If the fetch or merge-base resolution ultimately fails, fail the job or run the full "
+    "suite; never select nothing."
+)
+
+
 _NO_WEAKENING_LINES = [
     "NEVER BUY SPEED BY CHECKING LESS",
     "- The commit that merges must still be verified by exactly what verifies",
@@ -6689,6 +6709,8 @@ def _build_agent_prompt(leaf: dict[str, Any] | None, pole: dict[str, Any],
         out += ["Structural cost context: This pole also matched a structural catalog "
                 "pattern; account for its job or machine movement separately.",
                 _RELOCATION_RUNNER_MINUTE_LINE, ""]
+    if any(f.get("pattern") == "OPT70" for f in structural or []):
+        out += [_OPT70_HISTORY_GUIDANCE, ""]
 
     _bi = pole.get("bimodal")
     _slow_drill = isinstance(_bi, dict) and _num(_bi.get("high_p50_s"))
@@ -6737,6 +6759,8 @@ def _build_agent_prompt(leaf: dict[str, Any] | None, pole: dict[str, Any],
                 f"- {addr}", ""]
 
     constraints = [f"- {meta['constraints']}"]
+    if any(f.get("pattern") == "OPT70" for f in structural or []):
+        constraints.append(f"- {_TEST_SELECTION_SAFETY}")
     if fix_key in {
         "per-invocation-startup", "per-item-build-startup",
         "per-item-scan-startup", "per-case-worker-pool-startup",
@@ -6956,6 +6980,8 @@ def _build_generic_agent_prompt(pole: dict[str, Any],
             out += [*_SPLIT_JOB_CHECKLIST, ""]
     elif struct_pats:
         out += [_RELOCATION_RUNNER_MINUTE_LINE, ""]
+    if "OPT70" in struct_pats:
+        out += [_OPT70_HISTORY_GUIDANCE, ""]
     wtg = ["WHERE THE TIME GOES" + (f" (representative run {rid})" if rid else "")]
     pole_dom = str(pole.get("dominant_step") or "")
     pole_dom_d = _num(pole.get("dominant_p50_s"))
@@ -7019,6 +7045,8 @@ def _build_generic_agent_prompt(pole: dict[str, Any],
                 f"its catalog fix recipe ({effect}). The step above is the load-bearing "
                 "one that lever "
                 f"targets; {log_ref} to see what inside it the lever reshapes.", ""]
+    if "OPT70" in struct_pats:
+        out += [f"- {_TEST_SELECTION_SAFETY}", ""]
     if opt79:
         out += ["MEASURED CACHE PATTERN MATCHED",
                 "- OPT79 (a cache that costs more than it saves) matched this pole - "
@@ -12721,12 +12749,12 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
     if workflow_builds:
         saving = ("Saving: benchmark the replacement before crediting wall-clock or "
                   "runner-minute savings. The measured intervals are ceilings.")
+    elif pat == "OPT128":
+        saving = "The durability change is unbenchmarked. No wall-clock or runner-minute saving is credited."
     elif pat == "OPT9" and len(opt9_measure) == len(members):
         saving = ("Saving: uncredited - compiler build-state and generated-output "
                   "cache overhead can cancel the avoided work. Measure before and "
                   "after on the same workload before crediting seconds.")
-    elif pat == "OPT128":
-        saving = "The durability change is unbenchmarked. No wall-clock or runner-minute saving is credited."
     elif wait:
         saving = ("Cost: developer WALL-CLOCK wait before the job starts (queue / "
                   "wait-to-start) - NOT a runner-bill saving and NOT off the critical "
@@ -12933,10 +12961,16 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             "moving the step to its own job",
             "the new job's checkout and setup duration were not measured"))
         body += ["", *_SPLIT_JOB_CHECKLIST, ""]
-    if pat == "OPT128":
-        from detectors.opt128_disposable_postgres_durability import POSTGRES_DURABILITY_RAILS
-
-        body.extend(POSTGRES_DURABILITY_RAILS)
+    if pat == "OPT131":
+        body += [
+            "Verify the default branch fills the same cache. Keep the key, paths and"
+            " restore keys, and confirm a PR still restores a compatible archive.",
+            "Use actions/cache/restore on pull requests and save only on the default"
+            " branch. For setup-action caches, preserve the equivalent restore and"
+            " switch off its implicit PR save.",
+            "If no compatible default-branch writer exists, address cache seeding"
+            " (OPT96) first. Review cache permissions separately with ci-secure.",
+        ]
     if pat == "OPT125":
         body += [
             "Before removing anything, confirm that the merge queue is required and",
@@ -12946,6 +12980,10 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             "Leave the merge-queue run complete. If the queue is ever turned off, the",
             "default-branch run must come back in the same change.",
         ]
+    if pat == "OPT128":
+        from detectors.opt128_disposable_postgres_durability import POSTGRES_DURABILITY_RAILS
+
+        body.extend(POSTGRES_DURABILITY_RAILS)
     body += [saving, "",
              "Read the catalog entry (background, fix recipe, and guardrail):",
              f"  {url}", ""]
@@ -14506,12 +14544,11 @@ def _also_noticed_block(findings: list[dict[str, Any]],
         # only from schedule/release/workflow-dispatch runs is not measured on
         # that lane, so sharing the same job name does not make its disclosure
         # redundant with the PR pole.
-        if f.get("non_pr_lane") is True:
+        if f.get("non_pr_lane") is True or f.get("disposable_postgres"):
             return False
         # Unsized by design, not valueless: legs that read different timing
         # records can drop or repeat tests, and its card carries the pin.
-        if (f.get("mutable_shard_timings_static") or f.get("opt17_health_interval")
-                or f.get("disposable_postgres")):
+        if f.get("mutable_shard_timings_static") or f.get("opt17_health_interval"):
             return False
         if str(f.get("pattern") or "") == "OPT32":
             measurement = f.get("path_filter_measurement")

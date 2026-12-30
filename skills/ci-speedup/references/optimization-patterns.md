@@ -37,7 +37,7 @@ Checkout · 6. Conditional Execution · 7. Trigger and Scope · 8. Release Workf
 12. Build Caching (Language-Agnostic) · 13. Hidden Failures and Dead Config ·
 14. Structural / Critical-Path Levers
 
-- **Category 1 — Caching** (`OPT1`–): tool installs, build/test caches, dynamic cache keys, and the one pattern pointed the other way — a cache measured to cost more than it saves (`OPT79`), NuGet restores placed on a slower Windows disk (`OPT93`), caches never saved on the default branch (`OPT96`), cache paths that never exist at save time (`OPT101`).
+- **Category 1 — Caching** (`OPT1`–): tool installs, build/test caches, dynamic cache keys, and the one pattern pointed the other way — a cache measured to cost more than it saves (`OPT79`), NuGet restores placed on a slower Windows disk (`OPT93`), caches never saved on the default branch (`OPT96`), cache paths that never exist at save time (`OPT101`), and PR uploads of caches seeded by the default branch (`OPT131`).
 - **Category 2 — Redundancy**: duplicate env, repeated setup sequences, redundant build steps, repeated fixed setup across independent small jobs (`OPT77`).
 - **Category 3 — Docker**: sleep-based readiness, over-broad `compose up`.
 - **Category 4 — Parallelization**: needless `needs:` serialization, unsharded long jobs, a test worker count nobody measured (`OPT88`), the slowest platform compiling its own tests (`OPT89`).
@@ -1050,6 +1050,77 @@ OPT79 measures caches whose restore and save cost exceeds their benefit.
 hit, multiplied by the PR miss share. Cap that saving by the existing
 within-workflow and cross-workflow floors. With no hit sample, leave savings
 uncredited: name the install step and its miss time without a saving number.
+
+---
+
+### OPT131 — Pull requests spend time saving a cache the default branch seeds
+
+<!-- METADATA
+pattern: OPT131
+impact: MEDIUM
+class: data-driven
+detector: pr-cache-post-step-upload
+affected_files: ".github/workflows/*.yml,.github/workflows/*.yaml"
+fix_strategy: default-branch-cache-writes
+title_template: "Pull requests spend time saving a cache the default branch seeds"
+-->
+
+**TL;DR**: A pull request can spend time compressing and uploading an archive
+that other pull requests cannot use. Keep a confirmed default-branch writer
+and give the PR job a restore-only cache step.
+
+**Detection heuristic**: Use the same default-branch writer check as
+[OPT96](#opt96--cache-never-saved-on-the-default-branch). The PR job must also
+declare a single save-capable cache step: `actions/cache`, or an enabled setup
+action that saves in its post phase. An existing restore-only action, a post
+step without a confirmed upload, and a workflow with no reachable writer do
+not establish this finding.
+
+Match each successful upload to its own post step's time window and cache
+key in the job log. Match the PR archive to its ref and compare its version
+with an exact or observed fallback key on the default branch. A shared key
+with different paths or compression can have different versions and cannot
+establish a seed. Keep a known no-upload occurrence in the sample at zero.
+Withhold when the sampled workflow era, job identity, upload, or compatible
+seed cannot be read. The audit uses read-only GitHub Jobs, Logs and Actions
+cache inventory endpoints.
+
+**Fix recipe (safest first)**:
+
+1. Confirm the default-branch job still writes the cache the PR needs. Keep
+   the paths, primary key, restore keys and platform rules when splitting
+   restore and save. If there is no compatible writer, address OPT96 first.
+2. On PRs use `actions/cache/restore` for an explicit cache, or disable the
+   setup action's implicit caching and use an equivalent restore-only step.
+   Keep the save step on the default branch. A lookup-only step does not
+   restore files and only fits a job that needs to test for presence.
+3. Before cutting over, confirm a PR still restores a useful archive and
+   compare its post-step timing. Review PR cache permissions separately with
+   `ci-secure`.
+
+**Sizing**: The sampled upload post step is the ceiling, not a measured
+before/after speedup. The wall-clock contribution is the median per PR run
+(including zeros) only when the job is on the measured gating path, then
+passes the normal critical-path bounds. Report runner time separately as the
+mean per sampled PR run times this workflow's 30-day PR run count. Do not use
+the all-events run count. An unavailable PR run count leaves runner-minute
+savings unsized.
+
+**Risk**: **LOW** after confirming restores; changing the key, paths or
+runner can turn the new setup into a cold install.
+
+```json report-defaults-contract
+{
+  "pr-cache-uploads": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt131_pr_cache_uploads.py:MIN_SAMPLED_PRS": 3,
+      "detectors/opt131_pr_cache_uploads.py:MAX_SAMPLED_PRS": 8,
+      "detectors/opt131_pr_cache_uploads.py:MAX_LOG_READS": 24
+    }
+  }
+}
+```
 
 ---
 
@@ -7685,7 +7756,11 @@ The deterministic router stops there — it routes on **dominant category alone*
 - **Turn a build/import error into a false pass.** In any exit-code-driven gate, if the scoper resolves "nothing affected" it exits 0 — so a broken import or a build error in an "unaffected" area reads as a green check.
 - **Diverge from the shipped artifact.** Testing unbuilt source while production ships `dist/` (subpath exports, build-time defines, custom transforms, `tsconfig` path remapping) means the gate validates something the user never runs.
 
-**Fix recipe**: Adopt change-scoped execution for the dominant step, with the mandatory guardrail below. Compute the PR's merge base with `git merge-base HEAD "origin/$PR_BASE_REF"`, where `PR_BASE_REF` is the PR's target branch passed through the job environment. Use the resulting commit as `base`, rather than `HEAD~1` or the target branch tip. The default `actions/checkout` is shallow and single-branch, so fetch enough history and the target ref to resolve a common ancestor. Use `fetch-depth: 0` (an explicit exception to OPT28), or fetch and deepen the specific histories until the merge base resolves.
+**Fix recipe**: Adopt change-scoped execution for the dominant step, with the mandatory guardrail below. Resolve the PR's merge base with `git merge-base <fetched-pr-head> <fetched-target-ref>`. Use the resulting commit as `base`, rather than `HEAD~1` or the target branch tip. Keep the existing checkout for tests, including GitHub's synthetic merge commit if that is what the job already checks out. Never switch the tested ref to get comparison history.
+
+1. **Default: blobless history.** Use `git fetch --filter=blob:none` to fetch the PR head and its target branch into comparison refs without changing `HEAD`. The blob filter defers file contents until Git needs them and does not deepen a shallow checkout. With a shallow checkout, use a targeted `git fetch --unshallow --filter=blob:none` of both refs to get their commit history without fetching every historical blob.
+2. **Alternative: deepen a shallow fetch.** If blobless history is unavailable or insufficient, fetch both refs shallowly, then deepen both with `git fetch --deepen=<n>` in steps until `git merge-base` returns a commit. A plain `fetch-depth: 1` checkout alone cannot resolve an ordinary diverged PR's merge base and can break changed-only selectors.
+3. **Fallback: full history.** Use `fetch-depth: 0` without the filter only if the targeted routes cannot establish a merge base. If the fetch or merge-base resolution ultimately fails, fail the job or run the full suite; never select nothing.
 
 Use that same base for `turbo run build test --filter="...[$base]"`, `nx affected -t build test --base="$base"`, `vitest --changed "$base"`, or `bun test --changed="$base"`. Check that the merge-base command succeeds and returns a commit before launching any selector. If fetch or resolution fails, fail the job or run the full suite; never select nothing because the base could not be resolved.
 
@@ -7737,6 +7812,8 @@ five changes. Measure any saving for this recipe on the audited repository.
 3. **Output-diff before adoption.** Before cutting over, run scoped and full in parallel and diff the artifact/coverage set; adopt only when they match on the dimensions that matter (built outputs, covered files).
 4. **Bypass scoping for shared inputs.** Every trigger in "Run everything when the ground shifts" must run the full set, even when the scoper reports no affected targets.
 5. **Keep an unscoped safety net.** The full suite must run in a merge queue every change must pass, or otherwise on every push to the default branch or at least on a schedule, with OPT90's post-merge guardrail enforced. Test the skip logic above before relying on it.
+
+**Qualify the selector before relying on it.** Follow the [test selection safety checklist](https://github.com/starslingdev/skills/blob/main/skills/ci-speedup/references/test-selection-safety.md) for renames, deletions, empty plans and shadow-run evidence. Keep a full-run switch after cutover. Apply its reuse and shadow-mode rules before extending the selector.
 
 **Conservative rollout (REQUIRED)**: Run the scoped job **in parallel with** the existing full job for **N runs** (≥1–2 weeks of PR traffic), comparing pass/fail and coverage on every PR. Cut over only after the scoped job has matched the full job across the diff distribution — including at least one PR that touches a shared/base package. Even after cutover, keep the unscoped full job in a merge queue every change must pass, or otherwise on every push to the default branch or at least on a schedule, under the guardrail above.
 
