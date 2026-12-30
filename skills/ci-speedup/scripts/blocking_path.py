@@ -14576,8 +14576,10 @@ def _also_noticed_block(findings: list[dict[str, Any]],
         if f.get("non_pr_lane") is True:
             return False
         # Unsized by design, not valueless: legs that read different timing
-        # records can drop or repeat tests, and its card carries the pin.
-        if f.get("mutable_shard_timings_static") or f.get("opt17_health_interval"):
+        # records can drop or repeat tests, and its card carries the pin. An
+        # OPT129 card carries the build context and any measured transfer.
+        if (f.get("mutable_shard_timings_static") or f.get("opt17_health_interval")
+                or f.get("docker_build_context")):
             return False
         if str(f.get("pattern") or "") == "OPT32":
             measurement = f.get("path_filter_measurement")

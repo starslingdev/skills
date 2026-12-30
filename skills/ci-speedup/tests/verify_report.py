@@ -14126,6 +14126,13 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
             if pat not in block_keys:
                 return Check(name, False, "OPT17 hides the unbenchmarked health interval")
             continue
+        if pat == "OPT129" and isinstance(f.get("docker_build_context"), dict):
+            # Unsized by design: the engine's `_on_pole_job` keeps this card on
+            # a drilled pole so the measured transfer, or the static shape, is shown.
+            if (f.get("wall_clock_p50_s") is not None
+                    or f.get("runner_min_saving") is not None):
+                return Check(name, False, "OPT129 credits an untimed build-context change")
+            continue
         if pat not in block_keys:
             continue   # this pattern isn't rendered in the appendix
         if f.get("non_pr_lane") is True:
