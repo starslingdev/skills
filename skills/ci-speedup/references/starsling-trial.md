@@ -69,10 +69,21 @@ The report's prompt has the steps. The points that matter most:
 `scripts/runner_trial.py --repo OWNER/REPO --job "JOB NAME" --before-run ID --after-run ID`
 reads both runs through `gh`, read-only, and prints the comparison. It leaves out
 each side's first run as a warm-up and needs 3 more successful runs a side. It
-gives no verdict when anything but the runner may differ: another workflow, branch
-or event, different steps, a change beyond one `runs-on` line and the trial's own
-comment, or a default branch that moved between the two runs. It also prints how many runs
-failed on each side; repeat that count.
+gives no verdict unless all of this holds:
+
+- Both runs come from the same workflow, branch, pull request and event.
+- The two commits differ in one line of one file, the workflow that ran or a
+  reusable workflow it called. Read as YAML, that line is the compared job's own
+  `runs-on`, and it names the runner the job moved to.
+- The pull request's base branch did not move between the two runs, and neither did a
+  reusable workflow from outside the branch.
+- The workflow does not read a push's previous commit (`github.event.before`).
+- Every timed run executed the same steps, on one kind of machine per side.
+- The two sides took turns: neither finished before the other started.
+
+It cannot see what a job downloads while it runs, a remote cache, or a changed
+secret or variable. Run it once both sides have one finished run: it says at once if
+the two cannot be compared, before more runs are paid for. It also prints how many runs failed on each side; repeat that count.
 
 It says "faster" or "slower" only when the two ranges do not overlap. Otherwise it
 says there is no clear difference. Report the line it prints, slower results

@@ -7,6 +7,7 @@ from decimal import Decimal
 import json
 import re
 import shlex
+import sys
 
 import pytest
 
@@ -349,6 +350,37 @@ def test_an_unfair_or_short_trial_gives_no_verdict(before, after, verdict):
     assert verdict in rt.result_lines("test", result)[0]
 
 
+@pytest.mark.parametrize("first,second,fair", [
+    ("1234", "5678", False), ("5678", "1234", False), ("1235", "4678", False),
+    ("1357", "2468", True), ("1237", "4568", True), ("4568", "1237", True)])
+def test_the_two_sides_must_take_turns(first, second, fair):
+    def at(rows, starts):
+        return [{**row, "start": start} for row, start in zip(rows, starts)]
+    result = rt.compare(at(_BEFORE, first), at(_after([900, 300, 310, 290]), second),
+                        "private", None)
+    # The first run of each side is the warm-up, so only the last three count.
+    assert (result["verdict"] == "faster") is fair
+    assert fair or "finished before the other started" in result["reason"]
+
+
+@pytest.mark.parametrize("change", [{"label": "ubuntu-24.04"}, {"github_hosted": False}])
+def test_a_side_that_changed_machines_is_named(change):
+    result = rt.compare([*_BEFORE[:3], {**_BEFORE[3], **change}], _after([1, 2, 3, 4]),
+                        "private", None)
+    assert result["reason"] == "a side ran on more than one runner"
+
+
+def test_a_trial_that_cannot_count_says_so_before_more_runs_are_paid_for():
+    result = rt.compare(_BEFORE[:1], _after([300]), "private", "the base branch changed")
+    assert result["verdict"] == "not comparable"
+
+
+def test_a_missing_yaml_package_is_named(monkeypatch):
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    with pytest.raises(RuntimeError, match="pip install pyyaml"):
+        _change()
+
+
 def test_failed_runs_are_counted_out_loud_and_never_timed():
     after = _after([900, 300, 1, 310, 290])
     after[2]["ok"] = False
@@ -357,42 +389,150 @@ def test_failed_runs_are_counted_out_loud_and_never_timed():
     assert "Failed runs, not timed: 0 before, 1 on StarSling." in rt.result_lines("test", result)
 
 
-_YAML = """jobs:
+_YAML = """on: pull_request
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make lint
   test:
     # StarSling trial
     runs-on: ubuntu-latest
+    env:
+      CI: true
     steps:
-      - run: .github/scripts/run-tests.sh
+      - run: |
+          cat > config.yml <<EOF
+          runs-on: small
+          EOF
+          .github/scripts/run-tests.sh
 """
-_MOVED = _YAML.replace("    # StarSling trial\n", "").replace("ubuntu-latest", "starsling-ubuntu-26.04")
-_RUN = {"origin": (_CI, "trial", "pull_request"), "sha": "aaa", "created": "2026-12-30T10:00:00Z"}
-_NEXT = {**_RUN, "sha": "bbb", "created": "2026-12-30T10:02:00Z"}
+_LABEL = "starsling-ubuntu-26.04"
+_OLD_LINE, _NEW_LINE = "    # StarSling trial\n    runs-on: ubuntu-latest\n", f"    runs-on: {_LABEL}\n"
+_MOVED = _YAML.replace(_OLD_LINE, _NEW_LINE)
+_REUSED = ".github/workflows/reused.yml"
+_RUN = {"origin": (_CI, "o/r", "trial", 7, "pull_request"), "base": "main", "called": set(), "pinned": set(),
+        "sha": "aaa", "created": "2026-12-30T10:00:00Z", "label": "ubuntu-latest"}
+_NEXT = {**_RUN, "sha": "bbb", "created": "2026-12-30T10:02:00Z", "label": _LABEL}
 
 
-def _change(before=_RUN, after=_NEXT, old=_YAML, new=_MOVED, status="ahead",
+def _change(before=_RUN, after=_NEXT, old=_YAML, new=_MOVED, status="ahead", job="test",
             files=((_CI, "modified"),), pushes=("2026-12-30T09:00:00Z",)):
     def fetch(endpoint):
         if "/compare/aaa...bbb" in endpoint:
             return {"status": status,
                     "files": [{"filename": name, "status": kind} for name, kind in files]}
+        if "/compare/aaa...aaa" in endpoint:
+            return {"status": "identical", "files": []}
         if "/contents/" in endpoint:
             text = old if endpoint.endswith("ref=aaa") else new
             return {"content": base64.b64encode(text.encode()).decode()}
-        if "/activity?ref=refs/heads/main&" in endpoint:
-            return [{"timestamp": when} for when in pushes]
-        assert endpoint == "repos/o/r"
-        return {"default_branch": "main"}
-    return rt.workload_change("o/r", before, after, fetch=fetch)
+        assert endpoint == "repos/o/r/activity?ref=refs/heads/main&per_page=100"
+        return [{"timestamp": when} for when in pushes]
+    return rt.workload_change("o/r", job, before, after, fetch=fetch)
 
 
-def test_a_trial_that_moves_only_the_runner_is_compared():
-    assert _change() is None
-    matrix = "    runs-on: ${{ matrix.os }}"
-    moved = "    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'starsling-ubuntu-26.04' || matrix.os }}"
-    assert _change(old=f"# StarSling trial\n{matrix}\n", new=f"{moved}\n") is None
+def _both(**fields):
+    return {"before": {**_RUN, **fields}, "after": {**_NEXT, **fields}}
+
+
+def _swap(old, new, text=_YAML):
+    """The two files when `old` becomes `new` in an otherwise unchanged workflow."""
+    assert text.count(old) == 1
+    return {"old": text, "new": text.replace(old, new)}
+
+
+def _named(name, strategy=""):
+    head = f"  test:\n    name: {name}\n{strategy}"
+    return {"old": _YAML.replace("  test:\n", head), "new": _MOVED.replace("  test:\n", head)}
+
+
+_STRATEGY = "    strategy:\n      matrix:\n        os: [ubuntu-latest]\n"
+
+
+@pytest.mark.parametrize("kw", [
+    {},
+    {**_named("Unit tests"), "job": "Unit tests"},
+    {**_named("Unit (${{ matrix.os }})", _STRATEGY), "job": "Unit (ubuntu-latest)"},
+    {"old": _YAML.replace("  test:\n", "  test:\n" + _STRATEGY),
+     "new": _MOVED.replace("  test:\n", "  test:\n" + _STRATEGY), "job": "test (ubuntu-latest)"},
+    {**_swap("    # StarSling trial\n    runs-on: ubuntu-latest", "    runs-on: ${{ matrix.os == "
+             f"'ubuntu-latest' && '{_LABEL}' || matrix.os }}}}")},
+    {**_both(called={_REUSED}), "files": ((_REUSED, "modified"),), "job": "ci / test"},
+    # An unrelated job whose name could be anything, on a runner that did not change.
+    {side: text.replace("  lint:\n", "  lint:\n    name: ${{ matrix.task }}\n")
+     for side, text in (("old", _YAML), ("new", _MOVED))},
+    {**_named("Unit${{ matrix.suffix }}", _STRATEGY), "job": "Unit"},
+    {side: text.replace("CI: true", "SINCE: 2026-01-01")
+     for side, text in (("old", _YAML), ("new", _MOVED))},
+    _both(pinned={("x/y/.github/workflows/b.yml", "main", "111")}),
+    # A push run tests its own commit, whatever happens to another branch.
+    {**_both(origin=(_CI, "o/r", "trial", None, "push"), base=None),
+     "pushes": ("2026-12-30T10:01:00Z",)},
+])
+def test_a_trial_that_moves_only_the_runner_is_compared(kw):
+    assert _change(**kw) is None
+
+
+_INLINE = """jobs:
+  test: &job
+    {runs-on: ubuntu-latest, env: {CI: true}}
+"""
 
 
 @pytest.mark.parametrize("kw,reason", [
+    # Not the job's own `runs-on`, though the line reads like one.
+    (_swap("          runs-on: small", "          runs-on: large"), "one job's `runs-on`"),
+    (_swap("      runs-on: a", "      runs-on: b", _YAML.replace("CI: true", "runs-on: a")),
+     "one job's `runs-on`"),
+    # The job's `runs-on`, reused elsewhere through an anchor.
+    ({"old": _YAML.replace(_OLD_LINE, "    runs-on: &os ubuntu-latest\n").replace("true", "*os"),
+      "new": _YAML.replace(_OLD_LINE, f"    runs-on: &os {_LABEL}\n").replace("true", "*os")},
+     "one job's `runs-on`"),
+    ({"old": "jobs:\n  a: &a\n    runs-on: ubuntu-latest\n  test: *a\n",
+      "new": f"jobs:\n  a: &a\n    runs-on: {_LABEL}\n  test: *a\n"}, "one job's `runs-on`"),
+    # GitHub reads `true` and `'true'` differently.
+    (_swap("runs-on: ubuntu-latest, env: {CI: true}", f"runs-on: {_LABEL}, env: {{CI: 'true'}}",
+           _INLINE), "not a `runs-on` line"),
+    (_swap("CI: true", "CI: 'true'"), "not a `runs-on` line"),
+    # Another job, or a job that cannot be told apart from another.
+    ({"new": _YAML.replace("    runs-on: ubuntu-latest\n    steps:\n      - run: make lint",
+                           f"    runs-on: {_LABEL}\n    steps:\n      - run: make lint")},
+     "changed for `lint`"),
+    ({"job": "unit"}, "may not be the job compared"),
+    *(({side: text.replace("  lint:\n    runs-on: ubuntu-latest\n",
+                           f"  lint:\n    name: ${{{{ matrix.task }}}}\n    runs-on: {where}\n")
+        for side, text in (("old", _YAML), ("new", _MOVED))}, "may not be the job compared")
+      for where in ("${{ vars.RUNNER }}", _LABEL)),
+    # Another workflow, or a job of the caller mistaken for the called one.
+    ({"files": ((_REUSED, "modified"),)}, "not the workflow that ran"),
+    *(({side: {**row, "called": {_REUSED}}, "files": ((_REUSED, "modified"),),
+        "job": "ci / test"}, "not the workflow that ran")
+      for side, row in (("before", _RUN), ("after", _NEXT))),
+    ({**_both(called={_REUSED}), "files": ((_REUSED, "modified"),)}, "may not be the job compared"),
+    # The runner came from somewhere else, such as a repository variable.
+    ({"new": _MOVED.replace(_LABEL, "${{ vars.RUNNER }}")}, "does not name the runner"),
+    ({"old": _YAML.replace(_OLD_LINE, f"    runs-on: ${{{{ vars.R || '{_LABEL}' }}}}\n")},
+     "does not name the runner"),
+    ({"after": {**_NEXT, "sha": "aaa"}}, "one workflow file"),
+    # Work chosen by something the two commits do not show.
+    ({"before": {**_RUN, "pinned": {("x/y/.github/workflows/b.yml", "main", "111")}},
+      "after": {**_NEXT, "pinned": {("x/y/.github/workflows/b.yml", "main", "222")}}},
+     "outside this branch changed"),
+    ({side: text.replace("CI: true", "BASE: ${{ github.event.before }}")
+      for side, text in (("old", _YAML), ("new", _MOVED))}, "previous commit"),
+    (_swap("    # StarSling trial\n    runs-on: ubuntu-latest",
+           "    runs-on: ubuntu-latest # x"), "one job's `runs-on`"),
+    # A file that cannot be read.
+    ({"old": _YAML + "x: [\n", "new": _MOVED + "x: [\n"}, "could not be read"),
+    ({"old": "runs-on: a\n", "new": "runs-on: b\n"}, "could not be read"),
+    ({"old": "", "new": ""}, "more than one line"),
+    ({"old": _YAML.replace("  lint:\n", "  ? test\n  : text\n  lint:\n"),
+      "new": _MOVED.replace("  lint:\n", "  ? test\n  : text\n  lint:\n"), "job": "unit"},
+     "may not be the job compared"),
+    ({"old": _YAML + "  unit: text\n", "new": _MOVED + "  unit: text\n", "job": "unit"},
+     "may not be the job compared"),
+    # Other files, other lines.
     ({"files": ((_CI, "modified"), (".github/scripts/run-tests.sh", "modified"))}, "run-tests.sh"),
     ({"files": ((".github/scripts/run-tests.sh", "modified"),)}, "run-tests.sh"),
     ({"files": ((_CI, "modified"), ("src/a.py", "modified"))}, "src/a.py"),
@@ -401,25 +541,23 @@ def test_a_trial_that_moves_only_the_runner_is_compared():
     ({"status": "diverged"}, "one workflow file"),
     ({"new": _MOVED.replace("run-tests.sh", "run-tests.sh --fast")}, "more than one line"),
     ({"new": _MOVED + "    timeout-minutes: 5\n"}, "more than one line"),
-    ({"new": _YAML.replace("run-tests.sh", "run-tests.sh --fast")}, "is not `runs-on`"),
-    ({"new": _MOVED.replace("    runs-on", "      runs-on")}, "is not `runs-on`"),
-    ({"after": {**_NEXT, "origin": (_CI, "trial", "push")}}, "same workflow"),
-    ({"after": {**_NEXT, "origin": (".github/workflows/x.yml", "trial", "pull_request")}},
-     "same workflow"),
-    ({"pushes": ("2026-12-30T10:01:00Z", "2026-12-30T09:00:00Z")}, "default branch changed"),
-    ({"pushes": ("2026-12-30T11:00:00Z",) * 100}, "default branch changed"),
+    # Another branch, pull request, event or base.
+    *(({"after": {**_NEXT, "origin": origin}}, "same workflow") for origin in (
+        (_REUSED, "o/r", "trial", 7, "pull_request"), (_CI, "fork/r", "trial", 7, "pull_request"),
+        (_CI, "o/r", "other", 7, "pull_request"), (_CI, "o/r", "trial", 8, "pull_request"),
+        (_CI, "o/r", "trial", 7, "push"))),
+    (_both(origin=(_CI, "o/r", "trial", None, "workflow_dispatch")), "can carry inputs"),
+    (_both(base=None), "base branch changed"),
+    ({"after": {**_NEXT, "base": "release"}}, "base branch changed"),
+    ({"pushes": ("2026-12-30T10:01:00Z", "2026-12-30T09:00:00Z")}, "base branch changed"),
+    ({"pushes": ("2026-12-30T09:59:00Z",)}, "base branch changed"),
+    ({"pushes": ("2026-12-30T11:00:00Z",) * 100}, "base branch changed"),
 ])
 def test_any_other_difference_rules_out_a_verdict(kw, reason):
     changed = _change(**kw)
-    assert reason in changed
+    assert changed and reason in changed
     result = rt.compare(_BEFORE, _after([900, 300, 310, 290]), "private", changed)
     assert result["verdict"] == "not comparable" and reason in rt.result_lines("test", result)[0]
-
-
-def test_a_push_run_does_not_depend_on_the_default_branch():
-    push = (_CI, "trial", "push")
-    assert _change({**_RUN, "origin": push}, {**_NEXT, "origin": push},
-                   pushes=("2026-12-30T10:01:00Z",)) is None
 
 
 def test_different_steps_are_named():
@@ -444,14 +582,43 @@ def test_attempts_count_each_real_run_once():
         m = re.search(r"attempts/(\d+)/jobs", endpoint)
         return {"jobs": pages[int(m[1])]} if m else {
             "run_attempt": 4, "event": "pull_request", "head_branch": "trial", "head_sha": "abc",
-            "path": _CI, "created_at": "2026-12-01T00:00:00Z"}
+            "path": f"{_CI}@refs/heads/trial", "created_at": "2026-12-01T00:00:00Z",
+            "head_repository": {"full_name": "o/r"},
+            "pull_requests": [{"number": 7, "base": {"ref": "main"}}],
+            "referenced_workflows": [{"path": f"o/r/{_REUSED}@refs/heads/trial"},
+                                     {"path": "other/r/.github/workflows/a.yml@v1", "sha": "111"},
+                                     {"path": "o/r/.github/workflows/b.yml@main", "sha": "222"},
+                                     {"path": "o/r/.github/workflows/c.yml@abc", "sha": "abc"}]}
 
     rows = rt.attempts("o/r", 7, "test", fetch=fetch)
     assert [row["seconds"] for row in rows] == [600.0, 660.0, 540.0]
     assert [row["ok"] for row in rows] == [True, False, True]
-    assert {(row["origin"], row["sha"], row["created"]) for row in rows} == {
-        ((_CI, "trial", "pull_request"), "abc", "2026-12-01T00:00:00Z")}
+    for row in rows:
+        assert row["origin"] == (_CI, "o/r", "trial", 7, "pull_request")
+        assert row["base"] == "main" and row["called"] == {
+            _REUSED, ".github/workflows/c.yml"}
+        assert row["pinned"] == {("other/r/.github/workflows/a.yml", "v1", "111"),
+                                 ("o/r/.github/workflows/b.yml", "main", "222")}
+        assert (row["sha"], row["created"]) == ("abc", "2026-12-01T00:00:00Z")
     assert all(row["github_hosted"] for row in rows) and len(calls) == 5
+
+
+def test_two_jobs_with_one_name_are_not_mixed():
+    row = {"name": "test", "conclusion": "success", "started_at": "2026-12-01T00:00:00Z",
+           "completed_at": "2026-12-01T00:01:00Z"}
+    skipped = {"name": "test", "conclusion": "skipped"}
+    with pytest.raises(ValueError, match="more than one job"):
+        rt.attempts("o/r", 7, "test",
+                    fetch=lambda e: {"jobs": [row, skipped]} if "/jobs" in e else {})
+
+
+def test_a_run_shared_by_two_pull_requests_has_no_known_base():
+    pulls = [{"number": n, "base": {"ref": "main"}} for n in (7, 8)]
+    row = {"name": "test", "conclusion": "success", "started_at": "2026-12-01T00:00:00Z",
+           "completed_at": "2026-12-01T00:01:00Z"}
+    (got,) = rt.attempts("o/r", 7, "test", fetch=lambda e: (
+        {"jobs": [row]} if "/jobs" in e else {"pull_requests": pulls}))
+    assert got["base"] is None
 
 
 def test_attempts_read_every_page_of_jobs():
