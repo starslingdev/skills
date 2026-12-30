@@ -29,6 +29,7 @@
     "references/starsling-runner.json",
     "references/starsling-trial.md",
     "references/structural-track.md",
+    "references/test-selection-safety.md",
     "references/type-aware-lint-rules.tsv",
     "references/wall-clock-methodology.md",
     "scripts/before_after.py",

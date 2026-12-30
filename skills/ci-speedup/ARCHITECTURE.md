@@ -4418,6 +4418,25 @@ pass the within-workflow cap and the existing cross-workflow cascade; below-tail
 or unconfirmed rows retain “check this” wording. No additional probe budget is
 introduced.
 
+### Pull-request cache uploads when the default branch seeds (OPT131)
+
+OPT131 starts with OPT96's positive writer match. It inspects the current workflow
+configuration and matches an unambiguous cache action's post step on completed PR
+runs. Both the scoped save log and the cache inventory must confirm the PR archive.
+The runner's plain `Post job cleanup.` marker can identify the post output inside
+that step's timestamp window when the log has no action group. Multiple markers
+in the window leave the output unclassified.
+The inventory must also show a default-branch archive with the same cache version
+and either the primary key or the fallback key actually restored by the PR. An
+unclassified outcome holds back the finding. The probe uses bounded job log and
+inventory reads. A measured skipped post step or explicit exact-hit save skip
+contributes zero upload seconds.
+
+The wall-clock ceiling uses the observed PR post-step median and the existing gate
+floors. Runner minutes use the mean across sampled successful PR runs and the
+same workflow's 30-day PR run volume. Missing volume leaves monthly minutes
+unsized. The recommendation preserves restores and the default-branch writer.
+
 ### Single-slot queue capacity (OPT97)
 
 `_detect_opt97_single_slot_queue` groups each workflow's sampled jobs by job and

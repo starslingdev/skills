@@ -59,6 +59,10 @@ class CollectedRuns:
     queue_bypass: Callable[[], bool | None] | None = None
     # A workflow's 30-day default-branch push-run count, or None when unread.
     push_volume: Callable[[str], int | None] | None = None
+    # PR volume and cache inventory are read lazily, after a detector has proof to check.
+    pr_volume: Callable[[str], int | None] | None = None
+    cache_entries: Callable[[str], list[dict[str, Any]]] | None = None
+    seeded_cache_readers: tuple[dict[str, Any], ...] = ()
     # Active workflows that proved personal ownership and Actions permissions.
     personal_fork_workflows: Mapping[str, dict[str, Any]] = field(default_factory=dict)
 

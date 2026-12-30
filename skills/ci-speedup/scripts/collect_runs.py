@@ -40913,6 +40913,28 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         total = doc.get("total_count") if isinstance(doc, dict) else None
         return total if isinstance(total, int) and not isinstance(total, bool) else None
 
+    pr_volumes: dict[str, int | None] = {}
+
+    def _pull_request_volume(wf_path: str) -> int | None:
+        if wf_path not in pr_volumes:
+            wf_id = (wf_by_path.get(wf_path) or {}).get("id")
+            pr_volumes[wf_path] = (_monthly_event_volume(
+                client, repo, wf_id, "pull_request", created_before) if wf_id else None)
+        return pr_volumes[wf_path]
+
+    _cache_entries_by_key: dict[str, list[dict[str, Any]]] = {}
+
+    def _cache_entries(key: str) -> list[dict[str, Any]]:
+        if key not in _cache_entries_by_key:
+            payload = client.json(
+                f"repos/{repo}/actions/caches?key={quote(key, safe='')}&per_page=100",
+                allow_missing=True)
+            rows = payload.get("actions_caches") if isinstance(payload, dict) else None
+            _cache_entries_by_key[key] = [
+                row for row in rows or [] if isinstance(row, dict) and row.get("key") == key
+            ] if isinstance(rows, list) else []
+        return _cache_entries_by_key[key]
+
     append_collected_findings(findings, CollectedRuns(
         root=root, workflows=_wf_docs, runs=sampled_runs_by_wf,
         jobs=jobs_per_run_by_wf, volumes=vol_by_wf,
@@ -40927,7 +40949,9 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         all_status_runs=all_status_runs_by_wf, cached_jobs=_cached_run_jobs,
         sample_jobs=_sample_detector_jobs, default_branch=default_branch,
         queue_bypass=lambda: _merge_queue_bypass(client, repo, default_branch),
-        push_volume=_default_branch_push_volume,
+        push_volume=_default_branch_push_volume, pr_volume=_pull_request_volume,
+        cache_entries=_cache_entries,
+        seeded_cache_readers=tuple(findings_doc.get("opt96_seeded_readers") or ()),
         personal_fork_workflows=personal_fork_workflows,
     ))
     # Removing the repeated runs already covers batching them: credit one, not both.
@@ -41111,7 +41135,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             _size_opt25_next_step(f, ctx)
             res = size_wall_clock(float(wc), ctx,
                                   cascade=([("within-workflow", bound_within_workflow)] + CASCADE)
-                                  if f.get("pattern") == "OPT96" else None)
+                                  if f.get("pattern") in {"OPT96", "OPT131"} else None)
             if res.derivation:
                 f["wall_clock_p50_s"] = res.effective_s
                 f["wall_clock_uncapped_p50_s"] = res.raw_s
