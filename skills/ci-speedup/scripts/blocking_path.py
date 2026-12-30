@@ -12864,6 +12864,10 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
         from detectors.opt122_overlap_setup_io import SETUP_IO_RAILS
 
         body.extend(SETUP_IO_RAILS)
+    if pat == "OPT127":
+        from detectors.opt127_localhost_ipv6_fallback import LOCALHOST_RAILS
+
+        body.extend(LOCALHOST_RAILS)
     if workflow_builds:
         for recipe in dict.fromkeys(str(m["fix_strategy"]) for m in workflow_builds):
             body.append(recipe)
@@ -18413,7 +18417,8 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         if _p is not None and (entry.get("detector_withheld_leaf")
                                or entry.get("detector_step_observation")
                                or entry.get("detector_timer_cadence_observation")
-                               or entry.get("detector_setup_io_observation")):
+                               or entry.get("detector_setup_io_observation")
+                               or entry.get("detector_localhost_ipv6_observation")):
             detector_step_notes[id(_p)] = entry
         if _p is not None and (entry.get("detector_lint_rule_observation")
                                or entry.get("detector_lint_rule_profile_missing")):
@@ -19143,6 +19148,18 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                         "**Setup overlap observation — OPT122**", "",
                         _flatten_cell(finding["evidence"]), "",
                         *_hygiene_prompt("OPT122", finding["title"], [finding],
+                                         _catalog_anchor(catalog_url, [finding])),
+                    ]
+                    break
+        if detector_note.get("detector_localhost_ipv6_observation"):
+            for finding in all_findings:
+                if (finding.get("pattern") == "OPT127"
+                        and finding.get("workflow_file") == detector_note.get("workflow_file")
+                        and detector_note.get("job") in (finding.get("affected_jobs") or [])):
+                    detector_note_lines += [
+                        "**IPv6 loopback observation — OPT127**", "",
+                        _flatten_cell(finding["evidence"]), "",
+                        *_hygiene_prompt("OPT127", finding["title"], [finding],
                                          _catalog_anchor(catalog_url, [finding])),
                     ]
                     break
