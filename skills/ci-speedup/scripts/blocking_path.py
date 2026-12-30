@@ -12696,14 +12696,18 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
         locs += f"; +{len(members) - 8} more (see findings JSON)"
     if pat == "OPT98":
         evidence = "\n".join(str(m.get("evidence", "")) for m in members)
-        return ["#### 🤖 Prompt for your coding agent", "", "```text",
+        body = ["ci-speedup measured the pattern below but does NOT prescribe the fix -",
+                "investigate it in the repo and apply a safe change.", "",
                 "ci-speedup measured repeated merge validation:", evidence,
                 "No wall-clock or runner-minute saving is credited.",
                 "Read git log and the workflow's history and intent before changing policy;",
                 "an intent-contradicting change requires owner sign-off.",
                 *_opt98_task(members),
                 "Keep every required check on the merged result; never drop checks.",
-                f"Catalog context: {url}", "```", ""]
+                f"Catalog context: {url}", "",
+                *_NO_WEAKENING_LINES, "", *_VERIFICATION_BAR_LINES]
+        return ["#### 🤖 Prompt for your coding agent", "", "```text",
+                *[_fence_safe(line) for line in body], "```", ""]
     if pat == "OPT82":
         # Numberless by design: the generic bill / off-path saving line would
         # describe it falsely (it may sit ON the critical path, and it claims
@@ -13939,6 +13943,8 @@ def _opt83_card(f: dict[str, Any], catalog_url: str) -> list[str]:
                        "wait for health immediately before tests."),
         }.get(st.get("source"), "")
         prompt = [
+            "ci-speedup measured the pattern below but does NOT prescribe the fix -",
+            "investigate it in the repo and apply a safe change.", "",
             "Re-check that dependency installation and database startup are independent.",
             "Read the workflow and install lifecycle hooks for outputs, files or mounts "
             "used by the database, and for install hooks that use the database.",

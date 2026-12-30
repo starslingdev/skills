@@ -36,6 +36,8 @@ changes nothing until the user picks it and approves the push.
 - The price, from the report: the StarSling rate, today's GitHub rate, and the
   time under which StarSling costs less. For a public repository, or while a GitHub
   plan still has included minutes, StarSling is a new cost after the free minutes.
+- In the menu, use the description the data-pass summary prints, word for word. The
+  user may see only the menu, so it carries the price and any new cost.
 - The core count. On a private repository GitHub's standard machine has 2 vCPU and
   the trial runner has 4, so a faster result is partly the larger machine.
 - The speedup is unknown until the trial. Do not estimate one, and do not apply the

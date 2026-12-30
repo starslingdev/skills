@@ -1691,6 +1691,12 @@ def test_database_overlap_verifier_rederives_uncredited_ceiling(tmp_path):
     assert not checked.ok and "re-derived 25.0" in checked.detail
 
 
+def test_database_overlap_prompt_says_it_does_not_prescribe_the_fix(tmp_path):
+    card = "\n".join(bp._opt83_card(_database_overlap(tmp_path, None)[0], "catalog"))
+    checked = vr.check_rca_hands_off_never_prescribes(card)
+    assert checked.ok, checked.detail
+
+
 def test_database_overlap_below_the_floor_is_quiet(tmp_path):
     # A few seconds of overlap is not worth a card on a long pole.
     out = cr._detect_opt83_parallel_steps([_pole([

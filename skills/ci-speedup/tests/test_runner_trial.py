@@ -118,6 +118,21 @@ def test_the_card_states_core_counts_and_the_benchmark_machine():
     assert "20m28s on GitHub's paid 4-core larger runner" in private
 
 
+@pytest.mark.parametrize("visibility,cost", [
+    ("public", "GitHub's standard runners are free for public repositories, so this would be "
+               "a new cost"),
+    ("private", "a new cost while your GitHub plan still has included minutes"),
+])
+def test_the_menu_and_the_bottom_line_say_when_it_is_a_new_cost(visibility, cost):
+    doc = _doc(repo_visibility=visibility)
+    (offer,) = rt.trial_offers(doc)
+    line = rt.menu_line(offer)
+    assert cost in line and "$0.008 a minute after 1,000 free minutes" in line
+    assert "unknown until" in line and rt.DISCLOSURE in line and "organization owner" in line
+    assert f"Menu description, word for word: {line}" in summary.build_summary(doc)
+    assert ("new cost" in rt.headline(offer)) is (visibility == "public")
+
+
 def test_an_unknown_visibility_compares_no_price():
     (offer,) = rt.trial_offers(_doc(repo_visibility=None))
     assert "at list price" not in rt.price_line(offer)

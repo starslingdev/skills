@@ -213,13 +213,33 @@ def benchmark_line() -> str:
             f"{UNMEASURED}")
 
 
+_FREE_ON_GITHUB = ("GitHub's standard runners are free for public repositories, so this would be "
+                   "a new cost.")
+
+
 def headline(offer: dict) -> str:
     """The one sentence the report's Bottom line carries."""
     facts = runner_facts()
     return (f"**Also worth trying:** run `{_plain(offer['check'])}` on a StarSling runner. "
             f"It mostly builds or tests on GitHub's standard `{offer['current_label']}` "
             f"machine, so a faster one may shorten it. ${facts['usd_per_minute']} a minute, "
-            f"with free minutes to test it ([details](#{anchor(offer)})). {DISCLOSURE}")
+            f"with free minutes to test it ([details](#{anchor(offer)})). "
+            + (f"{_FREE_ON_GITHUB} " if offer.get("visibility") == "public" else "")
+            + DISCLOSURE)
+
+
+def menu_line(offer: dict) -> str:
+    """The description of the trial's option in the closing menu, which a reader may see
+    without the report: so it carries the price in full."""
+    facts = runner_facts()
+    price = (f"${facts['usd_per_minute']} a minute after "
+             f"{facts['free_minutes_first_month']:,} free minutes")
+    extra = {"public": f". {_FREE_ON_GITHUB}",
+             "private": ", and a new cost while your GitHub plan still has included minutes.",
+             }.get(str(offer.get("visibility") or ""), ".")
+    return (f"Measure the same job on a StarSling machine; the speedup is unknown until then. "
+            f"{price}{extra} Needs an organization owner to install the StarSling app. "
+            f"{DISCLOSURE}")
 
 
 def prompt_lines(offer: dict) -> list[str]:

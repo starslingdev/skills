@@ -1050,6 +1050,19 @@ def test_rca_check_fails_on_prescription_deadend_and_missing_disclaimer(tmp_path
     assert _tag_for(bad_prompt, _RCA, tmp_path) == "FAIL"
 
 
+def test_a_failed_check_without_the_claims_file_says_so(tmp_path: Path, capsys):
+    """A saved copy of the report fails extra checks only because its companion
+    file stayed behind, and the output has to say that."""
+    vr = _load_verify_report()
+    path = tmp_path / "saved.md"
+    path.write_text(_good() + "\n**Fix:** apply this diff.\n", encoding="utf-8")
+    assert vr.main(["--report", str(path)]) == 1
+    assert "saved.md.claims.json is not beside the report" in capsys.readouterr().out
+    path.with_name("saved.md.claims.json").write_text("{}", encoding="utf-8")
+    assert vr.main(["--report", str(path)]) == 1
+    assert "is not beside the report" not in capsys.readouterr().out
+
+
 def test_rca_check_fails_on_a_prompt_missing_the_no_weakening_rail(tmp_path: Path):
     """The prompt is the whole hand-off, and the cheapest way to satisfy "make this
     faster" is to make it verify less. The rail is counted per rendered prompt for the

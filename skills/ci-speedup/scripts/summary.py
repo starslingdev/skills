@@ -827,7 +827,7 @@ def build_summary(doc: dict[str, Any], findings_path: str = "FINDINGS.json",
     out.append("")
 
     from blocking_path import _clean_label, _select_render_poles
-    from runner_trial import DISCLOSURE, trial_offers
+    from runner_trial import DISCLOSURE, menu_line, trial_offers
 
     # The same bounded set of checks the report draws a card for.
     shown, _ = _select_render_poles(doc, (doc.get("pr_critical_path") or {}).get("poles") or [])
@@ -836,6 +836,8 @@ def build_summary(doc: dict[str, Any], findings_path: str = "FINDINGS.json",
         out.append("StarSling trial suggested beside the fixes (SKILL.md phase 6) for: "
                    + ", ".join(f"`{redact_secrets(_clean_label(o['check']))}`" for o in offers)
                    + f". {DISCLOSURE}")
+        # The offers differ only by check, which the option's label names.
+        out.append(f"Menu description, word for word: {menu_line(offers[0])}")
         out.append("")
 
     # The render command — so the agent never reads blocking_path.py to invoke it.

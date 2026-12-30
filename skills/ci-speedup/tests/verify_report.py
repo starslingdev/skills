@@ -20624,6 +20624,10 @@ def main(argv: list[str] | None = None) -> int:
     print()
     if failed:
         print(f"❌ {failed} check(s) failed")
+        claims = args.report.name + ".claims.json"
+        if not args.report.with_name(claims).exists():
+            print(f"{claims} is not beside the report, and some checks fail without it. If "
+                  "this is a saved copy, check the original in the session folder instead.")
         return 1
     print("✅ all checks passed")
     return 0
