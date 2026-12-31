@@ -10678,6 +10678,15 @@ def _metadata_table(doc: dict[str, Any], repo: str) -> list[str]:
     return out
 
 
+def _detector_observations(entry: dict[str, Any]) -> tuple[str, ...]:
+    """Read multiple observations while keeping older single-ID captures usable."""
+    observations = entry.get("detector_step_observations")
+    ids = [entry.get("detector_step_observation")]
+    if isinstance(observations, list):
+        ids.extend(observations)
+    return tuple(dict.fromkeys(value for value in ids if isinstance(value, str) and value))
+
+
 def _flatten_cell(text: str) -> str:
     """A markdown table cell can't contain a raw newline or an unescaped pipe — and a
     >=3-backtick run in the repo evidence text that flows through here (structural /
@@ -18487,7 +18496,7 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         _p = _pole_for_entry(poles, entry)
         _d = _num(entry.get("duration_s"))
         if _p is not None and (entry.get("detector_withheld_leaf")
-                               or entry.get("detector_step_observation")
+                               or _detector_observations(entry)
                                or entry.get("detector_timer_cadence_observation")
                                or entry.get("detector_setup_io_observation")
                                or entry.get("detector_localhost_ipv6_observation")):
@@ -19173,7 +19182,8 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         if withheld := detector_note.get("detector_withheld_leaf"):
             detector_note_lines += [
                 f"**Catalog detector:** {_flatten_cell(withheld.get('unit_label', ''))}", ""]
-        if observation := detector_note.get("detector_step_observation"):
+        observations = _detector_observations(detector_note)
+        for observation in observations:
             for finding in all_findings:
                 if (finding.get("pattern") == observation
                         and finding.get("workflow_file") == detector_note.get("workflow_file")
@@ -19182,12 +19192,17 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                         f"**Catalog observation — {observation}: {_flatten_cell(finding['title'])}**",
                         "", _flatten_cell(finding["evidence"]),
                         f"**Catalog fix recipe:** {_catalog_anchor(catalog_url, [finding])}", ""]
+                    if observation == "OPT133" and (source := finding.get("first_use_download_source")):
+                        detector_note_lines += [
+                            "**Source location:**", "",
+                            *_evidence_fence([f"{source['path']}:{source['line']}"]), ""]
                     if observation == "OPT130":
                         detector_note_lines += _hygiene_prompt(
                             observation, finding["title"], [finding],
                             _catalog_anchor(catalog_url, [finding]))
                         detector_note_lines.append("")
-                    break
+                    if observation != "OPT133":
+                        break
         if detector_note.get("detector_timer_cadence_observation"):
             for finding in all_findings:
                 proof = finding.get("real_timer_cadence")
@@ -19243,7 +19258,7 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         _lint_rule_observed = bool(
             lint_rule_notes.get(id(p), {}).get("detector_lint_rule_observation"))
         _catalog_covered = (_catalog_covered or bool(detector_note.get("detector_withheld_leaf"))
-                            or bool(detector_note.get("detector_step_observation"))
+                            or bool(observations)
                             or _lint_rule_observed)
         analysis_was_supplied = owner_key is not None and owner_key in analyses
         offered_analysis = analyses.get(owner_key) if analysis_was_supplied else None
@@ -20146,7 +20161,7 @@ def _gap_poles(doc: dict[str, Any],
                     continue  # an un-bindable key (summary flags it) — never borrow
                 log_text = logs.get(key)
                 if (not log_text or entry.get("detector_withheld_leaf")
-                        or entry.get("detector_step_observation")
+                        or _detector_observations(entry)
                         or entry.get("detector_lint_rule_observation")
                         or _catalog_leaf(_parse_log(
                             log_text, _iso,

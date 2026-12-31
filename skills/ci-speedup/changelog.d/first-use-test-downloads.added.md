@@ -1,0 +1,1 @@
+- **2026-12-30** — OPT133 finds DuckDB extension and MongoDB binary downloads triggered by tests and identifies the directory to cache (#677).

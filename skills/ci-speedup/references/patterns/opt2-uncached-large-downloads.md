@@ -33,6 +33,8 @@ already installed before updating the lists; retain version constraints
 and security-update policy. Command forms checked against the Rustup
 [1.28.2 user guide](https://rust-lang.github.io/rustup/cross-compilation.html)
 and Debian [APT 3.0.3](https://manpages.debian.org/trixie/apt/apt-get.8.en.html).
+See OPT133 for downloads triggered from inside tests.
+
 A static match carries no timing estimate. OPT122 covers measured overlap
 of independent steps.
 
