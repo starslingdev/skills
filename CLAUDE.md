@@ -36,6 +36,7 @@ docs/methodology.md                 # public front-door methodology (links into 
 examples/                           # sanitized sample report(s)
 maintainers/                        # maintainer-only loop infra, OUTSIDE the installable tree
   ci-score/                         #   (ci-score's maintainer-only material)
+  plugin/                           # builds the one plugin that packages every skill (see its RELEASING.md)
   skills-registry-security/         # skill: triage a registry audit verdict (see its README.md)
   ci-speedup/                       #   (the `skills` CLI copies skills/<name>/ recursively, so
     MAINTAINERS.md                  #    keeping this here is the only way to keep it out of installs)

@@ -116,7 +116,7 @@ the render plan, which carries the report's own order and each group's
 
 ```bash
 SLUG="$(printf '%s' "$(git rev-parse --show-toplevel)" | shasum | cut -c1-12)"; FINDINGS="${TMPDIR:-/tmp}/ci-secure-findings-${SLUG}.json"
-<ci-secure>/scripts/report.py --render-plan --in "$FINDINGS"
+python3 <ci-secure>/scripts/report.py --render-plan --in "$FINDINGS"
 # [{"pattern": "P14.18", "dormant": false, "verdict": "Real in principle but low in practice. ..."}, ...]
 ```
 

@@ -78,7 +78,7 @@ REPO="${CI_SECURE_REPO-}"; if [ -z "$REPO" ] && gh auth status >/dev/null 2>&1; 
   REPO="$(git remote get-url origin 2>/dev/null | sed -nE 's#/$##; s#\.git$##; s#^(https://([^@/]+@)?github\.com/|(ssh://)?git@github\.com[:/])##p')"
 fi
 printf '%s\n' "$REPO" | grep -Eqx '[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+' || REPO=""
-<ci-secure>/scripts/run.py --root "$ROOT" ${REPO:+--repo} ${REPO:+"$REPO"} --out "$FINDINGS"
+python3 <ci-secure>/scripts/run.py --root "$ROOT" ${REPO:+--repo} ${REPO:+"$REPO"} --out "$FINDINGS"
 ```
 
 `run.py` runs the scan, stamps timing, and prints the **group list** — a
@@ -147,7 +147,7 @@ the same in any subagent's prompt.
 ```bash
 # Render to tmp — the report enters the user's repo ONLY on their save pick.
 SLUG="$(printf '%s' "$(git rev-parse --show-toplevel)" | shasum | cut -c1-12)"; FINDINGS="${TMPDIR:-/tmp}/ci-secure-findings-${SLUG}.json"; REPORT="${TMPDIR:-/tmp}/ci-secure-report-${SLUG}.md"
-<ci-secure>/scripts/report.py --in "$FINDINGS" --out "$REPORT"
+python3 <ci-secure>/scripts/report.py --in "$FINDINGS" --out "$REPORT"
 ```
 
 Print the terminal summary: a three-line HEADER BLOCK (no fourth header
@@ -250,7 +250,7 @@ report's own ordering and the per-group dormancy flag:
 
 ```bash
 SLUG="$(printf '%s' "$(git rev-parse --show-toplevel)" | shasum | cut -c1-12)"; FINDINGS="${TMPDIR:-/tmp}/ci-secure-findings-${SLUG}.json"
-<ci-secure>/scripts/report.py --render-plan --in "$FINDINGS"
+python3 <ci-secure>/scripts/report.py --render-plan --in "$FINDINGS"
 # [{"pattern": "P14.9", "dormant": false}, {"pattern": "P14.10", "dormant": false}, ...]
 ```
 
@@ -386,7 +386,7 @@ the user before moving on.
    unaccounted change is a bug to surface, not hide.
 3. Print the `Timing:` line from `$FINDINGS`'s script-owned `timings` block
    (`total_run_s` leads). If you ran Phase 5, record its span first:
-   `<ci-secure>/scripts/record_timing.py --findings "$FINDINGS" --phase fixes_s
+   `python3 <ci-secure>/scripts/record_timing.py --findings "$FINDINGS" --phase fixes_s
    --seconds <Phase 5 span>`. If total ≫ the scripted spans, say that the remainder
    is orchestrator thinking time rather than hiding it.
 4. **Close BY ASKING ONE structured question** — same convention, ordering

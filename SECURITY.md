@@ -27,7 +27,9 @@ also checks for a newer release about once a day and updates itself; set
 - **Runs with your own `gh` auth.** The skill reads the audited repository's
   GitHub Actions run/job/log data and workflow YAML through a fixed set of
   **read-only, enumerated `gh` API calls**, using the `gh` CLI you have already
-  authenticated. It uses no credentials of its own.
+  authenticated. It uses no credentials of its own. The one call that is not a
+  read: after you authorize pushing a fix, it can rerun that branch's CI to
+  confirm the result. `CI_SPEEDUP_VERIFY_RUNS=0` turns that off.
 - **Never modifies your repo's contents, and never commits or pushes.** The
   critical path and the findings are derived in-process and stored **locally**:
   a `findings.json` (plus a raw drill-log bundle) written to a scratch path
@@ -36,11 +38,13 @@ also checks for a newer release about once a day and updates itself; set
   "Save the full report"; it is an untracked, generated file you can gitignore
   or delete. If you ask the skill to implement a fix, you review the change
   before anything is committed.
-- **No telemetry — nothing is sent to StarSling.** The skill reports no run data,
-  finding, or metric anywhere. Data leaves your machine in exactly two ways, both
-  of them yours: the read-only `gh` calls to GitHub, and — only when a drilled
-  pole matches no catalog detector — the job-log excerpt your own agent reads to
-  write the gap-fill analysis. Nothing else is transmitted.
+- **No telemetry.** The skill reports no run data, finding, or metric anywhere.
+  Data leaves your machine in three ways: the `gh` calls to GitHub above;
+  the job-log excerpt your own agent reads to write the gap-fill analysis, only
+  when a drilled pole matches no catalog detector; and, only when the `sling`
+  CLI is installed and signed in, read-only `sling` calls that send StarSling
+  the repository and workflow names to look up timings it already holds. Set
+  `CI_SPEEDUP_TIMING_SOURCE=gh` to turn the `sling` calls off.
 
 ### Log data handling
 

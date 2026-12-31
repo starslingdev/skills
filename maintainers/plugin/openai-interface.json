@@ -1,0 +1,25 @@
+{
+  "description": "Find out why GitHub Actions is slow, grade your CI configuration, and scan workflows for critical security holes. Built for repositories that run on GitHub Actions.",
+  "displayName": "StarSling",
+  "shortDescription": "Faster, safer GitHub Actions",
+  "longDescription": "StarSling helps you find what is slowing down GitHub Actions and what to fix first.\n\nci-speedup reads your workflow files and recent run history, finds the checks that hold up a merge, and ranks the fixes by measured impact. ci-score grades your workflow configuration against CI best practices. ci-secure scans your workflows for critical attack paths and explains each one in plain English. sling answers questions about runs, failures and usage in your StarSling account.\n\nThe skills work in a local checkout and need Python 3.9 or newer with PyYAML. GitHub data is read with your own signed-in GitHub CLI. After you approve pushing a fix, ci-speedup can rerun that branch's CI to confirm the result. sling needs a StarSling account and sends StarSling the names you ask about. If the sling CLI is signed in, ci-speedup also asks StarSling for the repository's timings.",
+  "developerName": "StarSling",
+  "category": "Developer Tools",
+  "capabilities": [
+    "Find what slows down GitHub Actions",
+    "Grade CI configuration against best practices",
+    "Scan workflows for critical attack paths",
+    "Look up runs, failures and usage in a StarSling account"
+  ],
+  "websiteURL": "https://starsling.dev/skills",
+  "supportURL": "https://github.com/starslingdev/skills/issues",
+  "privacyPolicyURL": "https://starsling.dev/privacy",
+  "termsOfServiceURL": "https://starsling.dev/terms",
+  "defaultPrompt": [
+    "Why is my GitHub Actions CI slow, and what should I fix first?",
+    "Grade this repository's CI configuration.",
+    "Are my GitHub Actions workflows secure?"
+  ],
+  "composerIcon": "./assets/icon.png",
+  "logo": "./assets/icon.png"
+}
