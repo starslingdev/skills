@@ -17986,11 +17986,10 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                  f"{int(_chs.get('modal_n') or 0)}/{int(_chs.get('n') or 0)} "
                  "sampled PRs). "))))
     elif _wall_diverges:
-        # Names no check, so like the generic sentence below it is not a claim. `merge_dur` is
-        # the median PR's slowest check.
+        # Names no check, so like the generic sentence below it is not a claim. It gives no reason
+        # for the difference: one long check outside the ranked poles can cause it too.
         lead = (f"**{_wall_dur} until all checks finish.** That is how long a typical PR has "
-                "checks running (p50, idle gaps left out). Its slowest single check takes "
-                f"{merge_dur}; the rest is checks that run before or after it. ")
+                "checks running (p50, idle gaps left out). ")
     elif not npop:
         # Framing-family exclusion (plan 007): a generic mechanics sentence ("waits on the
         # slowest concurrent check") that names no specific check — there is no check-name

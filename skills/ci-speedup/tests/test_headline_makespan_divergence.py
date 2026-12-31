@@ -231,7 +231,6 @@ def test_without_a_common_chain_the_headline_is_the_time_checks_run(tmp_path):
     assert "A typical PR waits **26m 40s**" in _bottom_line(md), _bottom_line(md)
     lead = _chain_lead(md)
     assert "**26m 40s until all checks finish.**" in lead, lead
-    assert "Its slowest single check takes 13m 20s" in lead, lead
     path = _write(tmp_path, doc)
     c = vr.check_headline_wait_is_divergence_correct(md, path, None)
     assert c.ok and not c.skipped, c.detail
@@ -241,7 +240,6 @@ def test_without_a_common_chain_the_headline_is_the_time_checks_run(tmp_path):
 def test_without_a_common_chain_every_section_uses_the_same_wait():
     md = bp.render(_no_common_chain_doc(1600.0, b_present=8))   # median PR's slowest is A, 1m40s
     assert "**26m 40s until all checks finish.**" in _chain_lead(md), _chain_lead(md)
-    assert "Its slowest single check takes 1m 40s" in _chain_lead(md)
     assert "1m 40s typical merge wait" not in md
 
 
