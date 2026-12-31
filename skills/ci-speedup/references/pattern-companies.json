@@ -63,7 +63,6 @@
         "OPT79",
         "OPT24",
         "OPT88",
-        "OPT89",
         "OPT16",
         "OPT90",
         "OPT56",
@@ -278,7 +277,8 @@
         "OPT113",
         "OPT114",
         "OPT111",
-        "OPT110"
+        "OPT110",
+        "OPT131"
       ],
       "logo": {
         "url": "https://starsling.dev/images/ci-playbooks/logos/openclaw-lockup.svg",
@@ -313,7 +313,12 @@
         "OPT83",
         "OPT61",
         "OPT9",
-        "OPT72"
+        "OPT72",
+        "OPT96",
+        "OPT118",
+        "OPT119",
+        "OPT120",
+        "OPT121"
       ],
       "logo": {
         "url": "https://starsling.dev/images/ci-playbooks/logos/ramp-wordmark.svg",
@@ -2705,14 +2710,6 @@
     ],
     "OPT89": [
       {
-        "slug": "doordash",
-        "company": "DoorDash",
-        "title": "Run platform-independent checks on one matrix leg",
-        "playbook": "https://starsling.dev/ci-playbooks/doordash",
-        "technique": "https://starsling.dev/ci-playbooks/techniques/avoid-duplicate-validation",
-        "evidenceTier": "Source PR/commit evidence"
-      },
-      {
         "slug": "openai",
         "company": "OpenAI",
         "title": "Build once, test on every shard",
@@ -2818,6 +2815,16 @@
         "evidenceTier": "Source PR/commit evidence"
       }
     ],
+    "OPT96": [
+      {
+        "slug": "ramp",
+        "company": "Ramp",
+        "title": "Persist the compiler cache and warm it from the default branch",
+        "playbook": "https://starsling.dev/ci-playbooks/ramp",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/persist-compiler-cache",
+        "evidenceTier": "Source PR/commit evidence"
+      }
+    ],
     "OPT106": [
       {
         "slug": "openclaw",
@@ -2911,6 +2918,64 @@
         "technique": "https://starsling.dev/ci-playbooks/techniques/skip-duplicate-image-audit",
         "evidenceTier": "Source PR/commit evidence",
         "result": "In the PR's Docker builds from the same Worker source, the original Dockerfile took 242.8 seconds to install and 423.4 seconds to build and prune; with --no-audit, install took 10.4 seconds and build and prune 3.1 seconds."
+      }
+    ],
+    "OPT118": [
+      {
+        "slug": "ramp",
+        "company": "Ramp",
+        "title": "Profile jsdom's computed styles and patch its selector matching",
+        "playbook": "https://starsling.dev/ci-playbooks/ramp",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/jsdom-computed-styles",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "2026: The whole Glass suite on one 17-core machine went from 3:17 to 2:37 with the patch, and its CPU time from 72 minutes under Vitest to 34 with bun test and the patch.",
+        "source": "https://glass.ramp.com/news/how-we-made-our-ci-3x-faster"
+      }
+    ],
+    "OPT119": [
+      {
+        "slug": "ramp",
+        "company": "Ramp",
+        "title": "Build the app's routes and schemas once per test process",
+        "playbook": "https://starsling.dev/ci-playbooks/ramp",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/build-app-once-per-process",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "2026: Together with the one-statement database cleanup and the tracing exporter switched off in tests, this took a Glass backend test job from 150 seconds to about 100, before any change to sharding.",
+        "source": "https://glass.ramp.com/news/how-we-made-our-ci-3x-faster"
+      }
+    ],
+    "OPT120": [
+      {
+        "slug": "ramp",
+        "company": "Ramp",
+        "title": "Clear the test database between tests with one DELETE statement",
+        "playbook": "https://starsling.dev/ci-playbooks/ramp",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/delete-between-tests",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "2026: Together with building the app once per process and the tracing exporter switched off in tests, this took a Glass backend test job from 150 seconds to about 100, before any change to sharding.",
+        "source": "https://glass.ramp.com/news/how-we-made-our-ci-3x-faster"
+      }
+    ],
+    "OPT121": [
+      {
+        "slug": "ramp",
+        "company": "Ramp",
+        "title": "Switch off the tracing exporter in tests",
+        "playbook": "https://starsling.dev/ci-playbooks/ramp",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/tracing-off-in-tests",
+        "evidenceTier": "Company-reported result or observation",
+        "result": "2026: Together with building the app once per process and the one-statement database cleanup, this took a Glass backend test job from 150 seconds to about 100, before any change to sharding.",
+        "source": "https://glass.ramp.com/news/how-we-made-our-ci-3x-faster"
+      }
+    ],
+    "OPT131": [
+      {
+        "slug": "openclaw",
+        "company": "OpenClaw",
+        "title": "Save release-check npm downloads only from the main branch",
+        "playbook": "https://starsling.dev/ci-playbooks/openclaw",
+        "technique": "https://starsling.dev/ci-playbooks/techniques/cache-write-ownership",
+        "evidenceTier": "Source PR/commit evidence"
       }
     ]
   }
