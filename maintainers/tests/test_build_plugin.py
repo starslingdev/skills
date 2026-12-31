@@ -347,7 +347,7 @@ def test_a_release_commit_holds_only_the_plugin_and_moves_nothing(small_repo):
 
 
 def test_the_command_builds_the_asked_commit_and_refuses_a_bad_one(small_repo, tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(bp.read_commit, "__defaults__", (small_repo,))
+    monkeypatch.setattr(bp, "REPO", small_repo)
     good = _git(small_repo, "rev-parse", "HEAD")
     (small_repo / "skills/sling/SKILL.md").write_text("no header\n")
     _git(small_repo, "commit", "-qam", "bad")
@@ -370,3 +370,39 @@ def test_a_committed_link_is_refused(small_repo):
     _git(small_repo, "commit", "-qm", "link")
     with pytest.raises(bp.BuildError, match="link.md is a link"):
         bp.read_commit("HEAD", small_repo)
+
+
+def test_a_release_cannot_go_back_to_an_older_version(small_repo):
+    tree = bp.plugin_tree(bp.read_commit("HEAD", small_repo), "claude")
+    path = ".claude-plugin/plugin.json"
+
+    def versioned(version):
+        return {**tree, path: json.dumps({**json.loads(tree[path]), "version": version}).encode()}
+
+    published = bp.commit_build(versioned("1.10.0"), "HEAD", small_repo)
+    _git(small_repo, "push", "-q", "origin", f"{published}:refs/heads/{bp.BRANCH}")
+    with pytest.raises(bp.BuildError, match="older than released version 1.10.0"):
+        bp.commit_build(versioned("1.9.0"), "HEAD", small_repo)
+
+
+def test_the_release_records_the_commit_it_read_if_head_moves(small_repo, monkeypatch, capsys):
+    original = _git(small_repo, "rev-parse", "HEAD")
+    read, commit = bp.read_commit, bp.commit_build
+
+    def read_then_advance(rev, repo=small_repo):
+        files = read(rev, repo)
+        _git(repo, "commit", "--allow-empty", "-qm", "new source commit")
+        return files
+
+    def record_build(tree, rev, repo=small_repo):
+        return commit(tree, rev, repo)
+
+    monkeypatch.setattr(bp, "REPO", small_repo)
+    monkeypatch.setattr(bp, "read_commit", read_then_advance)
+    monkeypatch.setattr(bp, "commit_build", record_build)
+
+    assert bp.main(["--target", "claude", "--commit"]) == 0
+    line = capsys.readouterr().out.splitlines()[0]
+    release = line.split(" -> commit ", 1)[1]
+    assert _git(small_repo, "rev-parse", "HEAD") != original
+    assert _git(small_repo, "show", "-s", "--format=%B", release).splitlines()[-1] == f"Built from {original}"

@@ -57,6 +57,7 @@ MAX_LONG_DESCRIPTION = 4000
 MAX_PROMPTS = 3
 MAX_PROMPT = 128
 MAX_IDENTITY = 64
+_VERSION = re.compile(r"(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)")
 
 _LINK = re.compile(r"\]\((?!https?:|#|mailto:)([^)\s]+)\)")
 _FENCE = re.compile(r"^ {0,3}(```+|~~~+).*?^ {0,3}\1", re.M | re.S)
@@ -77,6 +78,21 @@ class BuildError(Exception):
 
 class Executable(bytes):
     """A file whose executable bit is set: some skills run their scripts by path."""
+
+
+def resolve_commit(rev: str, repo: Path) -> str:
+    resolved = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--verify", "--end-of-options", f"{rev}^{{commit}}"],
+        check=True, capture_output=True).stdout
+    return resolved.decode("ascii").strip()
+
+
+def release_version(value: str) -> tuple[int, int, int]:
+    match = _VERSION.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        raise BuildError(f"version {value!r} is not MAJOR.MINOR.PATCH")
+    major, minor, patch = match.groups()
+    return int(major), int(minor), int(patch)
 
 
 def read_commit(rev: str, repo: Path = REPO) -> dict[str, bytes]:
@@ -181,8 +197,10 @@ def problems(tree: dict[str, bytes], target: str) -> list[str]:
     found += [f"{path} is over 5 MiB" for path, data in tree.items() if len(data) > MAX_FILE]
     folder = ".claude-plugin" if target == "claude" else ".codex-plugin"
     manifest = json.loads(tree[f"{folder}/plugin.json"])
-    if not re.fullmatch(r"\d+\.\d+\.\d+", manifest["version"]):
-        found.append(f"version {manifest['version']!r} is not MAJOR.MINOR.PATCH")
+    try:
+        release_version(manifest["version"])
+    except BuildError as error:
+        found.append(str(error))
     if len(manifest["description"]) > MAX_DESCRIPTION:
         found.append(f"description is over {MAX_DESCRIPTION} characters")
     skills = sorted({path.split("/")[1] for path in tree if path.startswith("skills/")})
@@ -257,15 +275,21 @@ def commit_build(tree: dict[str, bytes], rev: str, repo: Path = REPO) -> str:
         return subprocess.run(["git", "-C", str(repo), *args], check=check,
                               capture_output=True, env=env).stdout.decode().strip()
 
+    source = resolve_commit(rev, repo)
     version = json.loads(tree[".claude-plugin/plugin.json"])["version"]
+    building = release_version(version)
     # Ask the remote, so a stale local copy of the branch cannot be built on.
     listed = git("ls-remote", "origin", f"refs/heads/{BRANCH}")
     parent = listed.split()[0] if listed else None
     if parent:
         git("fetch", "--quiet", "origin", f"refs/heads/{BRANCH}")
         live = json.loads(git("show", f"{parent}:.claude-plugin/plugin.json"))["version"]
-        if live == version:
+        released = release_version(live)
+        if building == released:
             raise BuildError(f"version {version} is already released; raise it in plugin.json")
+        if building < released:
+            raise BuildError(f"version {version} is older than released version {live}; "
+                             "raise it in plugin.json")
     with tempfile.TemporaryDirectory() as scratch:
         folder = Path(scratch, "plugin")
         write_folder(tree, folder)
@@ -273,7 +297,6 @@ def commit_build(tree: dict[str, bytes], rev: str, repo: Path = REPO) -> str:
         git("-c", "core.autocrlf=false", "-c", "core.fileMode=true",
             f"--work-tree={folder}", "add", "--all", "--force", str(folder), env=env)
         built = git("write-tree", env=env)
-    source = git("rev-parse", rev)
     return git("commit-tree", built, *(["-p", parent] if parent else []),
                "-m", f"Plugin {version}", "-m", f"Built from {source}")
 
@@ -291,12 +314,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.commit and args.target != "claude":
         parser.error("--commit is for the claude target")
     try:
-        tree = plugin_tree(read_commit(args.rev), args.target)
+        source = resolve_commit(args.rev, REPO)
+        tree = plugin_tree(read_commit(source, REPO), args.target)
         found = problems(tree, args.target)
         if found:
             raise BuildError("not built:\n  " + "\n  ".join(found))
         if args.commit:
-            made = f"commit {commit_build(tree, args.rev)}"
+            made = f"commit {commit_build(tree, source, REPO)}"
         elif args.out:
             write_folder(tree, args.out)
             made = str(args.out)
