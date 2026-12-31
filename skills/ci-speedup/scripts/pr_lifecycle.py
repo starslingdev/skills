@@ -130,14 +130,17 @@ def _outside_actions(pr, names):
     """Required checks on the merged head that no GitHub Actions job provides (commit
     statuses, other apps' checks): {name: seconds from the head's first Actions job
     starting to that check passing}, never counted from before the PR was open and ready
-    for review. None when the head's timing cannot be read."""
+    for review. Job lists cut off by GitHub's page size are used as far as they go: a missing
+    earlier job only makes the time shorter, and then only commit statuses, which are never
+    Actions jobs, are timed. None when the head's timing cannot be read."""
     try:
         head = pr['head']['nodes'][0]['commit']
         merged = _time(pr['mergedAt'])
-        suites = next(row['commit'] for row in _nodes(pr['commits'], 'commits')
+        suites = next(row['commit'] for row in pr['commits']['nodes']
                       if row['commit']['oid'] == head['oid'])['checkSuites']
-        jobs = [run for suite in _nodes(suites, 'checkSuites')
-                for run in _nodes(suite['checkRuns'], 'checkRuns')]
+        lists = [suites, *(suite['checkRuns'] for suite in suites['nodes'])]
+        whole = all(row['pageInfo']['hasNextPage'] is False for row in lists)
+        jobs = [run for row in lists[1:] for run in row['nodes'] if run.get('startedAt')]
         ready = [_time(e['createdAt']) for e in _nodes(pr['timelineItems'], 'timelineItems')
                  if e['__typename'] == 'ReadyForReviewEvent']
         start = max([min(_time(run['startedAt']) for run in jobs), _time(pr['createdAt']), *ready])
@@ -148,6 +151,8 @@ def _outside_actions(pr, names):
     except (ValueError, KeyError, IndexError, TypeError, AttributeError, StopIteration):
         return None
     outside = set(names) - {run.get('name') for run in jobs}
+    if not whole:
+        outside &= {c.get('context') for c in contexts}
     return {n: max(0.0, latest[n][0] - start) for n in sorted(outside & set(latest))
             if latest[n][1] and latest[n][0] <= merged}
 

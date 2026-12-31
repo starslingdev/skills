@@ -2976,10 +2976,16 @@ def _outside_wait_violation(report: str, findings_path: Path | str | None) -> st
     if median_s is None and lead in report and not err:
         return "the report leads with checks outside GitHub Actions that were not timed"
     wait, _ = _vr_headline_merge_dur_s(report, None)
-    if median_s is None or wait is None:
+    if wait is None:
         return None
-    clock = _as_dict(_as_dict(doc.get("pr_critical_path")).get("commit_wall_clock"))
-    wait = max(wait, _num(clock.get("p50_s")) or 0.0)
+    cp = _as_dict(doc.get("pr_critical_path"))
+    untimed = {str(n) for key in ("required_checks_unobservable", "required_checks_repo_published")
+               for n in cp.get(key) or []} - set(outside.get("names") or [])
+    if untimed and not ("The merge wait can be longer than this report's figures" in report
+                        or "Not timed: " in report):
+        return "required checks that could not be timed are not named: " + ", ".join(sorted(untimed))
+    if median_s is None:
+        return None
     over = median_s - wait - max(60.0, 0.1 * wait)
     want = f"{lead}{_fmt_clock(median_s)} "
     if over > 2 and not 0 <= report.find(want) < report.find("**Bottom line.**"):

@@ -8443,7 +8443,8 @@ def _provenance_block(doc: dict[str, Any], repo: str, captured_at: str) -> list[
     # (a status-only / external gate can't be sampled). Name it so the reader sees the gate
     # was measured on the OBSERVABLE required subset — the excluded check is NOT confirmed
     # satisfied here, just unmeasurable — instead of it being silently absent.
-    unobs = cp.get("required_checks_unobservable") or []
+    timed = _as_dict(_as_dict(doc.get("pr_lifecycle")).get("outside_actions")).get("names") or []
+    unobs = [n for n in cp.get("required_checks_unobservable") or [] if n not in timed]
     if unobs:
         shown = ", ".join(f"`{_clean_label(n)}`" for n in unobs[:4])
         more = f" +{len(unobs) - 4} more" if len(unobs) > 4 else ""
@@ -16213,7 +16214,11 @@ def _render_static_only(doc: dict[str, Any], captured_at: str = "",
                 "were present, but no commit ran every observable required check. "
                 "The report keeps the scoped population empty rather than ranking "
                 "unrelated jobs.", ""]
-    _static_unobservable = cp.get("required_checks_unobservable") or []
+    _outside, _outside_leads = _outside_required_lines(doc, cp, 0.0)
+    if _outside_leads:
+        out += _outside
+    _static_unobservable = ([] if _outside_leads else
+                            cp.get("required_checks_unobservable") or [])
     if _static_unobservable:
         _shown = ", ".join(
             f"`{_clean_label(str(name))}`" for name in _static_unobservable[:4])
@@ -16482,7 +16487,8 @@ def _outside_required_lines(doc: dict[str, Any], cp: dict[str, Any],
         rest = f" Not timed: {shown(untimed)}." if untimed else ""
         return ["> [!IMPORTANT]",
                 "> **Required checks that are not GitHub Actions jobs last passed "
-                f"{_clock(median_s)} after the final commit's checks started.** {shown(timed)} "
+                f"{_clock(median_s)} after the final commit's checks started.** The clock starts when "
+                "the PR was opened or marked ready, if that was later. {shown(timed)} "
                 f"must pass before a merge. That is the median across {outside.get('prs')} "
                 f"merged PRs (90th percentile {_clock(_num(outside.get('p90_s')) or 0.0)}); the "
                 f"last to pass is usually `{_clean_label(str(outside.get('usually_last')))}`. It "
@@ -18148,8 +18154,9 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
     # everything below as the PR-floor, so it must be read before the bottom line.
     _shown_wait = (_makespan_p50 if _chain_diverges else
                    _chain_total if chain_active else floor_p50) or 0.0
-    _outside, _outside_leads = _outside_required_lines(doc, cp, max(
-        _shown_wait, _num(_as_dict(cp.get("commit_wall_clock")).get("p50_s")) or 0.0))
+    # Both waits run from the first job's start. The commit clock starts earlier, at
+    # workflow creation, so comparing against it would hide a later check behind a queue.
+    _outside, _outside_leads = _outside_required_lines(doc, cp, _shown_wait)
     _floor_banner = _pr_floor_fallback_banner(doc, cp)
     if _outside_leads:  # the checks timed above finish later, so this work does not set the wait
         _floor_banner = [ln.replace(" — the work that sets the developer's merge wait — ",

@@ -767,3 +767,33 @@ def test_a_rarely_seen_check_does_not_hide_the_time_of_the_others():
     prs.append(_merged_with_statuses(_status('e2e', 2440), _status('rare', 3000)))
     outside = _collect(prs, None, ['e2e', 'rare'])['outside_actions']
     assert (outside['names'], outside['rare'], outside['median_s']) == (['e2e'], ['rare'], 2340)
+
+
+def test_statuses_are_timed_when_the_job_lists_are_cut_off_by_the_page_size():
+    prs = [_merged_with_statuses(_status('e2e', 2440)) for _ in range(10)]
+    for p in prs:
+        suites = p['commits']['nodes'][-1]['commit']['checkSuites']
+        suites['pageInfo']['hasNextPage'] = True
+        suites['nodes'][0]['checkRuns']['pageInfo']['hasNextPage'] = True
+        p['commits']['pageInfo']['hasNextPage'] = True
+    assert _collect(prs, None, ['e2e'])['outside_actions']['median_s'] == 2340
+
+
+def test_a_queue_before_the_first_job_does_not_hide_a_later_check():
+    import blocking_path
+    doc = _outside_doc(2340)
+    doc['pr_critical_path']['commit_wall_clock'] = dict(p50_s=3000)
+    assert 'not GitHub Actions jobs last passed 39m 00s' in blocking_path.render(doc)
+
+
+def test_the_verifier_requires_the_untimed_warning(tmp_path):
+    import json
+    import blocking_path
+    doc = _outside_doc(None)
+    report = blocking_path.render(doc)
+    path = tmp_path / 'f.json'
+    path.write_text(json.dumps(doc))
+    vr = _verify()
+    assert vr.check_pr_lifecycle_block(report, path).ok
+    assert not vr.check_pr_lifecycle_block(
+        report.replace('The merge wait can be longer', ''), path).ok
