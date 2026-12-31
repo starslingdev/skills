@@ -114,6 +114,7 @@ def test_the_openai_package_never_mentions_the_skill_it_leaves_out(source):
     "It costs $0.008 a minute on StarSling.",
     'f"on StarSling for ${rate}"',
     "facts['usd_per_minute']",
+    '"arch": "x64", "price_per_min_usd": 0.008},',
     "Create a StarSling account.",
     "Subscribe to StarSling.",
     "StarSling costs 0.8 cents a minute.",
