@@ -16649,6 +16649,28 @@ def check_opt13_build_in_script_provenance(findings_path: Path | None) -> Check:
     for finding in findings:
         fid = str(finding.get("id") or "OPT13")
         jobs = [str(job) for job in _as_list(finding.get("affected_jobs")) if str(job)]
+        if finding.get("fix_strategy") == "test-workspace-source":
+            proof = _as_dict(finding.get("opt13_workspace_source"))
+            workflow = finding.get("workflow_file")
+            matches = [entry for entry in entries if isinstance(entry, dict)
+                       and entry.get("workflow_file") == workflow and len(jobs) == 1
+                       and entry.get("job") == jobs[0]
+                       and entry.get("job_id") == proof.get("job_id")]
+            packages = _as_list(proof.get("packages"))
+            if (len(matches) != 1 or not proof
+                    or _as_dict(matches[0].get("opt13_workspace_source")) != proof
+                    or not proof.get("build_job") or not proof.get("build_step")
+                    or (_num(proof.get("build_s")) or 0) <= 0
+                    or proof.get("runner") not in {"vitest", "jest", "bun", "tsx"}
+                    or not packages or any(
+                        not all(_as_dict(row).get(key) for key in ("package", "test", "source"))
+                        for row in packages)):
+                failures.append(f"{fid} lacks matched workspace sources or a measured build")
+            if (finding.get("wall_clock_p50_s") is not None
+                    or finding.get("runner_min_saving") is not None
+                    or not finding.get("runner_min_unsized_reason")):
+                failures.append(f"{fid} credits an unbenchmarked workspace-source replacement")
+            continue
         workflow_build = _as_dict(finding.get("opt13_workflow_build"))
         if workflow_build:
             kind = workflow_build.get("kind")
