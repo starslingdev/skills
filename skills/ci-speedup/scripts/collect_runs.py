@@ -37440,7 +37440,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     import pr_lifecycle
     findings_doc["pr_lifecycle"] = pr_lifecycle.collect(
         getattr(client, "graphql", lambda query: None), repo,
-        sorted(required_checks.names) if required_checks is not None and required_checks.complete else None)
+        sorted(required_checks.names) if required_checks is not None and required_checks.complete else None,
+        known=sorted(required_checks.names) if required_checks is not None else ())
 
     # MEASURED CRITICAL PATH — collect a representative stretch of completed PR
     # commits. Run and job lists are the primary basis: unlike check-run reads they

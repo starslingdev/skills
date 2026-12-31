@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections import Counter
 from datetime import datetime
 from statistics import median
 
@@ -125,6 +126,48 @@ def _round_green_at(commit, names, estimate):
     return max(latest[n][0] for n in need)
 
 
+def _outside_actions(pr, names):
+    """Required checks on the merged head that no GitHub Actions job provides (commit
+    statuses, other apps' checks): {name: seconds from the head's first Actions job
+    starting to that check passing}, never counted from before the PR was open and ready
+    for review. None when the head's timing cannot be read."""
+    try:
+        head = pr['head']['nodes'][0]['commit']
+        merged = _time(pr['mergedAt'])
+        suites = next(row['commit'] for row in _nodes(pr['commits'], 'commits')
+                      if row['commit']['oid'] == head['oid'])['checkSuites']
+        jobs = [run for suite in _nodes(suites, 'checkSuites')
+                for run in _nodes(suite['checkRuns'], 'checkRuns')]
+        ready = [_time(e['createdAt']) for e in _nodes(pr['timelineItems'], 'timelineItems')
+                 if e['__typename'] == 'ReadyForReviewEvent']
+        start = max([min(_time(run['startedAt']) for run in jobs), _time(pr['createdAt']), *ready])
+        contexts = [dict(c, __typename='StatusContext')
+                    for c in (head.get('status') or {}).get('contexts') or []]
+        latest = _latest(_rollup_entries(
+            contexts + ((head['statusCheckRollup'] or {}).get('contexts') or {}).get('nodes', [])))
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, StopIteration):
+        return None
+    outside = set(names) - {run.get('name') for run in jobs}
+    return {n: max(0.0, latest[n][0] - start) for n in sorted(outside & set(latest))
+            if latest[n][1] and latest[n][0] <= merged}
+
+
+def _outside_summary(waits):
+    """When the last required check outside Actions passed, over the PRs that carried
+    every such check; None below the block's own minimum sample. A check seen on fewer
+    PRs than that is only named (`rare`), so it cannot hide the time of the others."""
+    seen = Counter(name for row in waits for name in row)
+    names = sorted(n for n, prs in seen.items() if prs >= MIN_MEASURED)
+    full = [{n: row[n] for n in names} for row in waits if names and set(names) <= set(row)]
+    if len(full) < MIN_MEASURED:
+        return None
+    last = sorted(max(row.values()) for row in full)
+    rare = sorted(set(seen) - set(names))
+    return dict(names=names, **(dict(rare=rare) if rare else {}), prs=len(full), median_s=median(last),
+                p90_s=last[math.ceil(.9 * len(last)) - 1],
+                usually_last=max(names, key=lambda n: sum(row[n] == max(row.values()) for row in full)))
+
+
 def measure_pr(pr, required):
     """`required` is the repo's required-check names, or empty/None when they are not
     readable: then every check on the merged head stands in for them (an estimate)."""
@@ -213,7 +256,7 @@ def _query(repo, cursor):
             pageInfo {hasNextPage} nodes { __typename
               ... on ReadyForReviewEvent { createdAt } ... on ConvertToDraftEvent { createdAt } }
           }
-          head: commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { pageInfo {hasNextPage} nodes { __typename
+          head: commits(last: 1) { nodes { commit { oid status { contexts { context state createdAt } } statusCheckRollup { contexts(first: 100) { pageInfo {hasNextPage} nodes { __typename
             ... on CheckRun { name completedAt conclusion } ... on StatusContext { context state createdAt } } } } } } }
           commits(first: 30) { pageInfo {hasNextPage} nodes { commit {
             oid committedDate checkSuites(first: 10, filterBy: {appId: 15368}) { pageInfo {hasNextPage} nodes {
@@ -235,14 +278,15 @@ def _excluded_text(excluded):
     return ', '.join(f'{n} {reason}' for reason, n in sorted(excluded.items(), key=lambda kv: (-kv[1], kv[0])))
 
 
-def collect(query, repo, required):
+def collect(query, repo, required, known=()):
     """At most four queries, no nested pagination. A failed or malformed page refuses
     the whole block; a PR whose own history cannot be read completely is left out and
     counted, and too few measurable PRs refuses the block. Without readable required
     checks the block is an estimate from every check on each merged head; `basis`
-    records which one was used."""
+    records which one was used. `known` is every required-check name that was read, even
+    when others were not; those outside GitHub Actions are timed in `outside_actions`."""
     basis = BASIS_REQUIRED if required else BASIS_ALL_FINAL
-    rows, cursor, excluded, sampled = [], None, {}, 0
+    rows, waits, cursor, excluded, sampled = [], [], None, {}, 0
     for page in range(1,5):
         try:
             data = query(_query(repo,cursor))
@@ -256,6 +300,9 @@ def collect(query, repo, required):
                 if not isinstance(p, dict):
                     raise TypeError('malformed PR node')
                 sampled += 1
+                wait = _outside_actions(p, known or required or ())
+                if wait is not None:
+                    waits.append(wait)
                 try:
                     rows.append(measure_pr(p,required))
                 except ValueError as exc:
@@ -271,8 +318,10 @@ def collect(query, repo, required):
             return dict(status='not measured',reason=reason,queries=page)
     if not sampled:
         return dict(status='not measured',reason='no merged PRs',queries=page)
+    outside = _outside_summary(waits)
+    extra = dict(outside_actions=outside) if outside else {}
     if len(rows) < MIN_MEASURED:
-        return dict(status='not measured',queries=page,
+        return dict(status='not measured',queries=page,**extra,
                     reason=f'only {len(rows)} of {sampled} merged PRs could be measured ({_excluded_text(excluded)})')
     shares={}
     for key in rows[0]:
@@ -280,7 +329,7 @@ def collect(query, repo, required):
         shares[key]=dict(median=median(values),p90=values[math.ceil(.9*len(values))-1])
     return dict(status='measured',sample_size=len(rows),sampled=sampled,excluded=excluded,shares=shares,queries=page,
                 sample_order='most recently updated merged PRs',basis=basis,
-                required_checks=list(required) if required else None)
+                required_checks=list(required) if required else None,**extra)
 
 
 def render(data):

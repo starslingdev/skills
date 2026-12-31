@@ -379,12 +379,12 @@ def test_collect_dispatches_lifecycle_and_report_discloses_it(monkeypatch):
     fake=importlib.util.module_from_spec(spec);sys.modules[spec.name]=fake;spec.loader.exec_module(fake)
     monkeypatch.setattr(cr,'GhClient',fake._TwoWorkflowClient)
     calls=[]
-    def collect(*args):
-        calls.append(args)
+    def collect(*args, **kwargs):
+        calls.append((args, kwargs))
         return dict(status='not measured',reason='query 1 failed')
     monkeypatch.setattr(m,'collect',collect)
     doc=cr.collect(fake._doc(),'o/r',max_runs=8,shallow_runs=8)
-    assert len(calls)==1 and doc['pr_lifecycle']['reason']=='query 1 failed'
+    assert len(calls)==1 and 'known' in calls[0][1] and doc['pr_lifecycle']['reason']=='query 1 failed'
     import blocking_path
     assert 'not measured: query 1 failed' in blocking_path.render(doc)
 
@@ -643,3 +643,127 @@ def test_verify_report_rejects_a_missing_basis_and_a_label_on_a_not_measured_blo
     assert not vr.check_pr_lifecycle_block(_block(None), _findings(tmp_path, None)).ok
     not_measured = "**Where your PRs' time goes**\n\n" + ESTIMATE + "\nnot measured: query 1 failed\n"
     assert not vr.check_pr_lifecycle_block(not_measured).ok
+
+
+# --- required checks that no GitHub Actions job provides ---
+
+def _status(name, at, state='SUCCESS'):
+    return dict(context=name, createdAt=ts(at), state=state)
+
+
+def _merged_with_statuses(*statuses, merge=5000):
+    p = rounds([('b', 0, [check(100, 665)])], merge)
+    p['head']['nodes'][0]['commit']['status'] = dict(contexts=list(statuses))
+    return p
+
+
+def _collect(prs, required, known):
+    page = connection(prs)
+    return module().collect(
+        lambda _q: dict(data=dict(repository=dict(pullRequests=page))), 'o/r', required, known=known)
+
+
+def test_required_statuses_outside_actions_are_timed_even_with_partly_unreadable_rules():
+    """A 9m job, and required e2e statuses that pass at about 39m."""
+    prs = [_merged_with_statuses(_status('enterprise', 1300), _status('e2e', 2440 + i))
+           for i in range(10)]
+    data = _collect(prs, None, ['test', 'enterprise', 'e2e'])
+    assert data['outside_actions'] == dict(
+        names=['e2e', 'enterprise'], prs=10, median_s=2344.5, p90_s=2348.0, usually_last='e2e')
+
+
+@pytest.mark.parametrize('prs', [
+    [_merged_with_statuses(_status('e2e', 2440)) for _ in range(9)],
+    [_merged_with_statuses(_status('e2e', 2440, 'PENDING')) for _ in range(10)],
+    [_merged_with_statuses(_status('e2e', 6000)) for _ in range(10)],  # only after the merge
+    [_merged_with_statuses() for _ in range(10)],
+])
+def test_an_unproved_outside_wait_is_not_stated(prs):
+    assert 'outside_actions' not in _collect(prs, None, ['test', 'e2e'])
+
+
+def test_a_required_actions_job_is_never_called_outside_actions():
+    assert 'outside_actions' not in _collect([_merged_with_statuses() for _ in range(10)], ['test'], ['test'])
+
+
+def _outside_doc(median_s):
+    import test_blocking_path as tbp
+    doc = tbp._doc_one_pole()
+    doc['pr_critical_path']['required_checks_unobservable'] = ['e2e']
+    if median_s:
+        doc['pr_lifecycle'] = dict(status='not measured', reason='x', outside_actions=dict(
+            names=['e2e'], prs=12, median_s=median_s, p90_s=median_s + 60, usually_last='e2e'))
+    return doc
+
+
+def test_the_report_leads_with_a_longer_outside_wait_and_the_verifier_requires_it(tmp_path):
+    import json
+    import blocking_path
+    vr = _verify()
+    doc = _outside_doc(23400)
+    report = blocking_path.render(doc)
+    lead = 'Required checks that are not GitHub Actions jobs last passed 390m 00s after the final'
+    assert report.index(lead) < report.index('**Bottom line.**')
+    path = tmp_path / 'f.json'
+    path.write_text(json.dumps(doc))
+    assert vr.check_pr_lifecycle_block(report, path).ok
+    assert not vr.check_pr_lifecycle_block(report.replace(lead, ''), path).ok
+    for unsupported in (1, None):
+        doc['pr_lifecycle']['outside_actions']['median_s'] = unsupported
+        path.write_text(json.dumps(doc))
+        assert not vr.check_pr_lifecycle_block(report, path).ok
+
+
+def test_an_untimed_outside_check_says_the_wait_can_be_longer_and_a_short_one_is_quiet():
+    import blocking_path
+    assert 'The merge wait can be longer than this report' in blocking_path.render(_outside_doc(None))
+    quiet = blocking_path.render(_outside_doc(1))
+    assert 'Required checks that are not GitHub Actions jobs' not in quiet
+    assert 'can be longer than' not in quiet
+    assert 'The merge wait can be longer' not in quiet
+
+
+def test_an_untimed_check_is_named_beside_the_timed_ones():
+    import blocking_path
+    doc = _outside_doc(23400)
+    doc['pr_critical_path'].update(required_checks_unobservable=['e2e', 'cla'],
+                                   required_checks_repo_published=['all-ci'])
+    assert 'Not timed: `cla`, `all-ci`.' in blocking_path.render(doc)
+    doc['pr_lifecycle']['outside_actions']['median_s'] = 1
+    quiet = blocking_path.render(doc)
+    assert '`cla`, `all-ci` must pass before a merge, but are not among the GitHub Actions' in quiet
+
+
+def test_an_outside_wait_never_starts_before_the_pr_was_open_and_ready():
+    prs = [_merged_with_statuses(_status('e2e', 2440)) for _ in range(10)]
+    for p in prs:
+        p['createdAt'] = ts(1000)
+    assert _collect(prs, None, ['e2e'])['outside_actions']['median_s'] == 1440
+    for p in prs:
+        p['timelineItems']['nodes'].append(
+            dict(__typename='ReadyForReviewEvent', createdAt=ts(2000)))
+    assert _collect(prs, None, ['e2e'])['outside_actions']['median_s'] == 440
+
+
+def test_only_a_clearly_later_outside_wait_leads(tmp_path):
+    import json
+    import blocking_path
+    vr = _verify()
+    wait, _ = vr._vr_headline_merge_dur_s(blocking_path.render(_outside_doc(None)), None)
+    gap = max(60, wait * .1)
+    for median_s, leads in ((wait + gap - 5, False), (wait + gap + 5, True)):
+        doc = _outside_doc(median_s)
+        doc['pr_critical_path']['gate_kind'] = 'pr_floor_fallback'
+        report = blocking_path.render(doc)
+        assert ('not GitHub Actions jobs last passed' in report) is leads
+        assert ("the work that sets the developer's merge" in report) is not leads
+        path = tmp_path / 'f.json'
+        path.write_text(json.dumps(doc))
+        assert vr.check_pr_lifecycle_block(report, path).ok
+
+
+def test_a_rarely_seen_check_does_not_hide_the_time_of_the_others():
+    prs = [_merged_with_statuses(_status('e2e', 2440)) for _ in range(9)]
+    prs.append(_merged_with_statuses(_status('e2e', 2440), _status('rare', 3000)))
+    outside = _collect(prs, None, ['e2e', 'rare'])['outside_actions']
+    assert (outside['names'], outside['rare'], outside['median_s']) == (['e2e'], ['rare'], 2340)
