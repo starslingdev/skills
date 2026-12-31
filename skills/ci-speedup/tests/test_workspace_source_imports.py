@@ -142,7 +142,8 @@ def test_verifier_rejects_a_claimed_saving_until_the_source_path_is_benchmarked(
      ["PASS tests/core.test.ts", "Test Suites: 1 passed, 1 total"],
      {"jest.config.js": "module.exports = {preset: 'ts-jest'};"}),
     ("pnpm exec tsx --test tests/core.test.ts",
-     ["TAP version 13", "ok 1 - answer", "1..1", "# pass 1", "# fail 0"], {}),
+     ["TAP version 13", "ok 1 - answer", "1..1", "# pass 1", "# fail 0"],
+     {"tsconfig.json": '{"compilerOptions":{"strict":true,"paths":{}}}'}),
 ])
 def test_source_capable_runner_must_show_the_test_it_ran(tmp_path, monkeypatch, command, output, extras):
     findings, _ = _run(tmp_path, monkeypatch, command=command, output=output, extras=extras)
@@ -232,3 +233,20 @@ def test_a_recursive_build_must_include_a_task_for_the_imported_package(tmp_path
         }),
     })
     assert not findings, "the imported package has no build task in the measured workspace"
+
+
+@pytest.mark.parametrize("config", [
+    {"compilerOptions": {"paths": {"@fixture/core": ["./packages/core/src/index.ts"]}}},
+    {"extends": "./config/tsconfig.json"},
+])
+def test_tsx_does_not_guess_through_direct_or_inherited_path_aliases(tmp_path, monkeypatch, config):
+    findings, _ = _run(
+        tmp_path, monkeypatch, command="pnpm exec tsx --test tests/core.test.ts",
+        output=["TAP version 13", "ok 1 - answer", "1..1", "# pass 1", "# fail 0"],
+        extras={"tsconfig.json": json.dumps(config),
+                "config/tsconfig.json": json.dumps(
+                    {"compilerOptions": {"paths": {
+                        "@fixture/core": ["../packages/core/src/index.ts"],
+                    }}})},
+    )
+    assert not findings, "tsx can already resolve the workspace package through its TypeScript config"

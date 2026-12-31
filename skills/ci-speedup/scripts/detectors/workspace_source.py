@@ -169,9 +169,30 @@ def _declared_command(spec: dict, logged: str) -> str | None:
     return matches[0] if len(matches) == 1 else None
 
 
+def _tsx_resolution_is_default(root: Path, cwd: Path) -> bool:
+    from scan import _tal_parse_obj_text
+
+    for directory in (cwd, *cwd.parents):
+        if not directory.is_relative_to(root):
+            break
+        path = directory / "tsconfig.json"
+        if not path.exists() and not path.is_symlink():
+            continue
+        text = _read(root, path)
+        config = _tal_parse_obj_text(text) if text else None
+        if not isinstance(config, dict) or "extends" in config:
+            return False
+        options = config.get("compilerOptions", {})
+        if not isinstance(options, dict) or "baseUrl" in options:
+            return False
+        paths = options.get("paths", {})
+        return isinstance(paths, dict) and not paths
+    return True
+
+
 def _runner_is_source_capable(root: Path, cwd: Path, runner: str) -> bool:
     if runner == "tsx":
-        return True
+        return _tsx_resolution_is_default(root, cwd)
     texts = []
     for directory in {root, cwd}:
         for config in ("vitest.config", "vite.config", "jest.config", "bunfig"):
