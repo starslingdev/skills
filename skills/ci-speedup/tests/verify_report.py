@@ -2966,6 +2966,35 @@ def _lifecycle_basis_violation(block: str, findings_path: Path | str | None) -> 
     return None
 
 
+def _outside_wait_violation(report: str, findings_path: Path | str | None) -> str | None:
+    """Required checks that are not GitHub Actions jobs and pass clearly later than every
+    rendered wait (60s and 10%) must lead the report, and may not lead it otherwise."""
+    doc, err = _load_findings_doc(Path(findings_path)) if findings_path else ({}, "no findings")
+    outside = _as_dict(_as_dict(doc.get("pr_lifecycle")).get("outside_actions")) if not err else {}
+    median_s = _num(outside.get("median_s"))
+    lead = "Required checks that are not GitHub Actions jobs last passed "
+    if median_s is None and lead in report and not err:
+        return "the report leads with checks outside GitHub Actions that were not timed"
+    wait, _ = _vr_headline_merge_dur_s(report, None)
+    if wait is None:
+        return None
+    cp = _as_dict(doc.get("pr_critical_path"))
+    untimed = {str(n) for key in ("required_checks_unobservable", "required_checks_repo_published")
+               for n in cp.get(key) or []} - set(outside.get("names") or [])
+    if untimed and not ("The merge wait can be longer than this report's figures" in report
+                        or "Not timed: " in report):
+        return "required checks that could not be timed are not named: " + ", ".join(sorted(untimed))
+    if median_s is None:
+        return None
+    over = median_s - wait - max(60.0, 0.1 * wait)
+    want = f"{lead}{_fmt_clock(median_s)} "
+    if over > 2 and not 0 <= report.find(want) < report.find("**Bottom line.**"):
+        return f"{want.strip()!r} is missing above the Bottom line"
+    if over < -2 and lead in report:
+        return "the report leads with checks outside GitHub Actions that do not outlast its wait"
+    return None
+
+
 def check_pr_lifecycle_block(report: str, findings_path: Path | str | None = None) -> Check:
     """The PR lifecycle block either says why it is not measured, or shows shares that
     are internally consistent and a headline that matches its own thresholds (final-commit
@@ -2978,6 +3007,9 @@ def check_pr_lifecycle_block(report: str, findings_path: Path | str | None = Non
         return Check(name, True, "skipped - report predates the PR lifecycle block", skipped=True)
     if count > 1:
         return Check(name, False, f"lifecycle block rendered {count} times")
+    outside_bad = _outside_wait_violation(report, findings_path)
+    if outside_bad:
+        return Check(name, False, outside_bad)
     after = report.split(_LIFECYCLE_TITLE, 1)[1]
     end = "Overlapping checks count once."
     # A measured block ends with its footnote; the not-measured form is one line.

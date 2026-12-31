@@ -4539,6 +4539,11 @@ required checks missing or not green on the merged head, a malformed timestamp)
 is left out and counted by reason; the block shows "Measured N of M" and is
 `not measured` when fewer than 10 PRs remain.
 
+`outside_actions` times required checks that are not GitHub Actions jobs on the merged
+head, from its first job's start (or the PR being opened or marked ready, if later). It
+needs 10 PRs carrying every such check. The report leads with it when it passes later than
+the Actions wait by at least 60 seconds and 10%.
+
 CI running is the union of all GitHub Actions job attempts, clipped to PR life;
 skipped jobs, which GitHub stamps as ending just before they start, count as zero.
 The merged head's `statusCheckRollup` (every app's latest checks plus commit
