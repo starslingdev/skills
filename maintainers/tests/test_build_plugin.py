@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import hashlib
 import json
+import os
 import struct
 import subprocess
 import sys
@@ -24,12 +25,23 @@ finally:
 ov = bp.openai_version
 
 
-@pytest.fixture(scope="module")
-def source() -> dict[str, bytes]:
-    """What is staged, which is HEAD in CI and the pending commit in a pre-commit hook."""
-    staged = subprocess.run(["git", "-C", str(_REPO), "write-tree"], check=True,
+def _staged_source(repo: Path, index_copy: Path) -> dict[str, bytes]:
+    git = ["git", "-C", str(repo)]
+    index = subprocess.run([*git, "rev-parse", "--git-path", "index"], check=True,
+                           capture_output=True, text=True).stdout.strip()
+    index_copy.write_bytes((repo / index).read_bytes())
+    # write-tree refreshes the index cache. Each worker uses its own copy so
+    # parallel tests and the user's Git operations never contend for its lock.
+    env = {**os.environ, "GIT_INDEX_FILE": str(index_copy)}
+    staged = subprocess.run([*git, "write-tree"], check=True, env=env,
                             capture_output=True, text=True).stdout.strip()
-    return bp.read_commit(staged)
+    return bp.read_commit(staged, repo)
+
+
+@pytest.fixture(scope="module")
+def source(tmp_path_factory) -> dict[str, bytes]:
+    """What is staged, which is HEAD in CI and the pending commit in a pre-commit hook."""
+    return _staged_source(_REPO, tmp_path_factory.mktemp("plugin-index") / "index")
 
 
 def _edit(source: dict[str, bytes], file: str, changes: dict) -> dict[str, bytes]:
@@ -406,3 +418,18 @@ def test_the_release_records_the_commit_it_read_if_head_moves(small_repo, monkey
     release = line.split(" -> commit ", 1)[1]
     assert _git(small_repo, "rev-parse", "HEAD") != original
     assert _git(small_repo, "show", "-s", "--format=%B", release).splitlines()[-1] == f"Built from {original}"
+
+
+
+def test_staged_source_reads_the_snapshot_with_the_live_index_locked(small_repo, tmp_path):
+    relative = bp.SOURCE + "LISTING.md"
+    listing = small_repo / relative
+    listing.write_bytes(b"staged listing")
+    _git(small_repo, "add", relative)
+    listing.write_bytes(b"unstaged listing")
+
+    index = small_repo / ".git" / "index"
+    original_index = index.read_bytes()
+    index.with_suffix(".lock").write_bytes(b"other Git operation")
+    assert _staged_source(small_repo, tmp_path / "copied-index")[relative] == b"staged listing"
+    assert index.read_bytes() == original_index
