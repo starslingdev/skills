@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import ast
+import io
 import json
 from collections.abc import Iterable
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from posixpath import normpath
 import re
+import tokenize
 from typing import Any
 
 from . import CollectedRuns, Pattern
@@ -36,6 +38,22 @@ _DUCKDB_STORAGE_OVERRIDE = re.compile(
     r"""\b(?:set|reset)\s+(?:(?:global|local)\s+)?extension_directory\b"""
     r"""|\bextension_directory\b['"]?\s*[:=]""", re.I,
 )  # report-defaults: internal
+
+
+def _has_storage_override(text: str, *, python: bool) -> bool:
+    if not _DUCKDB_STORAGE_OVERRIDE.search(text):
+        return False
+    if python:
+        try:
+            tokens = tokenize.generate_tokens(io.StringIO(text).readline)
+            code = tokenize.untokenize(token for token in tokens if token.type != tokenize.COMMENT)
+        except (SyntaxError, tokenize.TokenError):
+            return True  # A possible override in malformed source cannot be classified.
+    else:
+        from scan import _tal_strip_js_comments
+
+        code = _tal_strip_js_comments(text)
+    return bool(_DUCKDB_STORAGE_OVERRIDE.search(code))
 
 
 def _declared_host_home(job: dict) -> str | None:
@@ -230,7 +248,7 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
                     text = _read(root, path)
                     if not text:
                         continue
-                    custom_duckdb_storage |= bool(_DUCKDB_STORAGE_OVERRIDE.search(text))
+                    custom_duckdb_storage |= _has_storage_override(text, python=python)
                     assets = (
                         {(_DUCKDB_FOLDER, extension, line)
                          for extension, line in _python_extensions(text)}

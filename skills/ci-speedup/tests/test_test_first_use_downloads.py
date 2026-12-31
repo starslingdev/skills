@@ -194,3 +194,16 @@ def test_confirmed_later_download_replaces_the_source_only_lead(tmp_path, monkey
     assert len(matching) == 1
     assert "test step logged a download failure" in matching[0]["evidence"], "choose the later runtime proof"
     assert "no captured download or download failure for it" not in report
+
+
+@pytest.mark.parametrize("source,command,file", [
+    ("# SET extension_directory changes where extensions are stored.\n" + _SOURCE,
+     "pytest -q", "tests/test_remote.py"),
+    ("// SET extension_directory changes where extensions are stored.\n" + _JS_DUCKDB,
+     "pnpm vitest run", "tests/remote.test.ts"),
+])
+def test_comments_do_not_hide_a_real_download(tmp_path, monkeypatch, source, command, file):
+    findings, report = _run(tmp_path, monkeypatch, _TIMEOUT, source=source,
+                            command=command, file=file)
+    assert len(findings) == 1, "a comment about storage must not hide an observed download"
+    assert "download failure" in report
