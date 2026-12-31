@@ -6025,13 +6025,13 @@ def check_headline_chain_matches_stamp(report: str, findings_path: Path | None,
 # otherwise only surface via dogfood: a rendered total below a member it sums (issue #22), a headline
 # wait above the measured wall (issue #24), or a saving above the compute it claims to cut.
 
-def _vr_chain_makespan_p50(cp: dict) -> float | None:
+def _vr_chain_makespan_p50(cp: dict, key: str = "makespan_s") -> float | None:
     """The measured makespan p50 re-derived from `chain_facts[].makespan_s` (median) — mirrors
     `collect_runs._chain_summary`'s `makespan_p50_s`. Re-derived from the FACTS, never read from
     `chain_summary` (the renderer's own input must not vouch for a bound taken against it). None when
     no fact carries a numeric makespan (a legacy pre-makespan artifact)."""
-    vals = sorted(float(f.get("makespan_s")) for f in _as_list(cp.get("chain_facts"))
-                  if isinstance(f, dict) and isinstance(f.get("makespan_s"), (int, float)))
+    vals = sorted(float(f.get(key)) for f in _as_list(cp.get("chain_facts"))
+                  if isinstance(f, dict) and isinstance(f.get(key), (int, float)))
     if not vals:
         return None
     mid = len(vals) // 2
@@ -6190,7 +6190,8 @@ def check_headline_wait_is_divergence_correct(report: str, findings_path: Path |
     `chain_facts[].makespan_s`), the chain p50 (median `chain_s`) and the clamped chain wait from the
     FACTS (never from `chain_summary`, the renderer's input), and FAILs when the rendered typical-PR
     wait understates the makespan while the facts say the wall is materially bigger. Without a
-    >=2-member modal chain the same threshold applies to the slowest single check's time. SKIPs when
+    >=2-member modal chain the same threshold applies against the time checks were running (median
+    `chain_facts[].busy_s`), which leaves out idle gaps. SKIPs when
     there is no stamped makespan, the divergence is within threshold (the
     honest chain-sum lead), or no "typical PR waits" figure is rendered. Standalone; keys on
     `pr_critical_path.chain_facts` + `checks[]` and the rendered bottom line."""
@@ -6211,20 +6212,20 @@ def check_headline_wait_is_divergence_correct(report: str, findings_path: Path |
     m = re.search(r"A typical PR waits \*\*~?\s*([0-9hms  :]+?)\*\*", bl)
     wait_s = _parse_clock_to_s(m.group(1)) if m else None
     if len(modal) < 2:
-        # No common chain: the headline may name one check's time only while that is close to the
-        # wall. Needs per-PR populations, as the renderer does; without them no wall is claimed.
-        if wait_s is None or not _vr_gate_counts(cp)[1]:
-            return Check(name, True, "no >=2-member modal chain, and no rendered wait or per-PR "
-                         "populations to compare with the wall", skipped=True)
-        if wait_s + 2.0 < makespan * (1.0 - _VR_CHAIN_DIVERGENCE_PCT / 100.0):
+        busy = _vr_chain_makespan_p50(cp, "busy_s")
+        # No common chain: the headline may be one check's time only while that is close to the
+        # time checks were running. Re-derived from the facts, as above.
+        if wait_s is None or not busy:
+            return Check(name, True, "no >=2-member modal chain, and no rendered wait or stamped "
+                         "running time to compare", skipped=True)
+        if wait_s + 2.0 < busy * (1.0 - _VR_CHAIN_DIVERGENCE_PCT / 100.0):
             return Check(name, False,
-                         f"the headline says a typical PR waits {_fmt_clock(wait_s)}, one check's "
-                         f"time, but the measured makespan p50 is {_fmt_clock(makespan)} — checks "
-                         "that start later are left out; the headline must lead with the observed "
-                         "wall")
+                         f"the headline says a typical PR waits {_fmt_clock(wait_s)}, but checks "
+                         f"are running for {_fmt_clock(busy)} (p50) — one check's time leaves out "
+                         "the checks that run before or after it")
         return Check(name, True, f"no >=2-member modal chain; the headline wait "
-                     f"{_fmt_clock(wait_s)} is within {_VR_CHAIN_DIVERGENCE_PCT:.0f}% of the "
-                     f"makespan {_fmt_clock(makespan)}")
+                     f"{_fmt_clock(wait_s)} covers the {_fmt_clock(busy)} checks are running, "
+                     f"within {_VR_CHAIN_DIVERGENCE_PCT:.0f}%")
     # Re-derive the chain p50 (median chain_s) and the clamped chain wait — the SAME clamp the
     # renderer applies (sum floored to the largest modal member p50, capped at the makespan).
     spans = sorted(float(f.get("chain_s") or 0.0) for f in _as_list(cp.get("chain_facts"))

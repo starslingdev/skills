@@ -2680,6 +2680,7 @@ def _chain_summary(chain_facts: "list[dict[str, Any]]") -> "dict[str, Any] | Non
     makespans = [float(cf["makespan_s"]) for cf in chain_facts
                  if cf.get("makespan_s") is not None]
     makespan_p50 = round(statistics.median(makespans), 3) if makespans else None
+    busy = [float(cf["busy_s"]) for cf in chain_facts if cf.get("busy_s") is not None]
     chain_p50 = round(statistics.median(
         [float(cf.get("chain_s") or 0.0) for cf in chain_facts]), 3)
     divergence = (round((chain_p50 - makespan_p50) / makespan_p50 * 100.0, 2)
@@ -2698,6 +2699,7 @@ def _chain_summary(chain_facts: "list[dict[str, Any]]") -> "dict[str, Any] | Non
         "chain_win_p50_s": round(statistics.median(
             [float(cf.get("chain_win_s") or 0.0) for cf in chain_facts]), 3),
         "makespan_p50_s": makespan_p50,
+        **({"busy_p50_s": round(statistics.median(busy), 3)} if busy else {}),
         "divergence_pct": divergence,
     }
 
@@ -2732,10 +2734,12 @@ def _stamp_chain_facts(
         intervals = {n: iv for n, iv in (sha_intervals.get(sha) or {}).items()
                      if n in spine_checks}
         ms = _pr_makespan(intervals, caps)
+        busy = _pr_busy(intervals, caps)
         out.append({
             "sha": sha,
             **cf,
             "makespan_s": ms,
+            **({"busy_s": busy} if busy is not None else {}),
             # The basis describes a measurement — never stamped for one that
             # doesn't exist (makespan None when no interval survived).
             **({"makespan_basis":
@@ -2753,8 +2757,32 @@ def _pr_makespan(intervals: "dict[str, tuple[str, str]]",
     arithmetic is banned here: a re-run hours later inflates a check-run span
     in exactly the way the caps exist to defeat (the collector body records an
     80s job whose check-run read 1871s)."""
-    starts: list[float] = []
-    ends: list[float] = []
+    spans = _capped_spans(intervals, caps)
+    if not spans:
+        return None
+    return round(max(e for _s, e in spans) - min(s for s, _e in spans), 3)
+
+
+def _pr_busy(intervals: "dict[str, tuple[str, str]]",
+             caps: dict[str, float]) -> "float | None":
+    """Seconds during which at least one of the PR's checks was running, over the same capped
+    intervals as `_pr_makespan`. Overlap counts once and idle gaps count zero, so a re-run, a
+    labelled check or a merge-queue run hours later adds only its own time, where the makespan
+    adds the hours between. Never above the makespan, never below the longest check."""
+    spans = sorted(_capped_spans(intervals, caps))
+    if not spans:
+        return None
+    busy, reach = 0.0, spans[0][0]
+    for s, e in spans:
+        busy += max(e - max(s, reach), 0.0)
+        reach = max(reach, e)
+    return round(busy, 3)
+
+
+def _capped_spans(intervals: "dict[str, tuple[str, str]]",
+                  caps: dict[str, float]) -> "list[tuple[float, float]]":
+    """Each check's (start, end) in epoch seconds, the end clamped to the check's cap."""
+    spans: list[tuple[float, float]] = []
     for name, (start, end) in intervals.items():
         a, b = _parse_dt(start), _parse_dt(end)
         if not (a and b):
@@ -2765,11 +2793,8 @@ def _pr_makespan(intervals: "dict[str, tuple[str, str]]",
         if cap is not None:
             e = min(e, s + float(cap))
         if e > s:
-            starts.append(s)
-            ends.append(e)
-    if not starts:
-        return None
-    return round(max(ends) - min(starts), 3)
+            spans.append((s, e))
+    return spans
 
 
 def _commit_queue_work_split(commit_fact: dict[str, Any]) -> dict[str, float]:

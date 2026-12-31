@@ -128,8 +128,8 @@ sizing anything.
 > sum and the observed wall disagree beyond tolerance (both signs are
 > possible: queue gaps push the wall above the sum; re-run-inflated member
 > spans push the sum above the wall). With no such chain, the headline names the
-> slowest single check, and leads with the measured makespan once that is more
-> than 25% longer. `verify_report`'s
+> slowest single check, and leads with the time checks were running (overlaps
+> counted once, idle gaps left out) once that is more than 25% longer. `verify_report`'s
 > `check_headline_chain_matches_stamp` re-derives all of it from the
 > stamped facts.
 

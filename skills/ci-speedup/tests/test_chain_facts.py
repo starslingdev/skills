@@ -259,6 +259,20 @@ def test_makespan_empty_is_none():
     assert cr._pr_makespan({}, {}) is None
 
 
+def test_running_time_leaves_out_idle_gaps_and_counts_overlap_once():
+    day1, day2 = "2026-01-01T00:", "2026-01-02T00:"
+    intervals = {
+        "build": (day1 + "00:00Z", day1 + "05:00Z"),
+        "lint": (day1 + "01:00Z", day1 + "02:00Z"),     # inside build
+        "test": (day1 + "04:00Z", day1 + "10:00Z"),     # overlaps build by a minute
+        "e2e": (day2 + "00:00Z", day2 + "20:00Z"),      # merge queue, a day later
+    }
+    assert cr._pr_makespan(intervals, {}) == 87_600.0
+    assert cr._pr_busy(intervals, {}) == 1_800.0
+    assert cr._pr_busy(intervals, {"e2e": 600.0}) == 1_200.0
+    assert cr._pr_busy({}, {}) is None
+
+
 # --- ENG-1 PR-N2: runner-up path + chain summary (contract-first) --------------
 # N2's headline win derives from "a member's own span, bounded by the
 # next-longest competing path" — that bound is `runner_up_s`, the second-best
