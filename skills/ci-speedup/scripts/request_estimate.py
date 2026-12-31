@@ -31,6 +31,7 @@ from typing import Callable
 
 import collect_runs as cr
 from detectors import opt13_repeated_builds as _opt13
+from detectors import opt24_selection_sized_shards as _opt24
 from detectors import opt125_queue_tested_main_rerun as _opt125
 from detectors import opt131_pr_cache_uploads as _opt131
 from github_bulk_reads import BULK_BATCH_SIZE, MAX_BATCHES_PER_SURFACE
@@ -166,6 +167,7 @@ def _log_reads(f: Facts, every: bool) -> int:
     if f.with_logs:
         poles = cr._DRILL_DISTINCT_MATRICES
         total += poles * (1 + _MAGNITUDE_SAMPLE_MAX)     # drilled pole logs + spread
+        total += _opt24.MAX_SELECTOR_LOG_READS          # OPT24 selection-sized shards
         total += w * _CACHE_EVIDENCE_CAP                 # cache-finding evidence
         total += w * _opt13._OPT13_CACHE_PROOF_LOG_CAP  # OPT13 repeated-build cache proof
         total += _opt131.MAX_LOG_READS  # OPT131 PR upload scope

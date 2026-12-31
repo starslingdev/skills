@@ -3007,6 +3007,52 @@ Go has no native suite-shard flag. For one dominant package, first list its test
 
 When the existing runner is already saturated, extra shard jobs buy wall clock only by spending runner-minutes: every job repeats checkout, setup, and any in-step compile before its tests. Safe in-job workers come first because they can lower both wall clock and runner-minutes without adding that per-job tax.
 
+**Already sharded, but the selected file count changes:** A literal shard axis
+or a two-size matrix picked from literal lists can waste setup on light pull
+requests and under-shard heavy ones. This variant requires a changed-path
+selector feeding the test command, usable file counts from the selector's log,
+complete shard timings from the same workflow version and runner class, and
+at least four pull requests at one shard count. Read at most twelve distinct
+pull requests per candidate, spread across the retained runs, and at most
+24 new selector logs per audit. Reuse selector logs common to several jobs.
+The larger selection cohort
+must take at least twice as long on both the slowest shard and the sum of
+test-step durations. A selector that already produces the shard list stays
+quiet.
+
+Treat the measured setup time as an initial per-shard test payload target and
+divide it by the sampled test seconds per selected file. Replay
+`ceil(selected files / files per shard)` on the same pull requests with a cap of
+twice the largest observed shard count, subject to the platform's matrix limit.
+Subtract repeated setup on small runs and charge it on large runs. Withhold
+the recommendation if this replay saves no runner minutes. Report the estimate
+for that observed sample, leaving monthly runner-minute and merge-wait savings
+uncredited until the new plan runs on the same selections.
+
+Calibrate selected and full-suite runs separately, and pass
+`strategy.job-total` to the runner. Keep required check names stable through an
+`always()` summary before changing the matrix. That check must distinguish a
+successful selection of zero tests from a failed selector or absent shard, and
+reject failed or cancelled shards. Compare the exact selected files and
+full-suite fallback coverage, queue time, and total runner minutes before and
+after; keep the change only if it preserves coverage and does not increase
+total runner use.
+
+```json report-defaults-contract
+{
+  "selection-sized-shard-matrix": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt24_selection_sized_shards.py:_MIN_RUNS": 4,
+      "detectors/opt24_selection_sized_shards.py:_MAX_LOGS": 12,
+      "detectors/opt24_selection_sized_shards.py:MAX_SELECTOR_LOG_READS": 24,
+      "detectors/opt24_selection_sized_shards.py:_DURATION_RATIO": 2.0,
+      "detectors/opt24_selection_sized_shards.py:_MAX_GROWTH": 2
+    }
+  }
+}
+```
+
 **Partition-correctness caveat**: a sharded split is only as safe as its guards, and the failure mode is silent — everything stays green while coverage quietly drops. Whichever shape the fix takes (matrix job, in-job `parallel:` step group, or a hand-rolled background-process split), the agent's own tests must prove, not assume: (1) **the shards partition the input set exactly** — every item (page, test file, spec) is covered by exactly one shard across every valid shard count, not left out or doubled up by an off-by-one in the index math; (2) **the shard count is validated where it is read**, in every step that reads it — an empty, zero, or non-numeric count must fail the job loudly rather than silently running zero shards or one shard that claims the whole sweep; (3) **a documented rollback to a lower shard count (often 1) does not itself defeat the guard tests** — if the tests hardcode or derive their expectations from the *current* shard count instead of exercising the real script/workflow logic at an independent count, dialing the count down for an incident silently turns the new guard tests into no-ops at exactly the moment they're needed; and (4) **a result-collection step that merges per-shard verdicts keeps every failure**, not just the first or last one it sees. A split that passes functionally but fails any of these checks is a finding that found a problem, not a safe win — report it as unverified.
 
 ---

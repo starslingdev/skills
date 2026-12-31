@@ -12774,6 +12774,33 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
         return _opt82_prompt(title, members, url, locs)
     if pat == "OPT105":
         return _opt105_prompt(title, members, url, locs)
+    selection = [member for member in members if member.get("selection_sized_shards")]
+    if selection:
+        from detectors.opt24_selection_sized_shards import HANDOFF
+
+        selection_locs = "; ".join(_occ_loc(member, code=False) for member in selection[:8])
+        body = [
+            "ci-speedup measured the pattern below but does NOT prescribe the fix -",
+            "investigate it in the repo and apply a safe change.",
+            f"Where: {selection_locs}.",
+            _group_evidence(selection, compose=True),
+            *[member["size_note"] for member in selection[:8]],
+            "Interrogate the target file's history & intent before changing its checks.",
+            *HANDOFF,
+            f"Catalog context: {url}",
+            "",
+            *_NO_WEAKENING_LINES,
+            "",
+            *_VERIFICATION_BAR_LINES,
+        ]
+        adaptive = ["#### 🤖 Prompt for your coding agent", "", "```text",
+                    *[_fence_safe(line) for line in body], "```", ""]
+        other = [member for member in members if not member.get("selection_sized_shards")]
+        if not other:
+            return adaptive
+        return adaptive + _hygiene_prompt(
+            pat, str(other[0].get("title") or pat), other, url, wait=wait,
+            saves_wc=_group_saves_wall_clock(other), tier2=tier2, lead_job=lead_job)
     opt9_measure = [m for m in members if m.get("opt9_measure_before_after") is True]
     workflow_builds = [m for m in members if m.get("opt13_workflow_build")]
     prefer: dict[str, Any] | None = None
@@ -14597,7 +14624,7 @@ def _also_noticed_block(findings: list[dict[str, Any]],
         # records can drop or repeat tests, and its card carries the pin. An
         # OPT129 card carries the build context and any measured transfer.
         if (f.get("mutable_shard_timings_static") or f.get("opt17_health_interval")
-                or f.get("docker_build_context")):
+                or f.get("docker_build_context") or f.get("selection_sized_shards")):
             return False
         if str(f.get("pattern") or "") == "OPT32":
             measurement = f.get("path_filter_measurement")
@@ -14674,6 +14701,8 @@ def _also_noticed_block(findings: list[dict[str, Any]],
     # the card carries substance that a numeric ranking cannot represent.
     def _uncapped_group(group: tuple[str, list[dict[str, Any]]]) -> bool:
         pat, members = group
+        if any(m.get("selection_sized_shards") for m in members):
+            return True
         return any(m.get("non_pr_lane") is True
                    or m.get("opt17_health_interval")
                    or m.get("disposable_postgres")
@@ -14797,6 +14826,8 @@ def _also_noticed_block(findings: list[dict[str, Any]],
                 from runner_pricing import fork_compute_exposure_line
 
                 lines.append(fork_compute_exposure_line(member, doc))
+            if member.get("selection_sized_shards"):
+                lines.append("**Modeled shard setup:** " + _flatten_cell(member["size_note"]))
             schema = _as_dict(member.get("test_schema_build"))
             if schema.get("start_line") and schema.get("end_line"):
                 lines += ["", "**Schema-build boundaries (captured log):**", "",
@@ -16464,6 +16495,9 @@ def _bmf_held_back(finding: dict[str, Any]) -> bool:
     if (per_run is not None and per_run > 0) or (per_month is not None and per_month > 0):
         return direction not in {"saving", "saved", "neutral"}
     pattern = str(finding.get("pattern") or "")
+    if (pattern == "OPT24" and (_num(_as_dict(finding.get("selection_sized_shards")).get(
+            "sample_runner_min_saved")) or 0) > 0):
+        return False  # This plan nets a saving across the observed selection mix.
     if pattern in {"OPT24", "OPT97"}:
         return True
     if pattern == "OPT83":
