@@ -6238,7 +6238,6 @@ _LEGACY_SIZING: dict[str, dict[str, Any]] = {
     # --- Data-driven detectors (numbers come from sampled gh data, not
     # the table — listed here only so the "no sizing model" fallback
     # doesn't fire). ---
-    "OPT24": {"model": "measured"},
     "OPT25": {"model": "measured"},
     "OPT43": {"model": "measured"},
     "OPT97": {"model": "measured"},
@@ -7767,6 +7766,8 @@ def _size_finding(f: dict[str, Any], crit: dict[str, Any],
                  size_note=f"runner-minute effect: unsized ({reason})")
         _unsized_runner_min(f, reason)
         return
+    if f.get("selection_sized_shards"):
+        return  # A signed sample replay stays outside monthly or wall-clock credit.
     registered_sizer = _REGISTERED_SIZERS.get(f.get("pattern"))
     if registered_sizer is not None:
         registered_sizer(f, crit, monthly_volume)

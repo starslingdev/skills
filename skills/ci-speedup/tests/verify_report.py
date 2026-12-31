@@ -14137,11 +14137,16 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
         and isinstance(f.get("path_filter_measurement"), dict)
         and f["path_filter_measurement"].get("status") == "unmeasured"
         for f in findings)
+    has_selection_sized_shards = any(
+        _as_dict(f).get("pattern") == "OPT24" and _as_dict(f).get("selection_sized_shards")
+        for f in findings)
     has_disposable_postgres = any(
         isinstance(f, dict) and f.get("pattern") == "OPT128"
         and isinstance(f.get("disposable_postgres"), dict) and not f.get("advisory")
         for f in findings)
     if not appendix:
+        if has_selection_sized_shards:
+            return Check(name, False, "OPT24 hides the selection-sized shard estimate")
         if has_unmeasured_opt32:
             return Check(name, False,
                          "an unmeasured path-filter finding vanished instead of "
@@ -14172,7 +14177,7 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
         return Check(name, False,
                      "an unmeasured path-filter finding vanished instead of appearing "
                      "in 'Also noticed'")
-    if not pole_jobs and not has_disposable_postgres and not any(
+    if not pole_jobs and not (has_selection_sized_shards or has_disposable_postgres) and not any(
             _as_dict(f).get("pattern") == "OPT115" or _as_dict(f).get("opt17_health_interval")
             for f in findings):
         if artifacts:
@@ -14218,6 +14223,34 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
                 return Check(name, False, "OPT17 credits an unbenchmarked health interval")
             if pat not in block_keys:
                 return Check(name, False, "OPT17 hides the unbenchmarked health interval")
+            continue
+        if pat == "OPT24" and isinstance(f.get("selection_sized_shards"), dict):
+            finding = f["selection_sized_shards"]
+            rows = finding.get("runs")
+            per_shard, cap = finding.get("files_per_shard"), finding.get("cap")
+            if (type(per_shard) is not int or per_shard <= 0
+                    or type(cap) is not int or cap <= 0 or not isinstance(rows, list)
+                    or not rows or f.get("sizing_basis") != "modeled"
+                    or f.get("wall_clock_p50_s") is not None or f.get("runner_min_saving") is not None):
+                return Check(name, False, "OPT24 credits an unbenchmarked shard plan")
+            lost_setup = 0.0
+            for row in rows:
+                n = _as_dict(row).get("selected_files")
+                old = _as_dict(row).get("current_shards")
+                new = _as_dict(row).get("proposed_shards")
+                setup = _num(_as_dict(row).get("setup_s_per_shard"))
+                if (any(type(number) is not int or number <= 0 for number in (n, old, new))
+                        or setup is None or setup <= 0 or new != min(cap, math.ceil(n / per_shard))):
+                    return Check(name, False, "OPT24 has an invalid selection-sized shard replay")
+                lost_setup += (old - new) * setup
+            net = round(lost_setup / 60, 1)
+            opt24_block = next((part for part in appendix.split("<details>")
+                                if "<summary><strong>OPT24 " in part), "")
+            if (net <= 0 or finding.get("sample_runner_min_saved") != net
+                    or f"estimated net runner-minute saving: {net:.1f} over those {len(rows)} "
+                    f"pull requests, using {per_shard} files per shard and a cap of {cap} shards."
+                    not in opt24_block):
+                return Check(name, False, "OPT24 omits or misstates the net shard setup effect")
             continue
         if _is_artifact_observation(f):
             continue
@@ -20197,6 +20230,9 @@ def _vr_bmf_held_back(finding: dict) -> bool:
             or (per_month is not None and per_month > 0)):
         return direction not in {"saving", "saved", "neutral"}
     pattern = str(finding.get("pattern") or "")
+    if (pattern == "OPT24" and (_num(_as_dict(finding.get("selection_sized_shards")).get(
+            "sample_runner_min_saved")) or 0) > 0):
+        return False
     if pattern in {"OPT24", "OPT97"}:
         return True
     if pattern == "OPT83":

@@ -1,0 +1,1 @@
+- **2026-12-30** — OPT24 detects fixed shard counts on change-selected test runs and models the net setup minutes across the measured PR mix (#679).
