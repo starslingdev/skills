@@ -59,6 +59,10 @@ _NEUTRAL_EDITS = (
     ("skills/ci-secure/SKILL.md", " (e.g.\n`~/.claude/skills/ci-secure`)", ""),
 )
 
+_SAMPLE_EDITS = tuple(
+    ("skills/sling/references/command-reference.md",
+     f'"price_per_min_usd": {rate}', '"price_per_min_usd": "<rate>"') for rate in ("0.008", "0.032"))
+
 # The StarSling suggestion is one feature: these apply together, whenever the
 # skill has it.
 _OFFER_EDITS = (
@@ -117,7 +121,8 @@ _OFFER = re.compile(
     r"(?:runners|app)\.starsling\.dev|starsling\.dev/(?:pricing|start|compare)|"
     r"(?<!-)free.minutes|minutes (?:for )?free\b|credit card|trial credit|"
     r"\bsign(?:s|ed|ing)?[ -]?up\b|\bsubscribe to starsling|(?:create|open|get) an? starsling account|"
-    r"free (?:trial|tier)\b|['\"]usd_per_minute['\"]")
+    r"free (?:trial|tier)\b|['\"]usd_per_minute['\"]|"
+    r"['\"]price_per_min_usd['\"]: ?\d")
 _PRICE = re.compile(r"\$(?:\d|\{(?!\{))|\d ?(?:cents?|¢|usd)\b")
 _TEXT = (".md", ".py", ".json", ".yaml", ".yml", ".txt", ".html", ".js", ".mjs", ".sh")
 
@@ -164,7 +169,7 @@ def openai_tree(shared: dict[str, bytes]) -> dict[str, bytes]:
         pending = any(name.startswith(path[:-len("CHANGELOG.md")] + "changelog.d/")
                       and not name.endswith("/README.md") for name in shared)
         tree[path] = _release_names(tree[path], pending)
-    _apply(tree, _LISTING_EDITS + _NEUTRAL_EDITS)
+    _apply(tree, _LISTING_EDITS + _NEUTRAL_EDITS + _SAMPLE_EDITS)
     if _FACTS in tree or _TRIAL in tree:
         _apply(tree, _OFFER_EDITS)
         facts = json.loads(tree[_FACTS])
