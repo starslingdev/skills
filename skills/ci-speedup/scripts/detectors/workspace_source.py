@@ -156,7 +156,8 @@ def _runner(command: str) -> tuple[str, list[str]] | None:
 def _declared_command(spec: dict, logged: str) -> str | None:
     matches = []
     for step in spec.get("steps") or []:
-        if not isinstance(step, dict) or not isinstance(step.get("run"), str):
+        if (not isinstance(step, dict) or not isinstance(step.get("run"), str)
+                or step.get("continue-on-error") not in (None, False)):
             continue
         run = step["run"].strip()
         if run == logged:
@@ -184,9 +185,13 @@ def _runner_is_source_capable(root: Path, cwd: Path, runner: str) -> bool:
         jest = _package_json(root, directory / "package.json").get("jest")
         if isinstance(jest, dict):
             texts.append(json.dumps(jest))
-    if any(re.search(r"\b(?:alias|conditions|moduleNameMapper|resolver|projects|preload)\b", text)
-           for text in texts):
-        return False
+    from scan import _tal_strip_js_comments
+
+    for text in texts:
+        config = _tal_strip_js_comments(text)
+        if (re.search(r"\b(?:alias|conditions|moduleNameMapper|resolver|projects|preload)\b", config)
+                or any(reference not in {"vite", "vitest/config"} for reference in _imports(config))):
+            return False  # an imported or re-exported config can supply its own resolution
     return (runner != "jest"
             or any(re.search(r"\b(?:transform|preset)\b[^\n]*(?:ts-jest|swc/jest|esbuild-jest)",
                              text) for text in texts))
@@ -209,12 +214,14 @@ def _test_files(runner: str, options: list[str], lines: list[str]) -> set[str]:
         if not match:
             continue
         if runner == "vitest":
-            if match["mark"] not in {"✓", "✔", "√"}:
+            if match["mark"] == "↓":
                 continue
+            if match["mark"] not in {"✓", "✔", "√"}:
+                return set()
             value = match["file"]
         else:
             if not line.lstrip().startswith("PASS "):
-                continue
+                return set()
             value = match["rest"]
         paths.add(value.split(" (", 1)[0].strip())
     return paths
@@ -230,6 +237,30 @@ def _imports(text: str) -> Iterable[str]:
             literal = next(literals, None)
         if literal is None or match.start() < literal.start():
             yield match[1]
+
+
+def _declares_external_package(root: Path, importer: Path, name: str, workspace: Path) -> bool:
+    """An explicit non-workspace binding takes priority over an equal package name."""
+    for directory in importer.parents:
+        manifest = _package_json(root, directory / "package.json")
+        bindings = [values[name] for section in (
+            "dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+            if isinstance(values := manifest.get(section), dict) and name in values]
+        if bindings:
+            for value in bindings:
+                if not isinstance(value, str):
+                    return True
+                scheme, _, location = value.partition(":")
+                if scheme in {"file", "link"} and (directory / location).resolve() != workspace.resolve():
+                    return True
+                if scheme in {"npm", "http", "https", "git", "github", "gitlab", "bitbucket"}:
+                    return True
+                if value.startswith("git+"):
+                    return True
+            return False
+        if directory == root:
+            break
+    return False
 
 
 def _source_packages(
@@ -278,21 +309,42 @@ def _source_packages(
             if name not in packages:
                 continue
             directory, manifest = packages[name]
+            if _declares_external_package(root, test, name, directory):
+                return []
             subpath = "./" + "/".join(parts[offset:]) if len(parts) > offset else "."
             if not (entry := _entry(manifest, subpath)):
                 return []
             source_path = _source_for(root, directory, entry)
             if source_path is None:
                 return []
-            proof[import_path] = {"package": name, "test": test.relative_to(root).as_posix(),
-                                  "source": source_path.relative_to(root).as_posix()}
+            pending.append(source_path.resolve())
+            proof.setdefault(import_path, {
+                "package": name, "test": test.relative_to(root).as_posix(),
+                "source": source_path.relative_to(root).as_posix(),
+            })
     return [proof[key] for key in sorted(proof)]
 
 
-def _build_before(workflow: dict, nodes: dict, run: list[dict], test_job: dict,
-                  test_node: str, test_command: str,
-                  logged_before: set[str], *, current_workflow: bool) -> tuple[str, str, float] | None:
+def _has_build_task(root: Path, package: tuple[Path, dict], runner: str) -> bool:
+    directory, manifest = package
+    scripts = manifest.get("scripts")
+    build = scripts.get("build") if isinstance(scripts, dict) else None
+    if isinstance(build, str) and build.strip():
+        return True
+    if runner == "nx":
+        for project in (manifest.get("nx"), _package_json(root, directory / "project.json")):
+            targets = project.get("targets") if isinstance(project, dict) else None
+            if isinstance(targets, dict) and isinstance(targets.get("build"), dict):
+                return True
+    return False
+
+
+def _build_before(root: Path, workflow: dict, nodes: dict, run: list[dict], test_job: dict,
+                  test_node: str, test_command: str, logged_before: set[str],
+                  packages: list[tuple[Path, dict]], *,
+                  current_workflow: bool) -> tuple[str, str, float] | None:
     from collect_runs import _parse_dt, _step_span
+    from scan import _script_working_directory
 
     test_start = _parse_dt(test_job.get("started_at"))
     if test_start is None:
@@ -324,7 +376,10 @@ def _build_before(workflow: dict, nodes: dict, run: list[dict], test_job: dict,
                 continue
             match = _command(script)
             if (not match or match[0] not in {("turbo", "build"), ("pnpm", "-r", "build"),
-                                               ("nx", "run-many")}):
+                                               ("nx", "run-many")}
+                    or step.get("continue-on-error") not in (None, False)
+                    or PurePosixPath(_script_working_directory(job, step, workflow)).parts
+                    or not all(_has_build_task(root, package, match[0][0]) for package in packages)):
                 continue
             label = str(step.get("name") or f"Run {script}")
             measurements = [timed for timed in candidate.get("steps") or []
@@ -381,20 +436,19 @@ def detect_workspace_source(context: CollectedRuns) -> Iterable[dict[str, Any]]:
                 continue
             runner, options = parsed
             spec = declarations["jobs"].get(keys[0])
-            declared = _declared_command(spec, command) if isinstance(spec, dict) else None
+            if not isinstance(spec, dict) or spec.get("continue-on-error") not in (None, False):
+                continue
+            declared = _declared_command(spec, command)
             cwd = _declared_cwd(context, entry, declared) if declared else None
             if cwd is None or not _runner_is_source_capable(root, cwd, runner):
                 continue
-            build = _build_before(declarations, nodes, run, test_job, keys[0], declared,
-                                  {header for header, *_ in sections[:index]},
-                                  current_workflow=current_workflow)
             if runner == "bun":
                 while stop < len(lines) and _BUN_FILE_GROUP.fullmatch(lines[stop]):
                     stop += 1
                     while stop < len(lines) and not lines[stop].startswith("##[group]"):
                         stop += 1
             body = lines[first + 1:stop]
-            if build is None or "##[endgroup]" not in body:
+            if "##[endgroup]" not in body:
                 continue
             if packages is None:
                 packages = _workspace_packages(root)
@@ -402,8 +456,15 @@ def detect_workspace_source(context: CollectedRuns) -> Iterable[dict[str, Any]]:
             proof = _source_packages(root, cwd, files, packages)
             if not proof:
                 continue
+            package_ids = sorted({row["package"] for row in proof})
+            build = _build_before(root, declarations, nodes, run, test_job, keys[0], declared,
+                                  {header for header, *_ in sections[:index]},
+                                  [packages[name] for name in package_ids],
+                                  current_workflow=current_workflow)
+            if build is None:
+                continue
             producer, build_step, seconds = build
-            package_names = ", ".join(f"`{name}`" for name in sorted({row["package"] for row in proof}))
+            package_names = ", ".join(f"`{name}`" for name in package_ids)
             reason = "the same tests have not been timed with source resolution and a built-output job"
             evidence = (f"Tests import {package_names} through compiled workspace entries with "
                         f"matching source entries. The build before the tests took {seconds:g}s "
