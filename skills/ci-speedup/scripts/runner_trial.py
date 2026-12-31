@@ -481,6 +481,19 @@ def workload_change(repo: str, job: str, before: dict, after: dict, *,
     return reason
 
 
+def _load_workflow_text(text: str) -> Any:
+    """One YAML document read with PyYAML's BaseLoader, which builds only strings, lists
+    and maps and keeps each scalar's text. The loader is constructed directly, as ci-score
+    and ci-secure do, so the safety boundary is explicit to a reader or a static scanner,
+    and its parser is released even when the text is rejected."""
+    import yaml  # PyYAML is a stated requirement of the skill (SKILL.md)
+    loader = yaml.BaseLoader(text)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
+
+
 def _runner_line_change(old: str, new: str, job: str, label: str, called: bool) -> str | None:
     """None when `jobs.<job>.runs-on` is the one thing that differs. The parsed files
     decide which setting changed; the text decides that nothing else did, because
@@ -497,8 +510,7 @@ def _runner_line_change(old: str, new: str, job: str, label: str, called: bool) 
     except ImportError:
         raise RuntimeError("PyYAML is not installed (python3 -m pip install pyyaml)") from None
     try:
-        # BaseLoader builds only strings, lists and maps, and keeps each scalar's text.
-        docs = [yaml.load(text, Loader=yaml.BaseLoader) for text in (old, new)]
+        docs = [_load_workflow_text(text) for text in (old, new)]
         jobs = [doc["jobs"] for doc in docs]
         moved = [key for key in jobs[0] if jobs[0][key] != jobs[1].get(key)]
         runs_on = [side[moved[0]].pop("runs-on") for side in jobs] if len(moved) == 1 else []

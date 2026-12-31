@@ -793,3 +793,25 @@ def test_the_trial_and_a_measured_runner_comparison_can_share_a_check(monkeypatc
     failed = [(c.name, c.detail) for c in vr.run_checks(report, path, findings, None)
               if not c.skipped and not c.ok]
     assert failed == []
+
+
+def test_runner_trial_never_calls_generic_yaml_load() -> None:
+    """`yaml.load(..., Loader=...)` reads, to a reviewer or a scanner (Bandit B506),
+    like the unsafe loader whatever the Loader is; ci-score and ci-secure construct
+    the loader directly instead (#165). Same rule here."""
+    import ast
+    from pathlib import Path
+    tree = ast.parse(Path(rt.__file__).read_text(encoding="utf-8"))
+    calls = [node.lineno for node in ast.walk(tree)
+             if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Attribute)
+             and isinstance(node.func.value, ast.Name)
+             and node.func.value.id == "yaml" and node.func.attr == "load"]
+    assert calls == []
+
+
+@pytest.mark.parametrize("tag", ["python/tuple", "python/object:builtins.object"])
+def test_runner_trial_yaml_reader_keeps_tags_inert(tag: str) -> None:
+    # Inert tags only; never an executable payload in a fixture. BaseLoader keeps
+    # every node as plain text, so a python/* tag builds a string, never an object.
+    assert rt._load_workflow_text("a: !!" + tag + " x\n") == {"a": "x"}
