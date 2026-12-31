@@ -1,0 +1,1 @@
+- **2026-12-30** — OPT28 and OPT70 recommend a verified two-commit pull request checkout for changed-file selectors and retain merge-base fallbacks (#675).

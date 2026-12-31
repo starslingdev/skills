@@ -5135,7 +5135,16 @@ def _registered_log_guard(lines: list[str], text: str | None = None) -> dict[str
 # emit a "ceiling"/"THE MEASURED CAUSE" heading, so a pointer at one would dangle
 # on the rest.
 _OPT70_HISTORY_GUIDANCE = (
-    "- For a changed-only selector, start with blobless history (`filter: blob:none`). "
+    "- When the job only lists changed files, try `fetch-depth: 2` and "
+    "`git diff --no-renames --name-only HEAD^1 HEAD` on a `pull_request` that tests the default merge commit "
+    "(no explicit `head.sha` checkout). Verify `git rev-list --parents -n 1 HEAD` lists exactly "
+    "two parents. Keep both paths of a rename. Verify that the selector accepts an explicit "
+    "pair of commits and nothing later needs "
+    "older history. The PR must target the branch the selector compares against. A stacked PR "
+    "compared against the default branch still needs the merge base. Before switching, "
+    "compare both changed-file lists on several recent PRs, including a rename, a lockfile change, "
+    "and a PR whose base branch has moved. If any condition fails or the lists disagree, "
+    "use the merge-base path with blobless history (`filter: blob:none`). "
     "Fetch the PR head and target branch into comparison refs and resolve their `git merge-base`. "
     "Keep the existing checkout for tests, including GitHub's synthetic merge commit. "
     "Never switch the tested ref to get comparison history. "
