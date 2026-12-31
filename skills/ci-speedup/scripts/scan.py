@@ -5436,6 +5436,97 @@ def _opt110_local_action_may_download(root: Path | None, uses: str) -> bool:
     return True
 
 
+def _literal_tar_inputs(command: str) -> tuple[str, str] | None:
+    """Recognize one literal tar creation from one source rooted at the workspace."""
+    if "\n" in command.strip():
+        return None
+    try:
+        args = shlex.split(command, comments=True)
+    except ValueError:
+        return None
+    if len(args) not in {4, 6} or args[0] != "tar" or args[1] not in {"-cf", "-czf", "-cjf", "-cJf"}:
+        return None
+    archive = _artifact_workspace_path(args[2])
+    base = "."
+    if len(args) == 6:
+        if args[3] != "-C":
+            return None
+        base = _artifact_workspace_path(args[4])
+    source = _artifact_workspace_path(args[-1])
+    if not archive or not base or not source:
+        return None
+    source = posixpath.normpath(posixpath.join(base, source))
+    if _artifact_path_contains(source, archive):
+        return None  # tar may warn or omit its own output when writing inside its input
+    return archive, source
+
+
+def _artifact_workspace_path(value: str) -> str | None:
+    # Globs, exclusions, shell substitutions, hidden paths and traversal obscure
+    # what will enter the artifact. Only compare ordinary workspace paths.
+    if value == ".":
+        return "."
+    value = (value[2:] if value.startswith("./") else value).rstrip("/")
+    parts = value.split("/")
+    if not all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", part) for part in parts):
+        return None
+    return value
+
+
+def _artifact_path_contains(root: str, path: str) -> bool:
+    return root == "." or path == root or path.startswith(root + "/")
+
+
+def _detect_opt110_duplicate_artifact_content(
+    parsed: list[tuple[str, dict, str]],
+) -> list[tuple[str, str, Hit]]:
+    hits: list[tuple[str, str, Hit]] = []
+    reason = "the upload or transfer with only the consumed form has not been timed"
+    for workflow, doc, raw in parsed:
+        if _is_release_like(doc) or _opt110_tag_triggered(_opt110_on_events(doc)):
+            continue
+        for name, job in _jobs_from_doc(doc).items():
+            if not isinstance(job, dict) or _opt110_job_ships(name, job):
+                continue
+            steps = _steps(job)
+            for create, upload in zip(steps, steps[1:]):
+                if not _uses(upload).lower().startswith("actions/upload-artifact@"):
+                    continue
+                if (create.get("if") or upload.get("if") or create.get("continue-on-error")
+                        or create.get("working-directory")
+                        or any(isinstance(scope.get("defaults"), dict)
+                               and scope["defaults"].get("run") for scope in (doc, job))):
+                    continue
+                paths = upload.get("with")
+                if not isinstance(paths, dict) or not isinstance(paths.get("path"), str):
+                    continue
+                roots = [_artifact_workspace_path(line.strip())
+                         for line in paths["path"].splitlines() if line.strip()]
+                tar = _literal_tar_inputs(_run(create))
+                if not tar or not roots or any(root is None for root in roots):
+                    continue
+                archive, source = tar
+                if not all(any(_artifact_path_contains(root, path) for root in roots)
+                           for path in (archive, source)):
+                    continue
+                line = _line_of_in_job(raw, name, "upload-artifact") or 1
+                hits.append(("OPT110", workflow, Hit(
+                    line=line, affected_jobs=[name], match_text=archive,
+                    evidence=(f"The upload includes both the archive `{archive}` and its source "
+                              f"`{source}`. Confirm how downstream jobs, people and external "
+                              "consumers use it, then upload only the form consumers read."),
+                    facts={
+                        "artifact_duplicate_content": True,
+                        "title": "An artifact upload contains both an archive and its source",
+                        "fix_strategy": "upload-only-the-consumed-artifact-form",
+                        "runner_min_unsized_reason": reason,
+                        "wall_clock_unsized_reason": reason,
+                        "size_note": f"runner-minute effect: unsized ({reason})",
+                    },
+                )))
+    return hits
+
+
 def _detect_opt110_unused_artifacts(
         parsed: list[tuple[str, dict, str]],
         root: Path | None = None) -> list[tuple[str, str, Hit]]:
@@ -9089,7 +9180,7 @@ _DETECTORS = registered_mapping((
 # The pre-registry catalog, including declarative and manual rows. Remove an
 # old id when it is migrated. New ids are owned by their own module.
 _LEGACY_PATTERN_IDS = frozenset(
-    f"OPT{number}" for number in range(1, 115) if number not in (10, 13, 19, 23, 24, 67, 92, 95, 99))  # report-defaults: internal
+    f"OPT{number}" for number in range(1, 115) if number not in (10, 13, 19, 23, 24, 67, 80, 92, 95, 99))  # report-defaults: internal
 
 
 def validate_pattern_ownership(catalog_ids: set[str],
@@ -11987,6 +12078,7 @@ def _cross_workflow_hits(parsed: list[tuple[str, dict, str]], root: Path,
     out += _detect_opt4_ephemeral_mounts(parsed, root)
     out += _detect_opt12_duplicate_test_work(parsed)
     out += _detect_opt110_unused_artifacts(parsed, root)
+    out += _detect_opt110_duplicate_artifact_content(parsed)
     turbo_hits, incomplete = _detect_turbo(root, _ci_turbo_tasks(root, parsed))
     out += turbo_hits
     cache_hits, cache_held = _detect_opt96(

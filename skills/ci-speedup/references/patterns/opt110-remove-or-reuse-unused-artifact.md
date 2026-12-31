@@ -56,3 +56,18 @@ is the public example of this shape.
 **Risk**: MEDIUM. A repository-local search cannot disprove human downloads or
 external API use. Removing a diagnostic or release artifact can break incident
 response or delivery without making CI red, so confirm those consumers first.
+
+
+## One artifact contains an archive and its source
+
+An artifact can cost extra transfer time even when it has an active consumer.
+Look for a literal `tar` creation step immediately followed in the same job by
+`actions/upload-artifact` with paths that include both the archive and the
+directory or file it reads. This is independent of slow download tails (OPT80)
+or whether the artifact has a repository consumer. The scanner withholds
+conditional, release and deploy uploads and paths it cannot resolve.
+
+Confirm which form jobs, people and external tools read before removing either.
+Keep the consumed form and compare files or checksums with what consumers read
+before the change. Measure upload and download time on matching runs before
+claiming a runner-minute saving.

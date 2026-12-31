@@ -10069,6 +10069,7 @@ _VR_OPT80_MIN_TAIL_RUNS = 2
 _VR_OPT80_MIN_PROVEN_TAIL_RUNS = 2
 _VR_OPT80_MIN_GAP_S = 20.0
 _VR_OPT80_LOG_PROBE_MAX = 4
+_VR_OPT80_ARTIFACT_LOG_READ_CAP = 4
 _VR_OPT80_MIN_SAMPLED_OCCURRENCES = 6
 # A fetched log's outcome (`log_probe_outcomes`): `proven`, read-and-CLEAN (the
 # only outcomes the tail axis's N leaves out; coupled to the collector's
@@ -13991,6 +13992,69 @@ def _appendix_wf_job_key(wf: str, job: str) -> tuple[str, str]:
 _WALL_CLOCK_LONG_POLE_FLOOR_S = 30.0
 
 
+def _is_artifact_observation(finding: dict) -> bool:
+    if finding.get("advisory"):
+        return False
+    pattern = finding.get("pattern")
+    return ((pattern == "OPT80" and "artifact_download_tail" in finding)
+            or (pattern == "OPT110" and finding.get("artifact_duplicate_content") is True))
+
+
+def _artifact_tail_error(fact: dict) -> str | None:
+    """Recalculate the displayed distribution from the timed download attempts."""
+    attempts = _as_list(fact.get("attempts"))
+    rows: list[tuple[float, str, str]] = []
+    seen = set()
+    for attempt in attempts:
+        row = _as_dict(attempt)
+        job_id = row.get("job_id")
+        url = row.get("job_url")
+        seconds = _num(row.get("seconds"))
+        conclusion, log_check = row.get("conclusion"), row.get("log_check")
+        if (not isinstance(job_id, str) or not re.fullmatch(r"[1-9][0-9]*", job_id)
+                or job_id in seen or "job_url" not in row
+                or (url is not None and (
+                    not isinstance(url, str) or not re.fullmatch(
+                        r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/"
+                        rf"[1-9][0-9]*/job/{job_id}", url)))
+                or seconds is None or seconds < 0
+                or conclusion not in ("success", "cancelled", "timed_out")
+                or log_check not in (
+                    "not_probed", "unavailable", "no_stall_evidence", "confirmed_stall")):
+            return "OPT80 carries invalid or duplicate artifact attempt evidence"
+        seen.add(job_id)
+        rows.append((seconds, conclusion, log_check))
+    completed = [seconds for seconds, conclusion, _ in rows if conclusion == "success"]
+    if len(completed) < _VR_OPT80_MIN_SAMPLED_OCCURRENCES:
+        return "OPT80 lacks enough completed artifact download attempts"
+    p50 = _vr_percentile(completed, 50)
+    p95 = _vr_percentile([seconds for seconds, _, _ in rows], 95)
+    floor = max(p50 * _VR_OPT80_TAIL_P95_MULTIPLE, p50 + _VR_OPT80_TAIL_P95_ABS_S)
+    slow = [row for row in rows if row[0] >= floor]
+    if p95 < floor or len(slow) < _VR_OPT80_MIN_TAIL_RUNS:
+        return "OPT80 artifact attempts do not show a slow tail"
+    probes = [row for row in rows if row[2] != "not_probed"]
+    if any(row[0] < floor for row in probes) or len(probes) > _VR_OPT80_ARTIFACT_LOG_READ_CAP:
+        return "OPT80 artifact log checks exceed the slow-tail probe scope"
+    counts = {
+        "sampled_runs": len(rows), "slow_runs": len(slow),
+        "timed_out_runs": sum(conclusion == "timed_out" for _, conclusion, _ in slow),
+        "cancelled_runs": sum(conclusion == "cancelled" for _, conclusion, _ in slow),
+        "log_confirmed_stalls": sum(log_check == "confirmed_stall" for _, _, log_check in probes),
+    }
+    totals = {"p50_s": p50, "p95_s": p95,
+              "observed_excess_s": sum(seconds - p50 for seconds, _, _ in slow)}
+    for field, expected in counts.items():
+        actual = fact.get(field)
+        if type(actual) is not int or actual != expected:
+            return f"OPT80 artifact {field} disagrees with its attempts"
+    for field, expected in totals.items():
+        actual = _num(fact.get(field))
+        if actual is None or not math.isclose(actual, expected):
+            return f"OPT80 artifact {field} disagrees with its attempts"
+    return None
+
+
 def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) -> Check:
     """**The pole double-frame class (Phase 0, Class A #5).** A VALUELESS finding (no bill saving AND
     not a credited wall-clock lever) whose jobs are ALL drilled long poles must not appear in the
@@ -14012,6 +14076,21 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
         findings = _as_list(_as_dict(json.loads(findings_path.read_text(encoding="utf-8"))).get("findings"))
     except (OSError, json.JSONDecodeError):
         return Check(name, True, "findings unreadable", skipped=True)
+    artifacts = [f for f in findings if isinstance(f, dict) and _is_artifact_observation(f)]
+    artifact_probes = 0
+    for finding in artifacts:
+        pattern = finding["pattern"]
+        if finding.get("wall_clock_p50_s") is not None or finding.get("runner_min_saving") is not None:
+            return Check(name, False, f"{pattern} credits an unbenchmarked artifact change")
+        if f"<summary><strong>{pattern} - {finding.get('title')}</strong>" not in appendix:
+            return Check(name, False, f"{pattern} hides its artifact finding")
+        if pattern == "OPT80":
+            fact = _as_dict(finding.get("artifact_download_tail"))
+            if error := _artifact_tail_error(fact):
+                return Check(name, False, error)
+            artifact_probes += sum(row["log_check"] != "not_probed" for row in fact["attempts"])
+    if artifact_probes > _VR_OPT80_ARTIFACT_LOG_READ_CAP:
+        return Check(name, False, "OPT80 artifact log checks exceed the repository probe budget")
     if not _is_static_only(report):
         opt32_block = next((
             block for block in appendix.split("<details>")
@@ -14101,6 +14180,8 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
     if not pole_jobs and not (has_selection_sized_shards or has_disposable_postgres) and not any(
             _as_dict(f).get("pattern") == "OPT115" or _as_dict(f).get("opt17_health_interval")
             for f in findings):
+        if artifacts:
+            return Check(name, True, "artifact observations are visible and uncredited")
         return Check(name, True, "no drilled poles", skipped=True)
     offenders = []
     for f in findings:
@@ -14170,6 +14251,8 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
                     f"pull requests, using {per_shard} files per shard and a cap of {cap} shards."
                     not in opt24_block):
                 return Check(name, False, "OPT24 omits or misstates the net shard setup effect")
+            continue
+        if _is_artifact_observation(f):
             continue
         if pat == "OPT129" and isinstance(f.get("docker_build_context"), dict):
             # Unsized by design: the engine's `_on_pole_job` keeps this card on

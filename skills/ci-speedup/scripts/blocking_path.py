@@ -11450,7 +11450,10 @@ def _group_by_pattern_ranked(
         # consolidated group / per job, not fungible occurrences of one recipe — see
         # docstring.
         key: Any = pat
-        if pat in ("OPT73", "OPT77", "OPT79", "OPT82"):
+        if f.get("artifact_download_tail") or f.get("artifact_duplicate_content"):
+            # Keep artifact recipes independent of the checkout and unused-upload cases.
+            key = (pat, str(f.get("fix_strategy") or ""))
+        elif pat in ("OPT73", "OPT77", "OPT79", "OPT82"):
             key = (pat, str(f.get("workflow_file", "")),
                    tuple(f.get("affected_jobs") or ()))
         if key not in groups:
@@ -13076,6 +13079,9 @@ def _hygiene_prompt(pat: str, title: str, members: list[dict[str, Any]],
             "Leave the merge-queue run complete. If the queue is ever turned off, the",
             "default-branch run must come back in the same change.",
         ]
+    for member in members:
+        if member.get("artifact_download_tail"):
+            body.append(str(member["guardrail"]))
     if pat == "OPT130":
         from detectors.opt130_playwright_ui_login import LOGIN_REUSE_RAILS
 
@@ -14650,7 +14656,8 @@ def _also_noticed_block(findings: list[dict[str, Any]],
         # records can drop or repeat tests, and its card carries the pin. An
         # OPT129 card carries the build context and any measured transfer.
         if (f.get("mutable_shard_timings_static") or f.get("opt17_health_interval")
-                or f.get("docker_build_context") or f.get("selection_sized_shards")):
+                or f.get("docker_build_context") or f.get("artifact_download_tail")
+                or f.get("artifact_duplicate_content") or f.get("selection_sized_shards")):
             return False
         if str(f.get("pattern") or "") == "OPT32":
             measurement = f.get("path_filter_measurement")
@@ -14733,6 +14740,8 @@ def _also_noticed_block(findings: list[dict[str, Any]],
                    or m.get("opt17_health_interval")
                    or m.get("disposable_postgres")
                    or (_num(m.get("modeled_step_saving_ceiling_s")) or 0.0) > 0
+                   or m.get("artifact_download_tail")
+                   or m.get("artifact_duplicate_content")
                    for m in members) or pat in {"OPT82", "OPT126"} or (
             pat == "OPT32" and any(
                 isinstance(m.get("path_filter_measurement"), dict)

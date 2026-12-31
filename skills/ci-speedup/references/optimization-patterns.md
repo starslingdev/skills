@@ -1944,6 +1944,21 @@ is the public example of this shape.
 external API use. Removing a diagnostic or release artifact can break incident
 response or delivery without making CI red, so confirm those consumers first.
 
+
+#### One artifact contains an archive and its source
+
+An artifact can cost extra transfer time even when it has an active consumer.
+Look for a literal `tar` creation step immediately followed in the same job by
+`actions/upload-artifact` with paths that include both the archive and the
+directory or file it reads. This is independent of slow download tails (OPT80)
+or whether the artifact has a repository consumer. The scanner withholds
+conditional, release and deploy uploads and paths it cannot resolve.
+
+Confirm which form jobs, people and external tools read before removing either.
+Keep the consumed form and compare files or checksums with what consumers read
+before the change. Measure upload and download time on matching runs before
+claiming a runner-minute saving.
+
 ---
 
 ### OPT77 — Repeated Fixed Setup Across Independent Small Jobs
@@ -4082,6 +4097,54 @@ sampled runs and in two minutes on the other two. Both slow runs' logs sit at
 `Receiving objects: 17%` for eighty-five seconds before finishing. The credited
 saving is the average's inflation — mean minus p50 — times how often the job
 runs, and nothing at all is credited to the ten runs that were already fine.
+
+
+#### Artifact downloads with a slow tail
+
+A step that runs `actions/download-artifact` may also have a healthy median
+and a long right tail. Use a single identifiable action step on one runner
+class. Compare the median of successful transfers with the p95 of observed
+attempts, including the time spent before cancellation or timeout. Require at
+least six complete transfers, at least two slow attempts, and a p95 at least
+three times the successful median and at least 30 seconds above it. A steadily
+large upload can cost time without creating this pattern. Jobs with multiple
+download steps are withheld because the durations may already include a retry.
+
+A slow tail by itself is a timing observation. Call out a stall only when the
+toolkit records a storage chunk timeout inside the download step's own log
+window. Across the repository, probe at most four artifact tail logs and
+fetch at most four uncached job lists for interrupted or failed runs inside the
+successful sample's time window. The request estimate reserves both allowances,
+using the sampled job-list page count for each additional run. Timing-only
+findings can still be reported when the log allowance is exhausted. Count a
+cancellation during a slow download as time observed, without claiming that
+the download caused the cancellation.
+The findings JSON records each timed attempt's job link when available,
+elapsed seconds, conclusion, and log-check result. The report verifier
+re-derives the distribution and tail totals from those attempts.
+
+Give each attempt its own `timeout-minutes`, informed by the slowest healthy
+transfer. Continue after a first failure and use that step's outcome to gate
+one retry of the same transfer. If both attempts fail, the job must fail.
+Allow enough job time for both attempts and the downstream tests. Keep this as
+a separate tail result: sum only the observed time above the completed median
+on slow attempts, including elapsed time for interrupted attempts. That is
+measured time spent above baseline in this sample, not a median gain or a
+credited saving. Benchmark the retry overhead and the failure rate first.
+
+
+```json report-defaults-contract
+{
+  "artifact-download-probe-budget": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt80_artifact_download_tail.py:ARTIFACT_JOB_LIST_READ_CAP": 4,
+      "detectors/opt80_artifact_download_tail.py:ARTIFACT_LOG_READ_CAP": 4,
+      "verify_report.py:_VR_OPT80_ARTIFACT_LOG_READ_CAP": 4
+    }
+  }
+}
+```
 
 ---
 
