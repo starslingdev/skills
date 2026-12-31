@@ -4,7 +4,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 
 _SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
@@ -34,7 +37,7 @@ def test_probe_estimates_requests_and_logs_within_its_stated_range(monkeypatch):
             "total_count": 6, "jobs": [{}] * 6},
         "rate_limit": {"resources": {"core": {"remaining": 5000, "reset": 2_000_000_000}}},
     }
-    monkeypatch.setattr(run_mod, "_gh_json", lambda endpoint: responses[endpoint])
+    monkeypatch.setattr(run_mod, "_gh_json", lambda endpoint, _headers: responses[endpoint])
 
     estimate = run_mod._estimate_data_pass("o/r", with_logs=True)
 
@@ -62,7 +65,7 @@ def test_low_quota_plans_a_smaller_sample_and_reads_quota_first(monkeypatch, tmp
             "total_count": 6, "jobs": [{}] * 6},
     }
 
-    def fake(endpoint):
+    def fake(endpoint, _headers):
         endpoints.append(endpoint)
         return responses[endpoint]
 
@@ -272,7 +275,7 @@ def test_probe_without_a_recent_run_counts_only_the_requests_it_made(monkeypatch
     }
     calls: list[str] = []
 
-    def fake_gh(endpoint):
+    def fake_gh(endpoint, _headers):
         calls.append(endpoint)
         return responses[endpoint]
 
@@ -289,7 +292,7 @@ def test_one_workflow_log_range_includes_cache_probe_limits(monkeypatch):
         "repos/o/r/actions/runs/101/jobs?per_page=100": {"total_count": 1},
         "rate_limit": {"resources": {"core": {"remaining": 5000, "reset": 1}}},
     }
-    monkeypatch.setattr(run_mod, "_gh_json", lambda endpoint: responses[endpoint])
+    monkeypatch.setattr(run_mod, "_gh_json", lambda endpoint, _headers: responses[endpoint])
     assert run_mod._estimate_data_pass("o/r", with_logs=True).log_high >= 4
 
 
@@ -332,7 +335,7 @@ def test_main_prints_estimate_then_counts_probe_calls_in_actual_total(
         "rate_limit": {"resources": {"core": {
             "remaining": 5000, "reset": 2_000_000_000}}},
     }
-    monkeypatch.setattr(run_mod, "_gh_json", lambda endpoint: responses[endpoint])
+    monkeypatch.setattr(run_mod, "_gh_json", lambda endpoint, _headers: responses[endpoint])
 
     def fake_step(cmd, *, capture_stdout):
         if any(str(part).endswith("scan.py") for part in cmd):
@@ -367,7 +370,7 @@ def test_main_prints_estimate_then_counts_probe_calls_in_actual_total(
 def test_failed_preflight_still_counts_each_probe_it_issued(monkeypatch, tmp_path, capsys):
     calls: list[str] = []
 
-    def failing_gh(endpoint):
+    def failing_gh(endpoint, _headers):
         calls.append(endpoint)
         if len(calls) == 3:
             raise RuntimeError("rate endpoint unavailable")
@@ -441,7 +444,7 @@ def test_min_sample_days_is_priced_in_the_request_estimate(monkeypatch):
             "total_count": 6, "jobs": [{}] * 6},
         "rate_limit": {"resources": {"core": {"remaining": 5000, "reset": 2_000_000_000}}},
     }
-    monkeypatch.setattr(run_mod, "_gh_json", lambda endpoint: responses[endpoint])
+    monkeypatch.setattr(run_mod, "_gh_json", lambda endpoint, _headers: responses[endpoint])
     plain = run_mod._estimate_data_pass("o/r", with_logs=False)
     window = run_mod._estimate_data_pass("o/r", with_logs=False, min_sample_days=7)
     assert window.request_high - plain.request_high >= 1200 - 2 * 100
@@ -454,8 +457,12 @@ def _replay_collect(tmp_path, monkeypatch, **kwargs):
     return e2e, e2e._collect_in_process(tmp_path, monkeypatch, **kwargs)
 
 
+@pytest.mark.parametrize("flag,cause", [
+    ("rest_budget_exhausted", "reserved REST request budget"),
+    ("time_limit_reached", "data pass's time limit"),
+])
 def test_a_mid_collection_budget_stop_names_the_budget_not_api_failures(
-        tmp_path, monkeypatch):
+        tmp_path, monkeypatch, flag, cause):
     """Reaching the reserved REST budget after the timing walk is a coverage gap
     with its own cause. It must not read as rate-limit blocks or server errors."""
     import collect_runs as cr
@@ -468,7 +475,7 @@ def test_a_mid_collection_budget_stop_names_the_budget_not_api_failures(
         # shallow and deepen walks, on the collector's final disclosure path.
         if self.queries >= 100 and not self._gave_up:
             self._gave_up = True
-            self.rest_budget_exhausted = True
+            setattr(self, flag, True)
 
     monkeypatch.setattr(cr.GhClient, "_bump", bump)
     _, doc = _replay_collect(tmp_path, monkeypatch)
@@ -476,7 +483,7 @@ def test_a_mid_collection_budget_stop_names_the_budget_not_api_failures(
     assert ds["tiers_run"], "the stop must land on the final disclosure path"
     assert ds["partial_kind"] == cr._PARTIAL_COLLECTION_FAILED
     assert cr._GENERIC_ABORT_CAUSE not in ds["partial_reason"]
-    assert "reserved REST request budget" in ds["partial_reason"]
+    assert cause in ds["partial_reason"]
 
 
 def test_an_unbudgeted_live_collection_still_reports_its_api_usage(monkeypatch):
@@ -501,7 +508,7 @@ def test_an_unbudgeted_live_collection_still_reports_its_api_usage(monkeypatch):
 
 
 def test_estimate_failure_says_the_quota_is_unknown(monkeypatch, tmp_path, capsys):
-    def failing_gh(endpoint):
+    def failing_gh(endpoint, _headers):
         raise RuntimeError("HTTP 404: Rate limiting is not enabled.")
 
     monkeypatch.setattr(run_mod, "_gh_json", failing_gh)
@@ -564,7 +571,7 @@ def test_a_metadata_probe_failure_keeps_the_known_quota_allowance(
     from the quota still caps the collection instead of disappearing."""
     calls = []
 
-    def gh(endpoint):
+    def gh(endpoint, _headers):
         calls.append(endpoint)
         if endpoint == "rate_limit":
             return {"resources": {"core": {"remaining": 950, "reset": 2_000_000_000}}}
@@ -683,3 +690,135 @@ def test_artifact_read_caps_are_included_in_each_estimate(monkeypatch):
     assert drilled_with_probe_cap.json_high - drilled.json_high == 8
     assert drilled_with_probe_cap.log_high - drilled.log_high == 4
     assert drilled_with_probe_cap.log_ceiling - drilled.log_ceiling == 4
+
+
+def test_the_plan_uses_the_balance_on_real_responses_not_the_rate_limit_summary(monkeypatch):
+    """/rate_limit said 4,887 left while GitHub was serving the same token from far fewer."""
+    bodies = {
+        "rate_limit": {"resources": {"core": {"remaining": 4887, "reset": 2_000_000_000}}},
+        "repos/o/r/actions/workflows?per_page=100": {
+            "total_count": 5, "workflows": [{"id": i} for i in range(1, 6)]},
+        "repos/o/r/actions/runs?per_page=10": {
+            "total_count": 600, "workflow_runs": [{"id": 101}]},
+        "repos/o/r/actions/runs/101/jobs?per_page=100": {"total_count": 6, "jobs": [{}] * 6},
+    }
+    balance = iter([4887, 1560, 1559, 1558])
+
+    def serve(cmd, **_kwargs):
+        head = (f"HTTP/2.0 200 OK\nX-Ratelimit-Remaining: {next(balance)}\n"
+                "X-Ratelimit-Reset: 2000000600\n\n")
+        return subprocess.CompletedProcess(cmd, 0, stdout=head + json.dumps(bodies[cmd[-1]]))
+
+    monkeypatch.setattr(run_mod.subprocess, "run", serve)
+    estimate = run_mod._estimate_data_pass("o/r", with_logs=False)
+    assert estimate.remaining == 1561  # 1,558 left after three charged probes
+    assert estimate.reset_epoch == 2_000_000_600
+    assert estimate.budget_plan is not None
+    assert estimate.budget_plan.request_budget == 1561 // 2 - 3
+
+
+def test_the_data_pass_is_told_to_stop_before_its_step_is_killed(monkeypatch, tmp_path):
+    seen = {}
+
+    def fake_step(cmd, *, capture_stdout):
+        if any(str(part).endswith("scan.py") for part in cmd):
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"findings": []}')
+        seen["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 0, stdout="")
+
+    monkeypatch.setattr(run_mod, "_step", fake_step)
+
+    def no_quota(*_):
+        raise RuntimeError("HTTP 502: Bad Gateway")
+
+    monkeypatch.setattr(run_mod, "_gh_json", no_quota)
+    assert run_mod.main([
+        "--root", str(tmp_path), "--out", str(tmp_path / "findings.json"), "--repo", "o/r",
+        "--skill-commit-sha", "deadbee", "--commit-sha", "cafef00"]) == 0
+    limit = int(seen["cmd"][seen["cmd"].index("--time-limit-s") + 1])
+    # One 90s log download may still be in flight when the limit passes.
+    assert 0 < limit < run_mod._STEP_TIMEOUT_S - 90
+
+
+def test_a_failed_probe_still_lowers_the_plan_to_the_real_balance(monkeypatch):
+    def serve(cmd, **_kwargs):
+        if cmd[-1] == "rate_limit":
+            body = json.dumps({"resources": {"core": {"remaining": 4887, "reset": 1}}})
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"HTTP/2.0 200 OK\n\n{body}")
+        head = "HTTP/2.0 502 Bad Gateway\nX-Ratelimit-Remaining: 777\n\n"
+        return subprocess.CompletedProcess(cmd, 1, stdout=head, stderr="HTTP 502")
+
+    monkeypatch.setattr(run_mod.subprocess, "run", serve)
+    probe = run_mod._RequestProbe()
+    with pytest.raises(RuntimeError):
+        run_mod._estimate_data_pass("o/r", with_logs=False, probe=probe)
+    assert probe.allocation == 778 // 2
+
+
+@pytest.mark.parametrize("calls,partial", [(30, False), (60, True), (100, True)])
+def test_a_time_limit_keeps_what_was_measured_and_the_report_says_so(
+        tmp_path, monkeypatch, calls, partial):
+    """Stop the recorded collection part-way: the report still renders and verifies."""
+    import collect_runs as cr
+    bump, replay = cr.GhClient._bump, cr.GhClient._replay_json
+
+    def limited(self, query=False, error=False):
+        bump(self, query=query, error=error)
+        if self.queries >= calls:
+            self._gave_up = self.time_limit_reached = True
+
+    monkeypatch.setattr(cr.GhClient, "_bump", limited)
+    monkeypatch.setattr(cr.GhClient, "_replay_json",
+                        lambda self, *a: None if self._gave_up else replay(self, *a))
+    _, doc = _replay_collect(tmp_path, monkeypatch)
+    found, report = tmp_path / "stopped.json", tmp_path / "stopped.md"
+    found.write_text(json.dumps(doc), encoding="utf-8")
+    skill = Path(run_mod.__file__).resolve().parents[1]
+    subprocess.run([sys.executable, str(skill / "scripts/blocking_path.py"),
+                    "--in", str(found), "--out", str(report)], check=True, capture_output=True)
+    text = report.read_text(encoding="utf-8")
+    assert ("Partial data: this run reached its time limit" in text) is partial
+    assert bool((doc.get("pr_critical_path") or {}).get("poles")) is partial
+    assert ("A re-run can reach the same time limit" in text) is not partial
+    checked = subprocess.run(
+        [sys.executable, str(skill / "tests/verify_report.py"),
+         "--report", str(report), "--findings", str(found)], capture_output=True, text=True)
+    assert checked.returncode == 0, checked.stdout[-2000:]
+
+
+def test_collect_gives_its_client_the_time_limit(tmp_path, monkeypatch):
+    import collect_runs as cr
+    seen = []
+    replay = cr.GhClient._replay_json
+
+    def watch(self, *args):
+        seen.append(self.stop_at - cr.time.monotonic())
+        return replay(self, *args)
+
+    monkeypatch.setattr(cr.GhClient, "_replay_json", watch)
+    _replay_collect(tmp_path, monkeypatch, time_limit_s=500)
+    assert seen and 0 < min(seen) <= max(seen) <= 500
+
+
+def test_a_run_with_over_100_jobs_is_read_whole_before_older_runs(tmp_path, monkeypatch):
+    """A time limit must not lose the biggest runs: their page 2 comes before older runs."""
+    import collect_runs as cr
+    from concurrent.futures import ThreadPoolExecutor
+    asked = []
+    replay = cr.GhClient._replay_json
+
+    def big_newest_run(self, endpoint, *args):
+        body = replay(self, endpoint.replace("&page=2", ""), *args)
+        if "/jobs?per_page=100" in endpoint:
+            asked.append(endpoint)
+            if endpoint.split("&page")[0] == asked[0]:
+                job = body["jobs"][0]
+                return {"total_count": 101, "jobs": [job] if "&page=2" in endpoint else
+                        [{**job, "id": 10_000 + i} for i in range(100)]}
+        return body
+
+    monkeypatch.setattr(cr.GhClient, "_replay_json", big_newest_run)
+    with ThreadPoolExecutor(1) as one:
+        monkeypatch.setattr(cr, "_fetch_pool", lambda: one)
+        _replay_collect(tmp_path, monkeypatch)
+    assert asked[1] == asked[0] + "&page=2"

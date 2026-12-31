@@ -1161,14 +1161,20 @@ def test_the_rerun_attempt_plan_never_prefetches_the_latest_leg(monkeypatch):
 def test_the_shallow_job_sample_is_fetched_as_one_flat_wave(monkeypatch):
     """LEVER 2. The per-run job listing used to be pooled PER WORKFLOW. It must now be
     ONE wave spanning every workflow's shallow sample — otherwise the pool spends its
-    life partly idle."""
-    with monkeypatch.context() as m:
-        _, c = _collect_with(m, serial=False)
+    life partly idle. Newest runs first, so a time limit thins both workflows evenly."""
+    waves = []
+    gather = cr._gather_run_jobs
 
-    shallow_a = {cr._run_jobs_endpoint("o/r", 100 + i) for i in range(10)}
-    shallow_b = {cr._run_jobs_endpoint("o/r", 200 + i) for i in range(10)}
-    flat = [w for w in c.waves
-            if shallow_a <= set(w) and shallow_b <= set(w)]
+    def watch(client, repo, runs, **kwargs):
+        waves.append([r.get("id") for r in runs])
+        return gather(client, repo, runs, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(cr, "_gather_run_jobs", watch)
+        _collect_with(m, serial=False)
+
+    newest_first = [base + i for i in range(10) for base in (100, 200)]
+    flat = [w for w in waves if w == newest_first]
     assert flat, "the shallow job sample was not fetched as a single cross-workflow wave"
 
 
