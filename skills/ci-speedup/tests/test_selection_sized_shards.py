@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from test_e2e_fixture_set import run_fixture, vr
+from test_e2e_fixture_set import FixtureClient, run_fixture, vr
 
 
 _WORKFLOW = ".github/workflows/ci.yml"
@@ -16,7 +16,7 @@ _DYNAMIC = "${{ fromJSON(needs.select.outputs.shards) }}"
 def _replay(tmp_path, monkeypatch, *, matrix=_FIXED, counts=(12, 14, 16, 27, 29, 100, 140),
             setup=60, same_duration=False, missing_count=False, wrong_source=False,
             distinct_runners=False, wrong_correlation=False, no_test_list=False,
-            files_as_flag_value=False, unnamed_step=False):
+            files_as_flag_value=False, unnamed_step=False, direct_output=None):
     root = tmp_path / "selected-shards"
     (root / "workflows").mkdir(parents=True)
     selector_command = "git diff --name-only origin/main...HEAD > changed.txt"
@@ -24,6 +24,8 @@ def _replay(tmp_path, monkeypatch, *, matrix=_FIXED, counts=(12, 14, 16, 27, 29,
     inputs = "test/" if no_test_list else "$FILES"
     if files_as_flag_value:
         inputs = "--project $FILES"
+    if direct_output:
+        inputs = "${{ needs.select.outputs.files }}"
     test_step = ("      - env:" if unnamed_step else "      - name: Run selected tests\n        env:")
     (root / "workflows/ci.yml").write_text(
         f"""name: CI
@@ -98,10 +100,16 @@ jobs:
         jobs[str(rid)] = [job(0, "select", 0, 30, [(f"Run {selector_command}", 0, 30)])]
         for shard in range(1, legs + 1):
             runner = "windows-latest" if distinct_runners and index == 3 else "ubuntu-latest"
+            resolved = "$FILES"
+            if direct_output:
+                length = count - 1 if direct_output == "wrong-count" else count
+                resolved = " ".join(f"tests/example-{i}.test.ts" for i in range(length))
+                if direct_output == "flag":
+                    resolved = f"--project {resolved}"
             jobs[str(rid)].append(job(shard, f"unit ({shard})", 30, end, [
                 ("Run actions/checkout@v4", 30, 40),
                 ("Run pnpm install --frozen-lockfile", 40, 30 + setup),
-                (f"Run pnpm vitest run $FILES --shard={shard}/{legs}" if unnamed_step
+                (f"Run pnpm vitest run {resolved} --shard={shard}/{legs}" if unnamed_step
                  else "Run selected tests", 30 + setup, end),
             ], runner=runner))
         jobs[str(rid)].append(job(10, "tests", end, end + 5, [
@@ -176,3 +184,63 @@ def test_verifier_rejects_an_inflated_sample_estimate(tmp_path, monkeypatch):
     check = vr.check_pole_not_reframed_as_hygiene(broken, tmp_path / "out/findings.json")
     assert not check.ok
     assert "misstates the net shard setup effect" in check.detail
+
+
+@pytest.mark.parametrize("limit,probes,expected", [(6, 0, 0), (7, 7, 1)])
+def test_selector_log_budget_bounds_the_workflow_probe(tmp_path, monkeypatch, limit, probes, expected):
+    from detectors import opt24_selection_sized_shards as detector
+
+    selector_ids = {str(1000 + 20 * index) for index in range(7)}
+    requests = []
+    base_text = FixtureClient.text
+
+    def count_selector_logs(client, endpoint, allow_missing=False):
+        if endpoint.endswith("/logs") and endpoint.split("/")[-2] in selector_ids:
+            requests.append(endpoint)
+        return base_text(client, endpoint, allow_missing=allow_missing)
+
+    monkeypatch.setattr(FixtureClient, "text", count_selector_logs)
+    monkeypatch.setattr(detector, "MAX_SELECTOR_LOG_READS", limit)
+    findings, _ = _replay(tmp_path, monkeypatch)
+    assert len(requests) == probes, "the selector probe must respect the remaining log budget"
+    assert len(findings) == expected
+
+
+def test_preflight_reserves_the_shared_selector_log_budget(monkeypatch):
+    from detectors import opt24_selection_sized_shards as detector
+    from request_estimate import Facts, _log_reads
+
+    facts = Facts(workflows=2, job_pages=1, repo_runs=20, self_hosted=False,
+                  scanner_schedules=0, with_logs=True)
+    monkeypatch.setattr(detector, "MAX_SELECTOR_LOG_READS", 0)
+    no_probe = _log_reads(facts, False)
+    no_probe_ceiling = _log_reads(facts, True)
+    monkeypatch.setattr(detector, "MAX_SELECTOR_LOG_READS", 24)
+    assert _log_reads(facts, False) - no_probe == 24
+    assert _log_reads(facts, True) - no_probe_ceiling == 24
+
+
+def test_selector_budget_spans_the_retained_population(tmp_path, monkeypatch):
+    from detectors import opt24_selection_sized_shards as detector
+
+    monkeypatch.setattr(detector, "_MAX_LOGS", 6)
+    heavy_burst_then_lighter_history = (61, 62, 63, 64, 65) + tuple(range(10, 25))
+    findings, _ = _replay(tmp_path, monkeypatch, counts=heavy_burst_then_lighter_history)
+    assert len(findings) == 1, "the log cap must not restrict the example to the newest burst"
+    [finding] = findings
+    observed = finding["selection_sized_shards"]["runs"]
+    assert [row["selected_files"] for row in observed] == [61, 64, 12, 16, 20, 24]
+    assert finding["selection_sized_shards"]["sample_runner_min_saved"] == 7.0
+
+
+def test_default_step_name_expands_a_direct_selector_output(tmp_path, monkeypatch):
+    findings, _ = _replay(tmp_path, monkeypatch, unnamed_step=True, direct_output="files",
+                          counts=(2, 3, 4, 7, 8, 16, 19), setup=24)
+    assert len(findings) == 1, "the expanded direct file list identifies the sampled test step"
+
+
+@pytest.mark.parametrize("direct_output", ["wrong-count", "flag"])
+def test_default_step_name_does_not_guess_a_direct_file_list(tmp_path, monkeypatch, direct_output):
+    findings, _ = _replay(tmp_path, monkeypatch, unnamed_step=True, direct_output=direct_output,
+                          counts=(2, 3, 4, 7, 8, 16, 19), setup=24)
+    assert findings == []

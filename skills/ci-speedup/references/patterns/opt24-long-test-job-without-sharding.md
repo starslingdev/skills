@@ -39,7 +39,9 @@ requests and under-shard heavy ones. This variant requires a changed-path
 selector feeding the test command, usable file counts from the selector's log,
 complete shard timings from the same workflow version and runner class, and
 at least four pull requests at one shard count. Read at most twelve distinct
-pull requests per candidate. The larger selection cohort
+pull requests per candidate, spread across the retained runs, and at most
+24 new selector logs per audit. Reuse selector logs common to several jobs.
+The larger selection cohort
 must take at least twice as long on both the slowest shard and the sum of
 test-step durations. A selector that already produces the shard list stays
 quiet.
@@ -69,6 +71,7 @@ total runner use.
     "sources": {
       "detectors/opt24_selection_sized_shards.py:_MIN_RUNS": 4,
       "detectors/opt24_selection_sized_shards.py:_MAX_LOGS": 12,
+      "detectors/opt24_selection_sized_shards.py:MAX_SELECTOR_LOG_READS": 24,
       "detectors/opt24_selection_sized_shards.py:_DURATION_RATIO": 2.0,
       "detectors/opt24_selection_sized_shards.py:_MAX_GROWTH": 2
     }

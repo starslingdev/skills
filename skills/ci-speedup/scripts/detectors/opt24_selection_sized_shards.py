@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import json
 import math
 import re
+import shlex
 from statistics import median
 from typing import Any
 
@@ -19,6 +20,8 @@ _ANCHOR = "opt24--long-test-job-without-sharding"  # report-defaults: internal
 _MIN_RUNS = 4  # report-defaults: tracked
 _DURATION_RATIO = 2.0  # report-defaults: tracked
 _MAX_LOGS = 12  # report-defaults: tracked
+MAX_SELECTOR_LOG_READS = 24  # report-defaults: tracked
+_SELECTOR_LOG_LIMIT = 2 * 1024 * 1024  # report-defaults: internal
 _MAX_GROWTH = 2  # report-defaults: tracked
 _MATRIX_LIMIT = 256  # report-defaults: internal
 _OUTPUT = re.compile(r"\$\{\{\s*needs\.([\w-]+)\.outputs\.([\w-]+)\s*\}\}")  # report-defaults: internal
@@ -40,6 +43,7 @@ _SPLIT = re.compile(
     r"/(?P<total>\d{1,3}|\$\{\{\s*strategy\.job-total\s*\}\})(?:$|\s)"
 )  # report-defaults: internal
 _OPTIONAL_FLAGS = re.compile(r"(?:\s+--(?:passWithNoTests|reporter=[\w-]+))*\s*")  # report-defaults: internal
+_SOURCE_FILE = re.compile(r"(?!-)[\w./@, +():-]+\.(?:[cm]?[jt]sx?)", re.I)  # report-defaults: internal
 _COUNT = re.compile(r"Selected\s+([0-9]{1,8})\s+test files?\.?$", re.IGNORECASE)  # report-defaults: internal
 
 HANDOFF = (
@@ -75,6 +79,13 @@ class Plan:
                  or (self.operator == "<" and files < self.cutoff)
                  or (self.operator == "<=" and files <= self.cutoff))
         return self.first_size if first else self.second_size
+
+
+@dataclass(frozen=True)
+class ShardTiming:
+    duration: float
+    setup: float
+    named_files: int | None
 
 
 @dataclass(frozen=True)
@@ -188,27 +199,55 @@ def _plan(workflow: dict[str, Any], job_id: str, job: dict[str, Any]) -> Plan | 
                 len(first), len(second), int(condition[4]), condition[3])
 
 
-def _test_timing(shard: dict[str, Any], plan: Plan, index: int, total: int) -> tuple[float, float] | None:
+def _expanded_file_count(name: str, prefix: str, suffix: str) -> int | None:
+    """A direct Actions expression must expand to positional test files."""
+    if not name.startswith(prefix) or not name.endswith(suffix):
+        return None
+    value = name[len(prefix):len(name) - len(suffix)]
+    if re.search(r"[;|&<>\x60$\r\n]", value):
+        return None
+    try:
+        files = shlex.split(value)
+    except ValueError:
+        return None
+    if (not files or len(files) != len(set(files))
+            or any(not _SOURCE_FILE.fullmatch(path) for path in files)):
+        return None
+    return len(files)
+
+
+def _test_timing(shard: dict[str, Any], plan: Plan, index: int, total: int) -> ShardTiming | None:
     from collect_runs import _duration_s
 
     step_name = plan.test_step
+    expansion = None
     if step_name is None:
         command = re.sub(r"\$\{\{\s*matrix\.[\w-]+\s*\}\}", str(index), plan.test_command)
         command = re.sub(r"\$\{\{\s*strategy\.job-total\s*\}\}", str(total), command)
         step_name = "Run " + command
-    steps = [step for step in shard.get("steps") or [] if step.get("name") == step_name
-             and step.get("conclusion") == "success"]
+        expansion = _OUTPUT.search(step_name)
+    steps = []
+    for step in shard.get("steps") or []:
+        if step.get("conclusion") != "success":
+            continue
+        name = str(step.get("name") or "")
+        if expansion:
+            count = _expanded_file_count(name, step_name[:expansion.start()],
+                                         step_name[expansion.end():])
+            if count is not None:
+                steps.append((step, count))
+        elif name == step_name:
+            steps.append((step, None))
     if len(steps) != 1:
         return None
-    [step] = steps
+    [(step, named_files)] = steps
     duration = _duration_s(step.get("started_at"), step.get("completed_at"))
     setup = _duration_s(shard.get("started_at"), step.get("started_at"))
     cleanup = _duration_s(step.get("completed_at"), shard.get("completed_at"))
     if (duration is None or duration <= 0 or setup is None or setup <= 0
             or cleanup is None or cleanup < 0):
         return None
-    return duration, setup
-
+    return ShardTiming(duration, setup, named_files)
 
 def _selected_files(log: str, command: str) -> int | None:
     from blocking_path import _clean_log, _log_step_sections
@@ -225,7 +264,8 @@ def _selected_files(log: str, command: str) -> int | None:
     return counts[0] if len(counts) == 1 and counts[0] > 0 else None
 
 
-def _pr_sample(context: CollectedRuns, path: str, plan: Plan) -> list[Sample]:
+def _pr_sample(context: CollectedRuns, path: str, plan: Plan,
+               logs: dict[Any, str | None]) -> list[Sample]:
     from collect_runs import _job_runner_label, _run_config_era
 
     boundary, eras = context.config_eras.get(path) or (None, None)
@@ -234,15 +274,17 @@ def _pr_sample(context: CollectedRuns, path: str, plan: Plan) -> list[Sample]:
     run_ids = {str(run.get("id")) for run in context.runs.get(path, [])
                if run.get("event") == "pull_request" and run.get("conclusion") == "success"
                and _run_config_era(run, boundary, eras) == "post"}
-    # Take the first distinct PRs in the already-fetched sample. A missing
-    # selector log or incomplete matrix invalidates that slice, not just a row.
+    # Keep one run per PR and spread log reads across the retained jobs sample.
+    # A missing selector log or incomplete matrix invalidates the replay rather
+    # than changing the sampled mix of small and large PRs.
     rows = []
     seen_prs = set()
     labels = set()
     suffix = re.compile(re.escape(plan.test_job) + r" \(([1-9]\d{0,2})\)")
-    for run in context.jobs.get(path, []):
-        if not run or str(run[0].get("_run_id")) not in run_ids:
-            continue
+    runs = sorted((run for run in context.jobs.get(path, [])
+                   if run and str(run[0].get("_run_id")) in run_ids),
+                  key=lambda run: str(run[0].get("_run_created_at") or ""), reverse=True)
+    for run in runs:
         number = run[0].get("_run_pr_number")
         if not number or number in seen_prs:
             continue
@@ -264,18 +306,34 @@ def _pr_sample(context: CollectedRuns, path: str, plan: Plan) -> list[Sample]:
         if any(timing is None for timing in timings):
             return []
         rows.append((selectors[0], timings))
-        if len(rows) == _MAX_LOGS:
-            break
     if len(rows) < _MIN_RUNS:
+        return []
+    if len(rows) > _MAX_LOGS:
+        # Evenly spaced run indices preserve the mix by run count while
+        # including both ends of the retained history.
+        rows = [rows[i * (len(rows) - 1) // (_MAX_LOGS - 1)] for i in range(_MAX_LOGS)]
+    job_ids = {job.get("id") for job, _ in rows}
+    if None in job_ids:
+        return []
+    if len(logs) + len(job_ids.difference(logs)) > MAX_SELECTOR_LOG_READS:
+        if context.withhold:
+            context.withhold(path, ["OPT24"],
+                             "the selector log limit could not cover a complete shard replay")
         return []
     samples = []
     for selector, timings in rows:
-        log = context.job_log(selector)
+        job_id = selector["id"]
+        if job_id not in logs:
+            log = context.job_log(selector)
+            logs[job_id] = log if log and len(log) <= _SELECTOR_LOG_LIMIT else None
+        log = logs[job_id]
         count = _selected_files(log, plan.selector_command) if log else None
         if count is None or plan.current_shards(count) != len(timings):
             return []
-        durations, setup = zip(*timings)
-        samples.append(Sample(count, durations, setup))
+        if any(timing.named_files not in (None, count) for timing in timings):
+            return []
+        samples.append(Sample(count, tuple(timing.duration for timing in timings),
+                              tuple(timing.setup for timing in timings)))
     return samples
 
 
@@ -324,6 +382,7 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
 
     if context.tree_dirty or context.job_log is None:
         return
+    selector_logs: dict[Any, str | None] = {}
     for path, workflow in context.workflows.items():
         if not isinstance(workflow, dict):
             continue
@@ -331,7 +390,7 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
             plan = _plan(workflow, job_id, job)
             if plan is None:
                 continue
-            sample = _pr_sample(context, path, plan)
+            sample = _pr_sample(context, path, plan, selector_logs)
             if not sample or not _follows_selection(sample):
                 continue
             if plan.second_size is not None and len({len(run.durations) for run in sample}) != 2:
@@ -343,8 +402,8 @@ def detect(context: CollectedRuns) -> Iterable[dict[str, Any]]:
                 continue
             counts = [run.files for run in sample]
             longest = [max(run.durations) for run in sample]
-            evidence = (f"{len(sample)} completed pull requests on one runner class selected "
-                        f"{min(counts)}–{max(counts)} test files. The longest test step on a shard "
+            evidence = (f"{len(sample)} successful runs from distinct pull requests on one runner "
+                        f"class selected {min(counts)}–{max(counts)} test files. The longest test step on a shard "
                         f"took {min(longest):g}–{max(longest):g}s across those runs.")
             note = (f"estimated net runner-minute saving: {saving:.1f} over those "
                     f"{len(sample)} pull requests, using {files_per_shard} files per shard "
