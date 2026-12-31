@@ -11,7 +11,7 @@ from test_e2e_fixture_set import FIXTURE_ROOT, run_fixture
 
 
 def _replay(tmp_path, monkeypatch, *, durations=(10,) * 6 + (90, 95, 100),
-            proof=True, guarded=False, upload="", split_runner=False):
+            proof=True, guarded=False, upload="", split_runner=False, sibling=False):
     fixture = tmp_path / "artifact-tail"
     shutil.copytree(FIXTURE_ROOT / "serial-chain", fixture)
     workflow = fixture / "workflows/ci.yml"
@@ -32,8 +32,12 @@ def _replay(tmp_path, monkeypatch, *, durations=(10,) * 6 + (90, 95, 100),
     document = workflow.read_text()
     if upload:
         document = document.replace("      - run: go run ./cmd/server", upload)
-    workflow.write_text(document.replace("      - run: make test-32",
-                                         declaration + "      - run: make test-32"))
+    document = document.replace("      - run: make test-32",
+                                declaration + "      - run: make test-32")
+    if sibling:
+        document += ("  artifact-sibling:\n    runs-on: ubuntu-latest\n    steps:\n"
+                     + declaration)
+    workflow.write_text(document)
     response = fixture / "responses.json"
     recording = json.loads(response.read_text())
     workflow_runs = recording["workflows"][0]["runs"]
@@ -78,6 +82,12 @@ def _replay(tmp_path, monkeypatch, *, durations=(10,) * 6 + (90, 95, 100),
             lines.extend([f"{finish} Artifact download completed successfully.",
                           recording["logs"]["1103"]])
         recording["logs"][str(job["id"])] = "\n".join(lines)
+        if sibling:
+            other = copy.deepcopy(job)
+            other.update(id=job["id"] + 1, name="artifact-sibling",
+                         html_url=job["html_url"].rsplit("/", 1)[0] + f"/{job['id'] + 1}")
+            jobs.append(other)
+            recording["logs"][str(other["id"])] = "\n".join(lines)
     if not durations:
         recording["workflows"] = []
     response.write_text(json.dumps(recording))
@@ -244,3 +254,52 @@ def test_verifier_checks_artifact_credit_in_a_report_with_no_poles(tmp_path, mon
     check = verify_report.check_pole_not_reframed_as_hygiene(report, path)
     assert not check.ok, "no-pole reports also forbid unbenchmarked artifact credit"
     assert "credits an unbenchmarked artifact change" in check.detail
+
+
+def test_artifact_tail_log_budget_is_shared_across_candidate_jobs(tmp_path, monkeypatch):
+    import verify_report
+
+    findings, report = _replay(tmp_path, monkeypatch, sibling=True)
+    tails = _tail(findings)
+    assert len(tails) == 2, "the second candidate retains a timing-only tail"
+    probed = [attempt for finding in tails for attempt in finding["artifact_download_tail"]["attempts"]
+              if attempt["log_check"] != "not_probed"]
+    assert len(probed) == 4, "the repo spends only four extra artifact log reads"
+
+    path = tmp_path / "scratch/artifact-tail/findings.json"
+    doc = json.loads(path.read_text())
+    additional = next(row for finding in _tail(doc["findings"])
+                      for row in finding["artifact_download_tail"]["attempts"]
+                      if row["seconds"] >= 90 and row["log_check"] == "not_probed")
+    additional["log_check"] = "no_stall_evidence"
+    path.write_text(json.dumps(doc))
+    check = verify_report.check_pole_not_reframed_as_hygiene(report, path)
+    assert not check.ok and "repository probe budget" in check.detail
+
+
+def test_extra_interrupted_run_job_lists_share_a_repository_budget():
+    from detectors import CollectedRuns
+    from detectors.opt80_artifact_download_tail import detect
+
+    paths = ("first.yml", "second.yml")
+    success = "2026-12-01T00:00:00Z"
+    jobs = {"test": {"steps": [{"uses": "actions/download-artifact@v4"}]}}
+    requests = []
+
+    def fetch_runs(runs):
+        requests.extend(run["id"] for run in runs)
+        return []
+
+    context = CollectedRuns(
+        root=None, workflows={path: {"jobs": jobs} for path in paths},
+        runs={path: [{"id": 100 + index, "event": "pull_request", "created_at": success}]
+              for index, path in enumerate(paths)},
+        jobs={}, volumes={}, poles=(), pole_logs=(),
+        all_status_runs={
+            path: [{"id": 10 * index + row + 1, "event": "pull_request",
+                    "status": "completed", "conclusion": "timed_out", "created_at": success}
+                   for row in range(5)] for index, path in enumerate(paths)},
+        cached_jobs=lambda run_id: None, sample_jobs=fetch_runs,
+    )
+    assert list(detect(context)) == []
+    assert len(requests) == 4, "another workflow cannot spend another four job-list reads"

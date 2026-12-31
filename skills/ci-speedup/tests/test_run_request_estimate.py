@@ -663,3 +663,23 @@ def test_log_estimate_counts_opt13_cache_proof_reads(monkeypatch):
     high, ceiling = reads(True, 13)
     assert (high - base_high, ceiling - base_ceiling) == (5, 15)
     assert reads(False, 8) == reads(False, 13)
+
+
+def test_artifact_read_caps_are_included_in_each_estimate(monkeypatch):
+    import request_estimate as est
+    from detectors import opt80_artifact_download_tail as artifact
+
+    def estimate(with_logs, cap):
+        monkeypatch.setattr(artifact, "ARTIFACT_LOG_READ_CAP", cap, raising=False)
+        monkeypatch.setattr(artifact, "ARTIFACT_JOB_LIST_READ_CAP", cap, raising=False)
+        return est.estimate(est.Facts(workflows=3, job_pages=2, repo_runs=None,
+                                      self_hosted=False, scanner_schedules=0, with_logs=with_logs))
+
+    plain, plain_with_probe_cap = estimate(False, 0), estimate(False, 4)
+    drilled, drilled_with_probe_cap = estimate(True, 0), estimate(True, 4)
+    assert plain_with_probe_cap.json_high - plain.json_high == 8
+    assert plain_with_probe_cap.json_ceiling - plain.json_ceiling == 8
+    assert plain_with_probe_cap.log_high == plain.log_high
+    assert drilled_with_probe_cap.json_high - drilled.json_high == 8
+    assert drilled_with_probe_cap.log_high - drilled.log_high == 4
+    assert drilled_with_probe_cap.log_ceiling - drilled.log_ceiling == 4

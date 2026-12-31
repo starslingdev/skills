@@ -10069,6 +10069,7 @@ _VR_OPT80_MIN_TAIL_RUNS = 2
 _VR_OPT80_MIN_PROVEN_TAIL_RUNS = 2
 _VR_OPT80_MIN_GAP_S = 20.0
 _VR_OPT80_LOG_PROBE_MAX = 4
+_VR_OPT80_ARTIFACT_LOG_READ_CAP = 4
 _VR_OPT80_MIN_SAMPLED_OCCURRENCES = 6
 # A fetched log's outcome (`log_probe_outcomes`): `proven`, read-and-CLEAN (the
 # only outcomes the tail axis's N leaves out; coupled to the collector's
@@ -14033,7 +14034,7 @@ def _artifact_tail_error(fact: dict) -> str | None:
     if p95 < floor or len(slow) < _VR_OPT80_MIN_TAIL_RUNS:
         return "OPT80 artifact attempts do not show a slow tail"
     probes = [row for row in rows if row[2] != "not_probed"]
-    if any(row[0] < floor for row in probes) or len(probes) > _VR_OPT80_LOG_PROBE_MAX:
+    if any(row[0] < floor for row in probes) or len(probes) > _VR_OPT80_ARTIFACT_LOG_READ_CAP:
         return "OPT80 artifact log checks exceed the slow-tail probe scope"
     counts = {
         "sampled_runs": len(rows), "slow_runs": len(slow),
@@ -14076,6 +14077,7 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
     except (OSError, json.JSONDecodeError):
         return Check(name, True, "findings unreadable", skipped=True)
     artifacts = [f for f in findings if isinstance(f, dict) and _is_artifact_observation(f)]
+    artifact_probes = 0
     for finding in artifacts:
         pattern = finding["pattern"]
         if finding.get("wall_clock_p50_s") is not None or finding.get("runner_min_saving") is not None:
@@ -14083,8 +14085,12 @@ def check_pole_not_reframed_as_hygiene(report: str, findings_path: Path | None) 
         if f"<summary><strong>{pattern} - {finding.get('title')}</strong>" not in appendix:
             return Check(name, False, f"{pattern} hides its artifact finding")
         if pattern == "OPT80":
-            if error := _artifact_tail_error(_as_dict(finding.get("artifact_download_tail"))):
+            fact = _as_dict(finding.get("artifact_download_tail"))
+            if error := _artifact_tail_error(fact):
                 return Check(name, False, error)
+            artifact_probes += sum(row["log_check"] != "not_probed" for row in fact["attempts"])
+    if artifact_probes > _VR_OPT80_ARTIFACT_LOG_READ_CAP:
+        return Check(name, False, "OPT80 artifact log checks exceed the repository probe budget")
     if not _is_static_only(report):
         opt32_block = next((
             block for block in appendix.split("<details>")

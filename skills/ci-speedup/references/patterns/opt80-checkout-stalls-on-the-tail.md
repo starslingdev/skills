@@ -363,10 +363,13 @@ download steps are withheld because the durations may already include a retry.
 
 A slow tail by itself is a timing observation. Call out a stall only when the
 toolkit records a storage chunk timeout inside the download step's own log
-window. Probe at most four tail logs, and read at most four additional uncached
-job lists for interrupted or failed runs inside the successful sample's time
-window. Count a cancellation during a slow download as time observed, without
-claiming that the download caused the cancellation.
+window. Across the repository, probe at most four artifact tail logs and
+fetch at most four uncached job lists for interrupted or failed runs inside the
+successful sample's time window. The request estimate reserves both allowances,
+using the sampled job-list page count for each additional run. Timing-only
+findings can still be reported when the log allowance is exhausted. Count a
+cancellation during a slow download as time observed, without claiming that
+the download caused the cancellation.
 The findings JSON records each timed attempt's job link when available,
 elapsed seconds, conclusion, and log-check result. The report verifier
 re-derives the distribution and tail totals from those attempts.
@@ -379,3 +382,17 @@ a separate tail result: sum only the observed time above the completed median
 on slow attempts, including elapsed time for interrupted attempts. That is
 measured time spent above baseline in this sample, not a median gain or a
 credited saving. Benchmark the retry overhead and the failure rate first.
+
+
+```json report-defaults-contract
+{
+  "artifact-download-probe-budget": {
+    "decision": "per-pattern-minimums",
+    "sources": {
+      "detectors/opt80_artifact_download_tail.py:ARTIFACT_JOB_LIST_READ_CAP": 4,
+      "detectors/opt80_artifact_download_tail.py:ARTIFACT_LOG_READ_CAP": 4,
+      "verify_report.py:_VR_OPT80_ARTIFACT_LOG_READ_CAP": 4
+    }
+  }
+}
+```

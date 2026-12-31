@@ -9,6 +9,9 @@ from typing import Any
 
 from . import CollectedRuns, Pattern
 
+ARTIFACT_LOG_READ_CAP = 4
+ARTIFACT_JOB_LIST_READ_CAP = 4
+
 _DOWNLOAD = re.compile(r"actions/download-artifact@[^\s]+", re.I)  # report-defaults: internal
 _CHUNK_TIMEOUT = re.compile(
     r"(?:(?:##\[(?:debug|error)\])?(?:response\.message: Artifact download failed: )?)"
@@ -26,6 +29,12 @@ _FIX = (
     "the slow and interrupted transfers as a separate tail."
 )  # report-defaults: internal
 _UNSIZED = "the runner time spent on a bounded retry has not been measured"  # report-defaults: internal
+
+
+@dataclass
+class ProbeBudget:
+    logs_left: int
+    job_lists_left: int
 
 
 @dataclass(frozen=True)
@@ -60,8 +69,9 @@ def _download_jobs(workflow: dict[str, Any]) -> dict[str, str]:
     return names
 
 
-def _sample_jobs(context: CollectedRuns, workflow: str) -> list[list[dict[str, Any]]]:
-    from collect_runs import _OPT80_LOG_PROBE_MAX, _run_config_era
+def _sample_jobs(context: CollectedRuns, workflow: str,
+                 budget: ProbeBudget) -> list[list[dict[str, Any]]]:
+    from collect_runs import _run_config_era
 
     boundary, eras = context.config_eras.get(workflow) or (None, None)
     successful = [
@@ -93,8 +103,11 @@ def _sample_jobs(context: CollectedRuns, workflow: str) -> list[list[dict[str, A
             missing.append(run)
         elif rows:
             samples.append(rows)
-    if context.sample_jobs is not None and missing:
-        samples.extend(context.sample_jobs(missing[:_OPT80_LOG_PROBE_MAX]))
+    if context.sample_jobs is not None and budget.job_lists_left:
+        selected = missing[:budget.job_lists_left]
+        budget.job_lists_left -= len(selected)
+        if selected:
+            samples.extend(context.sample_jobs(selected))
     return samples
 
 
@@ -135,9 +148,9 @@ def _stalled(download: Download, log: str) -> bool:
 
 
 def _tail_finding(context: CollectedRuns, path: str, job_name: str,
-                  observations: list[Download]) -> dict[str, Any] | None:
+                  observations: list[Download], budget: ProbeBudget) -> dict[str, Any] | None:
     from collect_runs import (
-        _OPT80_LOG_PROBE_MAX, _OPT80_MIN_SAMPLED_OCCURRENCES, _OPT80_MIN_TAIL_RUNS,
+        _OPT80_MIN_SAMPLED_OCCURRENCES, _OPT80_MIN_TAIL_RUNS,
         _OPT80_TAIL_P95_ABS_S, _OPT80_TAIL_P95_MULTIPLE, _new_finding,
         _occurrence_runner_label, _percentile,
     )
@@ -152,9 +165,10 @@ def _tail_finding(context: CollectedRuns, path: str, job_name: str,
     slow = [row for row in observations if row.seconds >= floor]
     if p95 < floor or len(slow) < _OPT80_MIN_TAIL_RUNS:
         return None
-    probe = sorted(slow, key=lambda row: row.step_start, reverse=True)[:_OPT80_LOG_PROBE_MAX]
     log_checks = {}
-    if context.job_log:
+    if context.job_log and budget.logs_left:
+        probe = sorted(slow, key=lambda row: row.step_start, reverse=True)[:budget.logs_left]
+        budget.logs_left -= len(probe)
         for row in probe:
             log = context.job_log(row.job)
             if not log:
@@ -211,11 +225,12 @@ def _tail_finding(context: CollectedRuns, path: str, job_name: str,
 def detect(context: CollectedRuns):
     if context.tree_dirty:
         return
+    budget = ProbeBudget(logs_left=ARTIFACT_LOG_READ_CAP, job_lists_left=ARTIFACT_JOB_LIST_READ_CAP)
     for path, workflow in sorted(context.workflows.items()):
         candidates = _download_jobs(workflow)
         if not candidates:
             continue
-        samples = _sample_jobs(context, path)
+        samples = _sample_jobs(context, path, budget)
         for name, display in sorted(candidates.items()):
             observations = {}
             for rows in samples:
@@ -225,7 +240,7 @@ def detect(context: CollectedRuns):
                 row = _observation(jobs[0], display)
                 if row is not None:
                     observations[row.job["id"]] = row
-            finding = _tail_finding(context, path, name, list(observations.values()))
+            finding = _tail_finding(context, path, name, list(observations.values()), budget)
             if finding is not None:
                 yield finding
 
