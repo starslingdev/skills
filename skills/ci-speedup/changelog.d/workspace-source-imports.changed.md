@@ -1,0 +1,1 @@
+- **2026-12-30** — OPT13 names workspace packages whose tests can load source and explains how to retain required coverage of built output (#680).

@@ -1,0 +1,1 @@
+- **2026-12-30** — OPT80 reports artifact download tails and counts cancelled and timed-out transfers separately. OPT110 flags uploads that include an archive and the files it contains (#678).

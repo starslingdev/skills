@@ -1,0 +1,1 @@
+- **2026-12-18** — Use measured test timings to flag a possible production timer cadence in OPT19 and point to the test clock or interval (#626).
