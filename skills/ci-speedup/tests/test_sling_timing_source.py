@@ -640,3 +640,14 @@ def test_data_pass_summary_names_the_timing_source():
     text = summary.build_summary({"timing_sources": _gh_sources()})
     assert "Timing source: gh for every timing (sling is not installed)." in text
     assert "Timing source:" not in summary.build_summary({})
+
+
+def test_sling_is_not_asked_once_the_data_pass_is_out_of_time():
+    client = cr.GhClient()
+    client.stop_at = cr.time.monotonic() - 1
+    asked = FakeRunner({})
+    doc: dict = {}
+    cr._stamp_timing_sources(doc, client, REPO, {}, runner=asked,
+                                       which=lambda _name: "/usr/bin/sling")
+    assert asked.calls == []
+    assert doc["timing_sources"]

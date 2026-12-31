@@ -147,7 +147,7 @@ Only the delivery mechanism varies; the contract is **agent-independent.**
    `catalog_patterns_without_detector` for coverage honesty.
    **Before kicking off the run (phases 2–3 together), give the user a one-line
    time expectation** so the multi-minute wait isn't a surprise, e.g. *"This takes
-   ~1–2 min while I sample your recent CI runs (longer on a large repo)."*
+   ~1–2 min while I sample your recent CI runs (up to 15 min on a large repo)."*
 3. **gh data pass** — `scripts/collect_runs.py` adds the data-driven detectors +
    two-axis sizing from sampled run history (per-job p50/p95/mean, critical-path /
    cluster-floor model from `references/wall-clock-methodology.md`). You don't invoke

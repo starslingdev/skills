@@ -16261,8 +16261,10 @@ def _render_static_only(doc: dict[str, Any], captured_at: str = "",
                 "**not** evidence that your CI is fast or idle. What follows is "
                 "**static-only**: workflow hygiene from pattern analysis, scoped to the "
                 "**cloud bill** (runner-minutes), not measured developer wall-clock. "
-                "Re-run when the GitHub API is reachable again (e.g. once a rate limit "
-                "has reset) to get the measured wall-clock critical path.", ""]
+                + ("A re-run can reach the same time limit on a repository this large."
+                   if ds.get("time_limit_reached") else
+                   "Re-run when the GitHub API is reachable again (e.g. once a rate limit "
+                   "has reset) to get the measured wall-clock critical path."), ""]
     elif _static_stop == "required_suite_empty":
         # The specific banner above already explains why completed PR history produced
         # no scoped population. Do not follow it with the generic no-run-history banner,
@@ -18098,6 +18100,12 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
     out: list[str] = [title, ""]
     out += _metadata_table(doc, repo)
 
+    if _as_dict(doc.get("data_sources")).get("time_limit_reached"):
+        out += ["> [!IMPORTANT]",
+                "> **Partial data: this run reached its time limit.** The figures below use "
+                f"only what was read by then ({cp.get('sampled_pr_count') or 0} PR(s) in the "
+                "gate sample), so a slower check may be missing. See the coverage note under "
+                "Data Sources.", ""]
     # Incomplete coverage is a "read me first" warning - an unscanned file must never
     # read as clean - so it sits above everything. The dropped-finding NOTE is lower-
     # stakes transparency (a flagged-then-gated finding) and renders as bottom matter.

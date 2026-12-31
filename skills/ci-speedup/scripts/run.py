@@ -164,6 +164,10 @@ def _skill_lock_provenance(skill_root: Path) -> str:
 # generous wall-clock ceiling; on timeout we synthesize a non-zero result so the
 # caller's `returncode != 0` guard trips and we stop cleanly instead of hanging.
 _STEP_TIMEOUT_S = 900
+# The data pass stops starting GitHub requests this early, so a slow repo yields a
+# partial result before `_STEP_TIMEOUT_S` kills the step with nothing saved. The gap
+# covers one request already in flight (90s at most) and the offline sizing after it.
+_COLLECT_TIME_LIMIT_S = _STEP_TIMEOUT_S - 150  # report-defaults: internal
 
 
 class _RequestEstimate(NamedTuple):
@@ -197,19 +201,25 @@ class _RequestProbe:
         self.requests = 0
         # Core requests the pass may spend, once rate_limit has been read.
         self.allocation: int | None = None
+        # Rate-limit headers of the latest response.
+        self.headers: dict[str, str] = {}
 
     def json(self, endpoint: str) -> dict:
         self.requests += 1
-        return _gh_json(endpoint)
+        return _gh_json(endpoint, self.headers)
 
 
-def _gh_json(endpoint: str) -> dict:
-    """Read one audited-repository endpoint through the authenticated gh client."""
+def _gh_json(endpoint: str, headers: dict[str, str]) -> dict:
+    """Read one audited-repository endpoint through the authenticated gh client,
+    updating `headers` with the response's own."""
+    from collect_runs import _split_headers_body
     result = subprocess.run(
-        ["gh", "api", endpoint], capture_output=True, text=True, timeout=30)
+        ["gh", "api", "-i", endpoint], capture_output=True, text=True, timeout=30)
+    _, received, body = _split_headers_body(result.stdout or "")
+    headers.update(received)
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or f"gh api failed for {endpoint}")
-    value = json.loads(result.stdout)
+    value = json.loads(body)
     if not isinstance(value, dict):
         raise ValueError(f"gh api returned non-object JSON for {endpoint}")
     return value
@@ -233,6 +243,8 @@ def _estimate_data_pass(
     graphql = resources.get("graphql") or {}
     known_remaining = core.get("remaining")
     remaining = max(0, int(known_remaining or 0))
+    reset_epoch = max(0, int(core.get("reset") or 0))
+    probe.headers.clear()  # /rate_limit's own headers repeat its summary
     # The existing confirmation threshold preserves half the quota by default.
     # Explicit acceptance can use more, with a request reserve still left.
     allocation = (request_estimate.rest_allocation(remaining, accepted=accept_estimate)
@@ -241,14 +253,29 @@ def _estimate_data_pass(
     probe.allocation = allocation
     if allocation is not None and allocation < 3:
         return _RequestEstimate(
-            0, 0, 0, 0, remaining, int(core.get("reset") or 0), probe.requests,
+            0, 0, 0, 0, remaining, reset_epoch, probe.requests,
             budget_unavailable=True)
-    workflows = probe.json(f"repos/{repo}/actions/workflows?per_page=100")
-    runs = probe.json(f"repos/{repo}/actions/runs?per_page=10")
-    recent = runs.get("workflow_runs") if isinstance(runs.get("workflow_runs"), list) else []
-    run_id = next((r.get("id") for r in recent if isinstance(r, dict) and r.get("id")), None)
-    jobs = (probe.json(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")
-            if run_id is not None else {"total_count": 0, "jobs": []})
+    try:
+        workflows = probe.json(f"repos/{repo}/actions/workflows?per_page=100")
+        runs = probe.json(f"repos/{repo}/actions/runs?per_page=10")
+        recent = runs.get("workflow_runs") if isinstance(runs.get("workflow_runs"), list) else []
+        run_id = next((r.get("id") for r in recent if isinstance(r, dict) and r.get("id")), None)
+        jobs = (probe.json(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")
+                if run_id is not None else {"total_count": 0, "jobs": []})
+    finally:
+        # /rate_limit can report far more than GitHub will actually serve. The probes'
+        # own responses, failed ones included, carry the balance that applies, so plan
+        # from the lower one.
+        charged = probe.headers.get("x-ratelimit-remaining", "")
+        if allocation is not None and charged.isdecimal():
+            actual = int(charged) + probe.requests - 1
+            if actual < remaining:
+                remaining = actual
+                reset = probe.headers.get("x-ratelimit-reset", "")
+                reset_epoch = int(reset) if reset.isdecimal() else reset_epoch
+                allocation = request_estimate.rest_allocation(
+                    remaining, accepted=accept_estimate)
+                probe.allocation = allocation
     facts = request_estimate.facts_from_probe(
         workflows, runs, jobs, root=root, with_logs=with_logs,
         elapsed_window=min_sample_days is not None)
@@ -268,7 +295,7 @@ def _estimate_data_pass(
         request_high=probe_requests + totals.json_high,
         log_low=totals.log_low, log_high=totals.log_high,
         remaining=remaining,
-        reset_epoch=max(0, int(core.get("reset") or 0)),
+        reset_epoch=reset_epoch,
         probe_requests=probe_requests,
         request_ceiling=probe_requests + totals.json_ceiling,
         log_ceiling=totals.log_ceiling,
@@ -684,6 +711,7 @@ def _main(argv: list[str] | None, cleanup: list) -> int:
         ]
         if args.repo:
             collect_cmd += ["--repo", args.repo]
+            collect_cmd += ["--time-limit-s", str(_COLLECT_TIME_LIMIT_S)]
         plan = request_estimate.budget_plan if request_estimate is not None else None
         if plan is not None:
             collect_cmd += [

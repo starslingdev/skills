@@ -1009,3 +1009,10 @@ def test_diag_poles_durable_hint_names_the_actual_cause():
 def test_total_30d_volume_skips_none_and_bool():
     doc = {"per_workflow_monthly_volume": {"a": 700, "b": None, "c": 66, "d": True}}
     assert _total_30d_volume(doc) == 766
+
+
+def test_diag_a_time_limit_is_not_a_plain_rerun():
+    doc = _fdoc(ds={"tiers_run": [], "partial_kind": "collection_failed",
+                    "partial_reason": "gh data pass stopped", "time_limit_reached": True})
+    out = "\n".join(empty_spine_diagnostics(doc, "F.json"))
+    assert "RE-RUN the SAME audit" not in out and "can reach the same limit" in out

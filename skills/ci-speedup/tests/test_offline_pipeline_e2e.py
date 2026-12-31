@@ -2144,7 +2144,7 @@ _CHAINED = ".github/workflows/chained.yml"
 
 
 def _collect_in_process(tmp_path, monkeypatch, edit_fixtures=None, edit_workflows=None,
-                        *, with_logs=False):
+                        *, with_logs=False, **collect_kwargs):
     repo_root = tmp_path / "repo"
     _init_repo(repo_root)
     if edit_workflows is not None:
@@ -2166,7 +2166,8 @@ def _collect_in_process(tmp_path, monkeypatch, edit_fixtures=None, edit_workflow
     monkeypatch.setenv("CI_SPEEDUP_GH_FIXTURES", str(fixtures))
     monkeypatch.delenv("CI_SPEEDUP_GH_RECORD", raising=False)
     return cr.collect(json.loads(scan.stdout), _REPO, 20, root=repo_root,
-                      with_logs=with_logs, data_dir=tmp_path / "logs" if with_logs else None)
+                      with_logs=with_logs, data_dir=tmp_path / "logs" if with_logs else None,
+                      **collect_kwargs)
 
 
 @pytest.mark.parametrize("shape", ["same", "different_targets", "writable", "unrecognized_log",

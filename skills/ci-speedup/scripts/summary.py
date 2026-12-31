@@ -382,8 +382,10 @@ def _break_is_transient(doc: dict[str, Any], stage: str | None) -> bool:
     if stage == "collection":
         # A mid-collection abort / API refusal is transient; a gh pass that could not
         # start (no gh / token, or a sandboxed shell) or a --repo-less static run is not
-        # fixed by re-running the SAME way — it needs gh access or `--repo` first.
-        return ds.get("partial_kind") == "collection_failed"
+        # fixed by re-running the SAME way — it needs gh access or `--repo` first. Nor is
+        # a data pass that ran out of time: the repo's size would stop it again.
+        return (ds.get("partial_kind") == "collection_failed"
+                and not ds.get("time_limit_reached"))
     if stage in ("runs", "drill"):
         return True  # a run-list / job-log fetch wipeout is a gh-side gap
     if stage == "pr_kept":
@@ -432,6 +434,9 @@ def _durable_hint(stage: str | None, doc: dict[str, Any]) -> str:
     if stage == "collection":
         if ds.get("partial_kind") == "static_only":
             return "Re-run with --repo <owner/name> to measure CI timings."
+        if ds.get("time_limit_reached"):
+            return ("The data pass ran out of time; a re-run can reach the same limit on a "
+                    "repository this large. Present the static findings.")
         # The reason line above already names the probe failure AND the sandbox remedy.
         return ("Fix gh access as the reason above says (or install gh / run `gh auth "
                 "login`), then re-run the same audit.")

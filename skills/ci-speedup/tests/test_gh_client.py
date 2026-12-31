@@ -385,8 +385,11 @@ def test_prefetched_502s_do_not_block_smaller_job_pages(monkeypatch, no_sleep):
     first = "repos/o/r/actions/runs/7/jobs?per_page=100"
     second = "repos/o/r/actions/runs/8/jobs?per_page=100"
 
+    calls: list[str] = []
+
     def _run(cmd, *args, **kwargs):
         endpoint = cmd[-1]
+        calls.append(endpoint)
         if endpoint.endswith("per_page=100"):
             return _server_error(cmd, *args, **kwargs)
         run_id = int(endpoint.split("/runs/", 1)[1].split("/", 1)[0])
@@ -408,6 +411,9 @@ def test_prefetched_502s_do_not_block_smaller_job_pages(monkeypatch, no_sleep):
     assert second_jobs == [{"id": 8, "name": "pole"}]
     assert not client.gave_up
     assert client.errors == 0
+    # The oversized page fails every time, so it is asked for once, not three times.
+    assert sorted(e for e in calls if e.endswith("per_page=100")) == [first, second]
+    assert no_sleep == []
 
 
 def test_run_jobs_filtered_paginates_and_keeps_the_filter_param():
@@ -1613,6 +1619,35 @@ def test_every_sustained_failure_class_trips_the_breaker_in_bounded_time(
     # Every blocked call — including the ones short-circuited by the breaker — is a
     # coverage gap the banner must see.
     assert client.errors == 200
+
+
+def test_the_time_limit_stops_new_requests_and_keeps_earlier_answers(monkeypatch, no_sleep):
+    clock = [0.0]
+    monkeypatch.setattr(collect_runs.time, "monotonic", lambda: clock[0])
+    calls: list[list[str]] = []
+
+    def _run(cmd, *_args, **_kwargs):
+        calls.append(cmd)
+        clock[0] += 60
+        return _completed(returncode=0, stdout=_ok('{"ok": true}'))
+
+    _patch_run(monkeypatch, _run)
+    client = GhClient()
+    client.stop_at = 100.0
+    answers = [client.json(f"repos/o/r/{i}") for i in range(4)]
+    assert answers == [{"ok": True}, {"ok": True}, None, None]
+    assert client.graphql("query { viewer { login } }") is None
+    assert len(calls) == 2
+    assert client.gave_up and client.time_limit_reached
+    assert client.errors == 2
+
+
+def test_a_rate_limit_wait_never_outlasts_the_time_limit(monkeypatch, no_sleep):
+    _patch_run(monkeypatch, _rate_limited)
+    client = GhClient()
+    client.stop_at = collect_runs.time.monotonic() + 20
+    assert client.json("repos/o/r/a") is None
+    assert no_sleep and max(no_sleep) <= 20
 
 
 def test_a_transient_5xx_that_clears_does_NOT_trip_the_breaker(monkeypatch, no_sleep):

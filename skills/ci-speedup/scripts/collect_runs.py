@@ -799,6 +799,9 @@ class GhClient:
         self.errors = 0
         self.rest_request_budget: int | None = None
         self.rest_budget_exhausted = False
+        # `time.monotonic()` value after which no new request starts (`collect` sets it).
+        self.stop_at: float | None = None
+        self.time_limit_reached = False
         self._rest_core_attempts = 0
         self._rest_search_attempts = 0
         self._rest_remaining: int | None = None
@@ -1007,6 +1010,17 @@ class GhClient:
         coverage gap — a loud, fast, honest failure instead of a multi-hour hang."""
         with self._lock:
             return self._gave_up
+
+    def _stop_if_out_of_time(self) -> None:
+        """Trip the breaker once the time limit passes, so the pass keeps what it
+        measured instead of being killed by run.py's step timeout with nothing saved."""
+        if self.stop_at is None or time.monotonic() < self.stop_at:
+            return
+        with self._lock:
+            if self._gave_up:
+                return
+            self.time_limit_reached = True
+        self._trip_breaker("the data pass reached its time limit")
 
     def _trip_breaker(self, why: str) -> None:
         with self._lock:
@@ -1407,6 +1421,8 @@ class GhClient:
             served_until = until
             served = _GH_MAX_BACKOFF_S if retry_at_cap else min(delay, _GH_MAX_BACKOFF_S)
             retry_at_cap = False  # any later extension uses its own remaining delay
+            if self.stop_at is not None:
+                served = min(served, max(0.0, self.stop_at - time.monotonic()))
             time.sleep(served)
             self._spend_backoff(served)
 
@@ -1456,6 +1472,7 @@ class GhClient:
         seconds, not hours. The timeout case is the one that most needs this: each
         attempt against a hung API costs the full `timeout`, so without the breaker a
         several-hundred-call audit is a multi-hour hang."""
+        self._stop_if_out_of_time()
         if self.gave_up:
             self._bump(error=True)
             logger.debug("gh api %s: skipped — the client gave up (rate-limit "
@@ -1465,6 +1482,7 @@ class GhClient:
         for attempt in range(1, _GH_MAX_ATTEMPTS + 1):
             self._sleep_until_unblocked(retry_at_cap=retry_at_cap)
             retry_at_cap = False
+            self._stop_if_out_of_time()
             if self.gave_up:            # the breaker can trip while we were asleep
                 self._bump(error=True)
                 return None
@@ -1614,7 +1632,17 @@ class GhClient:
                 with self._lock:
                     self._consecutive_auth_failures = 0
             if kind in ("rate_limit", "server_error"):
-                if attempt < _GH_MAX_ATTEMPTS:
+                # GitHub answers a very large run's 100-job page with a slow 502 every
+                # time. `_paginate` re-reads it in smaller pages, so don't repeat it.
+                smaller_jobs_fallback = (
+                    kind == "server_error"
+                    and status == 502
+                    and "/actions/runs/" in endpoint
+                    and endpoint.split("?", 1)[0].endswith("/jobs")
+                    and "per_page=100" in endpoint
+                )
+                # (Only `_paginate` has that fallback; it never sets `allow_missing`.)
+                if attempt < _GH_MAX_ATTEMPTS and (allow_missing or not smaller_jobs_fallback):
                     if kind == "rate_limit":
                         wait = self._rate_limit_wait(headers, attempt)
                         self._record_block(wait)    # pauses every worker, not just this one
@@ -1634,6 +1662,8 @@ class GhClient:
                     continue
                 self._bump(error=True)
                 self._remember_failure_status(endpoint, status, failure_message)
+                if smaller_jobs_fallback:
+                    return None         # `_paginate` logs the smaller-page retry
                 logger.warning(
                     "gh api %s: %s — GAVE UP after %d attempts. This is a REAL "
                     "COVERAGE GAP (the data exists; we were blocked from it), not "
@@ -1644,15 +1674,7 @@ class GhClient:
                 # case is the most expensive of the three (a full `timeout` per
                 # attempt), so gating this on `rate_limit` left the worst case with no
                 # terminal condition at all.
-                smaller_jobs_fallback = (
-                    kind == "server_error"
-                    and status == 502
-                    and "/actions/runs/" in endpoint
-                    and endpoint.split("?", 1)[0].endswith("/jobs")
-                    and "per_page=100" in endpoint
-                )
-                if not smaller_jobs_fallback:
-                    self._note_giveup(kind)
+                self._note_giveup(kind)
                 return None
             if kind == "auth":
                 # `allow_missing` means a resource may legitimately be absent; it
@@ -1712,10 +1734,14 @@ class GhClient:
         self._bump(query=True)
         if self._fixtures_dir:
             return self._replay_json(key, True)
+        self._stop_if_out_of_time()
         if self.gave_up:
             return None
         self._sleep_until_unblocked()
         self._governor.acquire("graphql")
+        self._stop_if_out_of_time()
+        if self.gave_up:
+            return None
         # Keep the recorded key of the original query stable. Live responses also
         # carry the actual cost and balance, which are separate from REST.
         query = query.rstrip()
@@ -2189,18 +2215,19 @@ def _partial_kind(errors: int,
     return None
 
 
-_BUDGET_ABORT_CAUSE = "because the reserved REST request budget was reached"
-
-
 def _stamp_budget_exhaustion(ds: dict[str, Any], client: GhClient) -> None:
-    """Name the request budget, not API failures, as the cause of a budget stop."""
-    if getattr(client, "rest_budget_exhausted", False) is not True:
+    """Name the spent budget (requests or time), not API failures, as the cause."""
+    if getattr(client, "rest_budget_exhausted", False) is True:
+        limit = "the reserved REST request budget"
+    elif getattr(client, "time_limit_reached", False) is True:
+        limit = "the data pass's time limit"
+        ds["time_limit_reached"] = True
+    else:
         return
     reason = str(ds.get("partial_reason") or "")
-    ds["partial_reason"] = (reason.replace(_GENERIC_ABORT_CAUSE, _BUDGET_ABORT_CAUSE)
+    ds["partial_reason"] = (reason.replace(_GENERIC_ABORT_CAUSE, f"because {limit} was reached")
                             if _GENERIC_ABORT_CAUSE in reason else
-                            "the reserved REST request budget was reached before "
-                            "measurement completed"
+                            f"{limit} was reached before measurement completed"
                             + ("; " + reason.replace(" (gh API error)", "") if reason else ""))
 
 
@@ -36328,6 +36355,11 @@ def _stamp_timing_sources(findings_doc: dict[str, Any], client: Any, repo: str,
             and not getattr(client, "_fixtures_dir", None)
             and not getattr(client, "_record_dir", None))
     run = runner or sling_source.run_sling
+    stop_at = getattr(client, "stop_at", None)
+    if stop_at is not None:             # sling's calls share the pass's time limit
+        sling = run
+        run = lambda argv: (sling(argv) if time.monotonic() < stop_at  # noqa: E731
+                            else (None, ""))
     decision = sling_source.select_timing_source(
         repo, runner=run, which=which or shutil.which, live=live)
     # The critical path is asked for the workflows that hold the long poles.
@@ -36350,6 +36382,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             shallow_runs: int = _SHALLOW_RUNS,
             root: "Path | None" = None, *,
             rest_request_budget: int | None = None,
+            time_limit_s: int | None = None,
             pr_job_list_read_cap: int = _PR_SAMPLE_JOB_LIST_READ_CAP,
             min_sample_days: int | None = None) -> dict[str, Any]:
     # Preserve an upstream per-commit handoff before this pass rebuilds
@@ -36388,6 +36421,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         }
         return findings_doc
     client = GhClient()
+    if time_limit_s is not None:
+        client.stop_at = time.monotonic() + time_limit_s
     if rest_request_budget is not None:
         client.rest_request_budget = rest_request_budget
         shallow_runs = min(shallow_runs, max_runs)
@@ -36998,14 +37033,16 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # It used to be pooled PER WORKFLOW — ~10 runs into an 8-wide pool, i.e. one full
     # wave plus a quarter-utilised tail, then teardown and rebuild, 31 times over. The
     # runs are independent across workflows, so flatten the whole shallow sample into
-    # ONE wave: prefetch every planned run's job listing through the shared pool, then
-    # let each workflow's `_gather_run_jobs` below read it straight from the buffer.
-    # `_gather_run_jobs` still zips results back in INPUT order per workflow (and dedups
-    # via `job_memo`), so the per-workflow sample is bit-for-bit what the serial version
-    # produced. Only page 1 is prefetched; a >100-job run paginates live through the
-    # governed `_invoke` from inside `_paginate`.
-    _prefetch_json(client, [_run_jobs_endpoint(repo, r.get("id"))
-                          for _wf, runs, n in shallow_plan for r in runs[:n]])
+    # ONE wave through the shared pool, then let each workflow's `_gather_run_jobs` below
+    # read its own runs from it, in INPUT order, so the per-workflow sample is bit-for-bit
+    # what the serial version produced. Every workflow's newest run comes first and each
+    # run is read to its last page, so a time limit thins the workflows evenly: it neither
+    # drops the last ones nor loses the runs with more than 100 jobs.
+    shallow_jobs = {run.get("id"): jobs for run, jobs in _gather_run_jobs(
+        client, repo,
+        [runs[i] for i in range(max((n for _wf, _runs, n in shallow_plan), default=0))
+         for _wf, runs, n in shallow_plan if i < n],
+        keep_empty=True, memo=job_memo)[0]}
 
     for wf_path, runs, shallow_n in shallow_plan:
         jobs_per_run: list[list[dict[str, Any]]] = []
@@ -37014,7 +37051,9 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         # call cost). Enough to rank which workflows are poles; the deepen pass below
         # fetches the rest for the top candidates so their p50 is exact. A FAILED fetch
         # is a coverage gap (`wf_failures`); a genuinely empty run is just dropped.
-        kept, wf_failures = _gather_run_jobs(client, repo, runs[:shallow_n], memo=job_memo)
+        kept, wf_failures = _gather_run_jobs(
+            client, repo, runs[:shallow_n],
+            fetch=lambda _client, _repo, run_id: shallow_jobs.get(run_id))
         jobs_fetch_failures += wf_failures
         _add_cost_spine_fetch_failures(wf_path, wf_failures)
         if wf_failures and not kept:
@@ -37042,8 +37081,10 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             deepen_stash[wf_path] = (runs[shallow_n:], jobs_per_run, jobs_by_event)
 
     # The breaker can trip on the shallow job pass's fetches, after the triage loop's own
-    # check — the fetches are deferred to the ONE global wave above, so abort here.
-    if getattr(client, "gave_up", False):
+    # check — the fetches are deferred to the ONE global wave above, so abort here. A time
+    # limit is no API failure: go on with what was sampled, the gaps named as usual.
+    if getattr(client, "gave_up", False) and not (
+            getattr(client, "time_limit_reached", False) and jobs_sampled):
         return _abort_gh_pass()
 
     # DEEPEN pass (adaptive, iterate to CONVERGENCE). The shallow ranking is in
@@ -41993,6 +42034,9 @@ def main(argv: list[str] | None = None) -> int:
     # force a single full-depth pass (the pre-adaptive behavior).
     p.add_argument("--shallow-runs", type=int, default=_SHALLOW_RUNS)
     p.add_argument("--rest-request-budget", type=int, default=None)
+    p.add_argument("--time-limit-s", type=int, default=None,
+                   help="Start no new GitHub request after this many seconds; the "
+                        "output keeps what was measured by then.")
     p.add_argument("--pr-job-list-read-cap", type=int, default=_PR_SAMPLE_JOB_LIST_READ_CAP)
     # Pin the run-sampling window so a regen reproduces the same finding set
     # instead of drifting as new runs land. Pass the prior audit's scan time
@@ -42043,6 +42087,7 @@ def main(argv: list[str] | None = None) -> int:
                            data_dir=args.data_dir,
                            shallow_runs=args.shallow_runs,
                            root=args.root, rest_request_budget=args.rest_request_budget,
+                           time_limit_s=args.time_limit_s,
                            pr_job_list_read_cap=args.pr_job_list_read_cap,
                            min_sample_days=args.min_sample_days)
     _capture_bill_gap_workflows(findings_doc)

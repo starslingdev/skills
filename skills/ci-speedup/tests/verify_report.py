@@ -10825,6 +10825,10 @@ def check_opt80_tail_lines(report: str, findings_path: Path | None) -> Check:
         at = report.find(body) if body else -1
         if at != -1:
             spans.append((at, at + len(body)))
+    # Findings kept in the residual section share one OPT80 card, which carries the
+    # same evidence prose for each of them.
+    spans += [m.span() for m in re.finditer(
+        r"<summary><strong>OPT80 - .*?^</details>", report, re.S | re.M)]
     for *_rest, said, pos in phrases:
         if not any(a <= pos < b for a, b in spans):
             bad.append(f"a tail sentence {said!r} sits off its marked line, in "
