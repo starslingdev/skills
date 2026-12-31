@@ -1,0 +1,1 @@
+- **2026-12-30** — OPT132 reports measured sequential workspace publishing to a temporary registry when merge-gating tests wait for it (#676).

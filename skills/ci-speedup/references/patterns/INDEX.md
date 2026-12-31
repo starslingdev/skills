@@ -51,6 +51,7 @@ This order is also the compiled file's order; contributors see `README.md`.
 - OPT88 — Test Concurrency Is a Guess, Not a Measurement (MEDIUM, static) — unmeasured test worker count
 - OPT115 — One Test File Sets a Parallel Test Step's Wall Time (MEDIUM, data-driven) — imbalanced files under a fixed worker count
 - OPT89 — The Slowest Platform Compiles Its Own Tests (HIGH, static) — cross-compile once, test on each platform
+- OPT132 — Workspace packages publish one at a time before CI tests (MEDIUM, data-driven) — sequential test-registry publishing on a required dependency path
 ## Category 5 — Actions and Checkout
 - OPT26 — Outdated Action Major Versions (LOW, static) — old actions/* major versions
 - OPT27 — Duplicate `setup-node` Calls in Same Job (LOW, static) — setup-node twice in a job
