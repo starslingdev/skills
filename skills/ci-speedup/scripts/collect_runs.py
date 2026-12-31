@@ -1493,6 +1493,7 @@ class GhClient:
             # replay short-circuits in `_json_live`/`_text_live` and never reaches here — so
             # the governor is acquired once per real subprocess and never in offline tests.
             self._governor.acquire(_route_key(endpoint))
+            self._stop_if_out_of_time()     # the wait for a slot can cross the limit
             if not self._reserve_rest_request(endpoint):
                 return None
             headers: dict[str, str] = {}
@@ -1523,6 +1524,7 @@ class GhClient:
                     # once, so an unmetered re-issue would be a pool-width burst
                     # the pacing never saw and the call budget never recorded.
                     self._governor.acquire(_route_key(endpoint))
+                    self._stop_if_out_of_time()
                     if not self._reserve_rest_request(endpoint):
                         return None
                     self._bump(query=True)
@@ -2219,6 +2221,7 @@ def _stamp_budget_exhaustion(ds: dict[str, Any], client: GhClient) -> None:
     """Name the spent budget (requests or time), not API failures, as the cause."""
     if getattr(client, "rest_budget_exhausted", False) is True:
         limit = "the reserved REST request budget"
+        ds["request_budget_reached"] = True
     elif getattr(client, "time_limit_reached", False) is True:
         limit = "the data pass's time limit"
         ds["time_limit_reached"] = True
@@ -37082,9 +37085,10 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
 
     # The breaker can trip on the shallow job pass's fetches, after the triage loop's own
     # check — the fetches are deferred to the ONE global wave above, so abort here. A time
-    # limit is no API failure: go on with what was sampled, the gaps named as usual.
-    if getattr(client, "gave_up", False) and not (
-            getattr(client, "time_limit_reached", False) and jobs_sampled):
+    # or request limit is no API failure: go on with what was sampled, the gaps named.
+    if getattr(client, "gave_up", False) and not (jobs_sampled and (
+            getattr(client, "time_limit_reached", False)
+            or getattr(client, "rest_budget_exhausted", False))):
         return _abort_gh_pass()
 
     # DEEPEN pass (adaptive, iterate to CONVERGENCE). The shallow ranking is in

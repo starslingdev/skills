@@ -3,6 +3,8 @@
   instead of being killed at 15 minutes with nothing saved. A run stopped before any
   job was read still gives the static findings only, and the run summary no longer
   advises a plain re-run (#683).
+- **2026-12-31** — A run that uses up its request budget after reading some jobs also
+  keeps them, marked as partial data, instead of dropping every measurement (#683).
 - **2026-12-31** — A run whose 100-job page GitHub answers with a 502 is read in
   30-job pages at once, not after two more slow attempts at the same page (#683).
 - **2026-12-31** — The request budget comes from the balance on real GitHub

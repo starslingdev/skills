@@ -311,7 +311,9 @@ cardinal bug, and it has a dozen possible sites — this is the list of them.
   short-circuits to `None` + a counted gap with no sleep and no subprocess, and
   `collect()` aborts through the SAME disclosed-coverage-gap path the workflow-list
   failure uses (`tiers_run: []`, `partial_kind: collection_failed`, scan.py's static
-  findings intact). A success resets the consecutive count, so the breaker fires on a
+  findings intact). Two stops are not API failures: the time limit (`GhClient.stop_at`) and
+  the reserved request budget. Once some jobs were sampled, those keep what was measured and
+  the report carries a Partial data note. A success resets the consecutive count, so the breaker fires on a
   sustained failure, not on two unlucky calls. Measured over 200 endpoints: every class
   now trips in ≤ 6 subprocess calls.
 - **An EXPECTED absence is not an error.** `allow_missing` (both `json()` and

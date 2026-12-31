@@ -18100,12 +18100,17 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
     out: list[str] = [title, ""]
     out += _metadata_table(doc, repo)
 
-    if _as_dict(doc.get("data_sources")).get("time_limit_reached"):
+    _limits = _as_dict(doc.get("data_sources"))
+    if _limits.get("time_limit_reached") or _limits.get("request_budget_reached"):
+        _limit = "time limit" if _limits.get("time_limit_reached") else "request budget"
+        _unread = ("" if doc.get("required_checks") is not None else
+                   " The required checks were not read, so it cannot say which checks "
+                   "block a merge.")
         out += ["> [!IMPORTANT]",
-                "> **Partial data: this run reached its time limit.** The figures below use "
+                f"> **Partial data: this run reached its {_limit}.** The figures below use "
                 f"only what was read by then ({cp.get('sampled_pr_count') or 0} PR(s) in the "
-                "gate sample), so a slower check may be missing. See the coverage note under "
-                "Data Sources.", ""]
+                f"gate sample), so a slower check may be missing.{_unread} See the coverage "
+                "note under Data Sources.", ""]
     # Incomplete coverage is a "read me first" warning - an unscanned file must never
     # read as clean - so it sits above everything. The dropped-finding NOTE is lower-
     # stakes transparency (a flagged-then-gated finding) and renders as bottom matter.

@@ -2139,3 +2139,17 @@ def test_a_failed_write_keeps_the_claim_so_a_collider_still_raises_and_a_retry_s
     assert (tmp_path / fname).read_text(encoding="utf-8") == bodies[_COLLIDE_A], (
         "re-recording the claimant after a failed write is a plain overwrite, not a collision")
     assert list(tmp_path.iterdir()) == [tmp_path / fname], "no temp-file litter"
+
+
+def test_a_wait_for_a_request_slot_cannot_start_a_call_after_the_time_limit(
+        monkeypatch, no_sleep):
+    clock = [0.0]
+    monkeypatch.setattr(collect_runs.time, "monotonic", lambda: clock[0])
+    calls: list[list[str]] = []
+    _patch_run(monkeypatch, lambda cmd, *_a, **_k: calls.append(cmd))
+    client = GhClient()
+    client.stop_at = 100.0
+    monkeypatch.setattr(client._governor, "acquire",
+                        lambda _route: clock.__setitem__(0, 101.0))
+    assert client.json("repos/o/r/a") is None
+    assert calls == [] and client.time_limit_reached
