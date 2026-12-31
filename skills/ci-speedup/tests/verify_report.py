@@ -6189,8 +6189,9 @@ def check_headline_wait_is_divergence_correct(report: str, findings_path: Path |
     report's own Model check said "Budget on the observed wall"). Re-derives makespan (median
     `chain_facts[].makespan_s`), the chain p50 (median `chain_s`) and the clamped chain wait from the
     FACTS (never from `chain_summary`, the renderer's input), and FAILs when the rendered typical-PR
-    wait understates the makespan while the facts say the wall is materially bigger. SKIPs when there
-    is no >=2-member modal chain, no stamped makespan, the divergence is within threshold (the
+    wait understates the makespan while the facts say the wall is materially bigger. Without a
+    >=2-member modal chain the same threshold applies to the slowest single check's time. SKIPs when
+    there is no stamped makespan, the divergence is within threshold (the
     honest chain-sum lead), or no "typical PR waits" figure is rendered. Standalone; keys on
     `pr_critical_path.chain_facts` + `checks[]` and the rendered bottom line."""
     name = "headline leads with the observed wall when the chain sum diverges from the makespan"
@@ -6201,13 +6202,29 @@ def check_headline_wait_is_divergence_correct(report: str, findings_path: Path |
         return Check(name, True, err, skipped=True)
     cp = _as_dict(_as_dict(data).get("pr_critical_path"))
     modal = _vr_modal_chain(cp)
-    if len(modal) < 2:
-        return Check(name, True, "no >=2-member modal chain — the classic headline forms apply",
-                     skipped=True)
     makespan = _vr_chain_makespan_p50(cp)
     if makespan is None or makespan <= 0:
         return Check(name, True, "no chain_facts makespan stamped (legacy artifact) — no measured "
                      "wall to lead with", skipped=True)
+    # Parse the rendered "A typical PR waits **X**" figure from the Bottom-line paragraph.
+    bl = next((ln for ln in report.splitlines() if "**Bottom line.**" in ln), "")
+    m = re.search(r"A typical PR waits \*\*~?\s*([0-9hms  :]+?)\*\*", bl)
+    wait_s = _parse_clock_to_s(m.group(1)) if m else None
+    if len(modal) < 2:
+        # No common chain: the headline may name one check's time only while that is close to the
+        # wall. Needs per-PR populations, as the renderer does; without them no wall is claimed.
+        if wait_s is None or not _vr_gate_counts(cp)[1]:
+            return Check(name, True, "no >=2-member modal chain, and no rendered wait or per-PR "
+                         "populations to compare with the wall", skipped=True)
+        if wait_s + 2.0 < makespan * (1.0 - _VR_CHAIN_DIVERGENCE_PCT / 100.0):
+            return Check(name, False,
+                         f"the headline says a typical PR waits {_fmt_clock(wait_s)}, one check's "
+                         f"time, but the measured makespan p50 is {_fmt_clock(makespan)} — checks "
+                         "that start later are left out; the headline must lead with the observed "
+                         "wall")
+        return Check(name, True, f"no >=2-member modal chain; the headline wait "
+                     f"{_fmt_clock(wait_s)} is within {_VR_CHAIN_DIVERGENCE_PCT:.0f}% of the "
+                     f"makespan {_fmt_clock(makespan)}")
     # Re-derive the chain p50 (median chain_s) and the clamped chain wait — the SAME clamp the
     # renderer applies (sum floored to the largest modal member p50, capped at the makespan).
     spans = sorted(float(f.get("chain_s") or 0.0) for f in _as_list(cp.get("chain_facts"))
@@ -6230,10 +6247,6 @@ def check_headline_wait_is_divergence_correct(report: str, findings_path: Path |
                      f"chain-vs-makespan divergence {divergence:+.0f}% within ±"
                      f"{_VR_CHAIN_DIVERGENCE_PCT:.0f}% (chain wait {_fmt_clock(chain_wait)}, makespan "
                      f"{_fmt_clock(makespan)}) — the chain-sum lead is honest", skipped=True)
-    # Parse the rendered "A typical PR waits **X**" figure from the Bottom-line paragraph.
-    bl = next((ln for ln in report.splitlines() if "**Bottom line.**" in ln), "")
-    m = re.search(r"A typical PR waits \*\*~?\s*([0-9hms  :]+?)\*\*", bl)
-    wait_s = _parse_clock_to_s(m.group(1)) if m else None
     if wait_s is None:
         return Check(name, True,
                      "chain diverges from the makespan but the Bottom line renders no 'A typical PR "

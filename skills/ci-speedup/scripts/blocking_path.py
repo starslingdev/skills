@@ -17910,7 +17910,14 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         chain_active and _dvg is not None and _makespan_p50 > 0
         and _dvg < -_CHAIN_MAKESPAN_DIVERGENCE_PCT
         and _makespan_p50 > _chain_total + 0.5)
-    _wall_dur = (_clock(_makespan_p50) if _chain_diverges else
+    # The same gap exists without one common chain. When PRs take different paths (a sharded test
+    # job, then a build, then a scan) no chain is modal, and the slowest single check's time leaves
+    # out every check that started after it. Past the same threshold the measured wall leads.
+    _wall_diverges = bool(
+        not chain_active and npop and floor_p50 and _makespan_p50 > 0
+        and (floor_p50 - _makespan_p50) / _makespan_p50 * 100.0
+        < -_CHAIN_MAKESPAN_DIVERGENCE_PCT)
+    _wall_dur = (_clock(_makespan_p50) if _chain_diverges or _wall_diverges else
                  _clock(_chain_total) if chain_active else merge_dur)
     if chain_active:
         merge_dur = _clock(_chain_total)
@@ -17982,6 +17989,23 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         # Deliberately NOT a claim.
         lead = (f"**{merge_dur} until all checks finish.** A PR waits on the slowest "
                 "concurrent check. ")
+    elif _wall_diverges:
+        # `subject` is the data layer's `critical_path_check`, as in form 2 below. A lowered
+        # floor still owes its reconciliation, so the overstatement clause stays.
+        _own_time = (
+            f"; its ~{slowest_dur} is a conditional p50 that overstates the typical wait; across "
+            f"sampled PRs the median PR's slowest check finishes in {merge_dur}, and"
+            if floor_lowered else f" (~{slowest_dur}), and")
+        lead = cs.add(claims.Claim(
+            kind="headline_slowest", subject=floor_name,
+            fields={"merge_dur": _wall_dur, "slowest_dur": slowest_dur,
+                    "floor_name": floor_name, "gate_check": gate_check,
+                    "floor_lowered": floor_lowered,
+                    "makespan_p50_s": round(_makespan_p50, 3)},
+            rendered=_strip_emdashes(
+                f"**{_wall_dur} until all checks finish** — the observed per-PR wall (p50). Here "
+                f"the slowest check a typical PR waits on is `{floor_name}`{_own_time} checks that "
+                "start later make up the rest of the wait. ")))
     elif gate_is_slowest and not floor_lowered:
         # Claims layer (headline family, form 1: gate-is-slowest, name-first). `subject`
         # is the check named in the slowest slot (`gate_check`, which here equals
@@ -18165,7 +18189,7 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
     out += _coverage_gap_banner(doc.get("scan_incomplete"))
     # The PR-floor demotion banner sits right under the coverage warning: it reframes
     # everything below as the PR-floor, so it must be read before the bottom line.
-    _shown_wait = (_makespan_p50 if _chain_diverges else
+    _shown_wait = (_makespan_p50 if _chain_diverges or _wall_diverges else
                    _chain_total if chain_active else floor_p50) or 0.0
     # Both waits run from the first job's start. The commit clock starts earlier, at
     # workflow creation, so comparing against it would hide a later check behind a queue.
@@ -18242,25 +18266,26 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         # Issue #66 fix 2: a headline win above the typical wait co-renders the
         # slow-mode/minority reconciliation (else "~6m28s recoverable" beside a "~2m46s"
         # typical wait reads as saving more than the whole wait).
-        out += [f"> **Bottom line.** A typical PR waits **{merge_dur}** for all checks "
+        out += [f"> **Bottom line.** A typical PR waits **{_wall_dur}** for all checks "
                 f"to finish. The biggest single measured win is **~{_clock(win)}** off "
                 f"the slowest fixable check, `{win_check}` — see [Long pole 1]"
                 "(#pole-1) for the drill-down to the biggest lever."
-                + _recoverable_reconciliation(win, floor_p50), ""]
+                + _recoverable_reconciliation(
+                    win, _makespan_p50 if _wall_diverges else floor_p50), ""]
     elif nwf == 0:
         # All-managed/external gate: there are no file-backed poles, so the report
         # renders ZERO "## Long pole" drill-downs. Don't point the reader at drill-downs
         # that don't exist — say plainly there's no workflow to drill (mirrors the lead).
-        out += [f"> **Bottom line.** A typical PR waits **{merge_dur}** for all checks "
+        out += [f"> **Bottom line.** A typical PR waits **{_wall_dur}** for all checks "
                 "to finish, but every gating check is a managed/external check with no "
                 "editable workflow file — there is no workflow to drill or diff.", ""]
     elif all_poles_withheld:
-        out += [f"> **Bottom line.** A typical PR waits **{merge_dur}** for all checks "
+        out += [f"> **Bottom line.** A typical PR waits **{_wall_dur}** for all checks "
                 "to finish; the pole sections below keep the PR check-run gates visible "
                 "and explain why step timing is withheld until a developer-event job "
                 "sample exists.", ""]
     else:
-        out += [f"> **Bottom line.** A typical PR waits **{merge_dur}** for all checks "
+        out += [f"> **Bottom line.** A typical PR waits **{_wall_dur}** for all checks "
                 "to finish; the per-pole drill-downs below trace where that time goes.",
                 ""]
     # A developer waits from the first workflow's creation until the commit's
