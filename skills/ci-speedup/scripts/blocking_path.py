@@ -8443,7 +8443,8 @@ def _provenance_block(doc: dict[str, Any], repo: str, captured_at: str) -> list[
     # (a status-only / external gate can't be sampled). Name it so the reader sees the gate
     # was measured on the OBSERVABLE required subset — the excluded check is NOT confirmed
     # satisfied here, just unmeasurable — instead of it being silently absent.
-    unobs = cp.get("required_checks_unobservable") or []
+    timed = _as_dict(_as_dict(doc.get("pr_lifecycle")).get("outside_actions")).get("names") or []
+    unobs = [n for n in cp.get("required_checks_unobservable") or [] if n not in timed]
     if unobs:
         shown = ", ".join(f"`{_clean_label(n)}`" for n in unobs[:4])
         more = f" +{len(unobs) - 4} more" if len(unobs) > 4 else ""
@@ -16213,7 +16214,11 @@ def _render_static_only(doc: dict[str, Any], captured_at: str = "",
                 "were present, but no commit ran every observable required check. "
                 "The report keeps the scoped population empty rather than ranking "
                 "unrelated jobs.", ""]
-    _static_unobservable = cp.get("required_checks_unobservable") or []
+    _outside, _outside_leads = _outside_required_lines(doc, cp, 0.0)
+    if _outside_leads:
+        out += _outside
+    _static_unobservable = ([] if _outside_leads else
+                            cp.get("required_checks_unobservable") or [])
     if _static_unobservable:
         _shown = ", ".join(
             f"`{_clean_label(str(name))}`" for name in _static_unobservable[:4])
@@ -16261,8 +16266,10 @@ def _render_static_only(doc: dict[str, Any], captured_at: str = "",
                 "**not** evidence that your CI is fast or idle. What follows is "
                 "**static-only**: workflow hygiene from pattern analysis, scoped to the "
                 "**cloud bill** (runner-minutes), not measured developer wall-clock. "
-                "Re-run when the GitHub API is reachable again (e.g. once a rate limit "
-                "has reset) to get the measured wall-clock critical path.", ""]
+                + ("A re-run can reach the same time limit on a repository this large."
+                   if ds.get("time_limit_reached") else
+                   "Re-run when the GitHub API is reachable again (e.g. once a rate limit "
+                   "has reset) to get the measured wall-clock critical path."), ""]
     elif _static_stop == "required_suite_empty":
         # The specific banner above already explains why completed PR history produced
         # no scoped population. Do not follow it with the generic no-run-history banner,
@@ -16454,6 +16461,49 @@ def _render_static_only(doc: dict[str, Any], captured_at: str = "",
 # touching `render()`'s public contract. Reset at the top of every `render()`
 # call so a stale set from a prior render can never leak into a new manifest.
 _LAST_CLAIMS: claims.ClaimSet | None = None
+
+
+# How much later than the rendered wait a check outside Actions must pass to lead the report.
+_OUTSIDE_LEAD_MIN_S = 60.0  # report-defaults: internal
+_OUTSIDE_LEAD_MIN_SHARE = 0.1  # report-defaults: internal
+
+
+def _outside_required_lines(doc: dict[str, Any], cp: dict[str, Any],
+                            wait_s: float) -> tuple[list[str], bool]:
+    """Required checks that are not GitHub Actions jobs (commit statuses, other apps) are
+    absent from every figure below, so say when they pass if that is clearly later, and
+    which could not be timed. Returns the lines and whether a time leads the report."""
+    outside = _as_dict(_as_dict(doc.get("pr_lifecycle")).get("outside_actions"))
+    timed = list(outside.get("names") or [])
+    untimed = [n for n in dict.fromkeys([*(cp.get("required_checks_unobservable") or []),
+                                         *(cp.get("required_checks_repo_published") or []),
+                                         *(outside.get("rare") or [])]) if n not in timed]
+    median_s = _num(outside.get("median_s")) or 0.0
+    leads = median_s > wait_s + max(_OUTSIDE_LEAD_MIN_S, _OUTSIDE_LEAD_MIN_SHARE * wait_s)
+
+    def shown(names: list[Any]) -> str:
+        more = f" +{len(names) - 4} more" if len(names) > 4 else ""
+        return ", ".join(f"`{_clean_label(str(n))}`" for n in names[:4]) + more
+
+    if leads:
+        rest = f" Not timed: {shown(untimed)}." if untimed else ""
+        return ["> [!IMPORTANT]",
+                "> **Required checks that are not GitHub Actions jobs last passed "
+                f"{_clock(median_s)} after the final commit's checks started.** The clock starts when "
+                "the PR was opened or marked ready, if that was later. {shown(timed)} "
+                f"must pass before a merge. That is the median across {outside.get('prs')} "
+                f"merged PRs (90th percentile {_clock(_num(outside.get('p90_s')) or 0.0)}); the "
+                f"last to pass is usually `{_clean_label(str(outside.get('usually_last')))}`. It "
+                f"can include waiting for a person or a status posted again.{rest} The figures "
+                "below cover only the GitHub Actions jobs, so fixing those alone may not "
+                "shorten the full wait.", ""], True
+    if untimed:
+        return ["> [!IMPORTANT]",
+                "> **The merge wait can be longer than this report's figures.** "
+                f"{shown(untimed)} must pass before a merge, but "
+                f"{'are' if len(untimed) > 1 else 'is'} not among the GitHub Actions jobs this "
+                "report read, so the time is not included below.", ""], False
+    return [], False
 
 
 def _unresolved_gate_lines(cp: dict[str, Any]) -> list[str]:
@@ -18098,13 +18148,33 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
     out: list[str] = [title, ""]
     out += _metadata_table(doc, repo)
 
+    _limits = _as_dict(doc.get("data_sources"))
+    if _limits.get("time_limit_reached") or _limits.get("request_budget_reached"):
+        _limit = "time limit" if _limits.get("time_limit_reached") else "request budget"
+        _unread = ("" if doc.get("required_checks") is not None else
+                   " The required checks were not read, so it cannot say which checks "
+                   "block a merge.")
+        out += ["> [!IMPORTANT]",
+                f"> **Partial data: this run reached its {_limit}.** The figures below use "
+                f"only what was read by then ({cp.get('sampled_pr_count') or 0} PR(s) in the "
+                f"gate sample), so a slower check may be missing.{_unread} See the coverage "
+                "note under Data Sources.", ""]
     # Incomplete coverage is a "read me first" warning - an unscanned file must never
     # read as clean - so it sits above everything. The dropped-finding NOTE is lower-
     # stakes transparency (a flagged-then-gated finding) and renders as bottom matter.
     out += _coverage_gap_banner(doc.get("scan_incomplete"))
     # The PR-floor demotion banner sits right under the coverage warning: it reframes
     # everything below as the PR-floor, so it must be read before the bottom line.
-    out += _pr_floor_fallback_banner(doc, cp)
+    _shown_wait = (_makespan_p50 if _chain_diverges else
+                   _chain_total if chain_active else floor_p50) or 0.0
+    # Both waits run from the first job's start. The commit clock starts earlier, at
+    # workflow creation, so comparing against it would hide a later check behind a queue.
+    _outside, _outside_leads = _outside_required_lines(doc, cp, _shown_wait)
+    _floor_banner = _pr_floor_fallback_banner(doc, cp)
+    if _outside_leads:  # the checks timed above finish later, so this work does not set the wait
+        _floor_banner = [ln.replace(" — the work that sets the developer's merge wait — ",
+                                    ", ") for ln in _floor_banner]
+    out += _floor_banner + _outside
     out += _unresolved_gate_lines(cp)
 
     # Executive summary - the one number a reader wants (total merge wait) and the

@@ -311,7 +311,9 @@ cardinal bug, and it has a dozen possible sites — this is the list of them.
   short-circuits to `None` + a counted gap with no sleep and no subprocess, and
   `collect()` aborts through the SAME disclosed-coverage-gap path the workflow-list
   failure uses (`tiers_run: []`, `partial_kind: collection_failed`, scan.py's static
-  findings intact). A success resets the consecutive count, so the breaker fires on a
+  findings intact). Two stops are not API failures: the time limit (`GhClient.stop_at`) and
+  the reserved request budget. Once some jobs were sampled, those keep what was measured and
+  the report carries a Partial data note. A success resets the consecutive count, so the breaker fires on a
   sustained failure, not on two unlucky calls. Measured over 200 endpoints: every class
   now trips in ≤ 6 subprocess calls.
 - **An EXPECTED absence is not an error.** `allow_missing` (both `json()` and
@@ -4536,6 +4538,11 @@ whose own history is incomplete (force-pushed, a truncated nested connection,
 required checks missing or not green on the merged head, a malformed timestamp)
 is left out and counted by reason; the block shows "Measured N of M" and is
 `not measured` when fewer than 10 PRs remain.
+
+`outside_actions` times required checks that are not GitHub Actions jobs on the merged
+head, from its first job's start (or the PR being opened or marked ready, if later). It
+needs 10 PRs carrying every such check. The report leads with it when it passes later than
+the Actions wait by at least 60 seconds and 10%.
 
 CI running is the union of all GitHub Actions job attempts, clipped to PR life;
 skipped jobs, which GitHub stamps as ending just before they start, count as zero.

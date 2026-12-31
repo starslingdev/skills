@@ -379,6 +379,8 @@ def _break_is_transient(doc: dict[str, Any], stage: str | None) -> bool:
     vs a durable property of the repo/window (re-running reproduces it)?"""
     ds = doc.get("data_sources") or {}
     cp = doc.get("pr_critical_path") or {}
+    if ds.get("time_limit_reached"):
+        return False  # the repo's size would stop a re-run at the same limit
     if stage == "collection":
         # A mid-collection abort / API refusal is transient; a gh pass that could not
         # start (no gh / token, or a sandboxed shell) or a --repo-less static run is not
@@ -490,6 +492,9 @@ def empty_spine_diagnostics(doc: dict[str, Any], findings_path: str,
         if cmd:
             out.append("Re-run:")
             out.append("  " + cmd)
+    elif ds.get("time_limit_reached"):
+        out.append("The data pass ran out of time; a re-run can reach the same limit on a "
+                   "repository this large. Present what this run has, and say it is partial.")
     elif stage == "collection":
         # The gh pass never ran, so nothing about the repo was measured — calling the
         # empty spine a property of the repo would contradict the "broken run" line above.
@@ -573,6 +578,16 @@ def build_summary(doc: dict[str, Any], findings_path: str = "FINDINGS.json",
     out: list[str] = [
         "═══ ci-speedup data-pass summary "
         "(act on this — do not re-query findings.json or re-probe gh) ═══", ""]
+
+    ds_limits = doc.get("data_sources") or {}
+    if ds_limits.get("time_limit_reached") or ds_limits.get("request_budget_reached"):
+        limit = "time limit" if ds_limits.get("time_limit_reached") else "request budget"
+        out += [f"PARTIAL DATA: the data pass reached its {limit}. Only what was read by then "
+                "is measured, so a slower check may be missing. Tell the user this right after "
+                "the measured wait.", ""]
+        if doc.get("required_checks") is None:
+            out += ["The required checks were NOT read: ignore any line below that says none "
+                    "maps to a workflow file.", ""]
 
     # Empty-spine diagnostics FIRST when the funnel emptied on an active repo (or the
     # collection failed) — so the agent sees WHY and a real next step instead of the bare

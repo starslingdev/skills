@@ -7935,10 +7935,12 @@ reported with its saving unsized.
 [How we made our CI 3x faster](https://glass.ramp.com/news/how-we-made-our-ci-3x-faster)
 (December 2026), measured one CPU-bound pytest job: rebuilding 266 routes and
 their models per app instance cost about a third of a second and 18% of the
-suite's CPU, registering about 100 tool schemas per app cost another 10%, and
-building routes and schemas once per process took the backend test job from
-150 seconds to about 100 seconds. Those numbers describe that suite only; they
-are never used as a default saving here.
+suite's CPU, and registering about 100 tool schemas per app cost another 10%.
+Building both once per process, together with clearing the test database in
+one statement (OPT120) and switching off the telemetry writer in tests
+(OPT121), took a backend test job from 150 seconds to about 100. The writeup
+gives no separate saving for this change. Those numbers describe that suite
+only; they are never used as a default saving here.
 
 **Risk:** MEDIUM. Sharing app parts between tests can leak state from one test
 into the next (a dependency override, a mutated registry, cached settings).
