@@ -289,7 +289,7 @@ def _codeowners_covers_workflows(root: Path) -> tuple[str, str]:
         return "fail", ("no CODEOWNERS file at .github/CODEOWNERS, CODEOWNERS, "
                         "or docs/CODEOWNERS, so workflow changes merge with "
                         "the same approvals as any other change")
-    rel = str(found.relative_to(root))
+    rel = found.relative_to(root).as_posix()
     try:
         # utf-8-SIG: a UTF-8 BOM lands in front of the first line and defeats
         # the `^` anchor, so a repo whose first rule covers workflows was
@@ -4954,7 +4954,7 @@ def compute_config_facts(
         # gap) every file that will not parse.
         doc = scan._parse_yaml_text(text, wf, quiet=True) if text else None
         if isinstance(doc, dict):
-            docs.append((_safe_path(str(wf.relative_to(root))), doc))
+            docs.append((_safe_path(wf.relative_to(root).as_posix()), doc))
 
     # Universal facts cannot be asserted over a partially readable set: a
     # workflow we could not parse could be the one that fails them.
