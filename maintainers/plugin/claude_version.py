@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import io
+import re
 import tokenize
 
 from openai_version import release_names
@@ -30,6 +31,7 @@ _ELSEWHERE = {
         "# Optimization patterns\n\nEach pattern has its own file in [patterns/](patterns/INDEX.md). "
         "The single-page copy is in the source repository:\n",
 }
+_ENCODING = re.compile(rb"^[ \t\f]*#.*?coding[:=][ \t]*(?!utf-?8\b)[-\w.]+", re.I)
 _DOCUMENTED = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
 
@@ -50,6 +52,8 @@ def _without_docstrings(tree: ast.Module, keep_module: bool) -> str:
 
 def slim(data: bytes) -> bytes:
     """Python source without its full-line comments and docstrings."""
+    if any(_ENCODING.match(line) for line in data.split(b"\n", 2)[:2]):
+        raise ValueError("the file declares an encoding other than UTF-8")
     text = data.decode("utf-8")
     # Lines as the parser counts them: str.splitlines also breaks on form feeds.
     lines = io.StringIO(text, newline="").readlines()

@@ -89,10 +89,27 @@ def test_a_docstring_beside_code_stops_the_claude_build(source):
         bp.plugin_tree({**source, path: b'def f(): "Doc."; return 1\n'}, "claude")
 
 
-def test_a_build_claude_cannot_check_in_time_is_refused(source):
-    path = "skills/sling/references/big.md"
-    found = bp.problems(bp.plugin_tree({**source, path: b"x" * cv.MAX_TOTAL}, "claude"), "claude")
-    assert any("that Claude's directory can check" in line for line in found)
+def test_a_change_to_the_code_stops_the_claude_build(monkeypatch):
+    token = cv.tokenize.TokenInfo(cv.tokenize.COMMENT, "x = 1", (1, 0), (1, 5), "x = 1")
+    monkeypatch.setattr(cv.tokenize, "generate_tokens", lambda read: [token])
+    with pytest.raises(ValueError, match="changed the code"):
+        cv.slim(b"x = 1\ny = 2\n")
+
+
+@pytest.mark.parametrize("first", [b"", b"#!/usr/bin/env python3\n"])
+def test_python_in_another_encoding_stops_the_claude_build(first):
+    with pytest.raises(ValueError, match="encoding"):
+        cv.slim(first + b"# -*- coding: latin-1 -*-\n")
+    assert cv.slim(first + b"# -*- coding: utf-8 -*-\nx = 1\n") == first + b"x = 1\n"
+
+
+def test_a_package_too_big_for_claude_is_built_but_not_released(small_repo, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(bp, "REPO", small_repo)
+    monkeypatch.setattr(cv, "MAX_TOTAL", 1000)
+    assert bp.main(["--target", "claude", "--commit"]) == 1
+    assert "that Claude's directory is known to check" in capsys.readouterr().err
+    assert bp.main(["--target", "claude", "--out", str(tmp_path / "trial")]) == 0
+    assert "too big to release" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("link, expected", [
@@ -445,6 +462,7 @@ def test_the_release_records_the_commit_it_read_if_head_moves(small_repo, monkey
     monkeypatch.setattr(bp, "REPO", small_repo)
     monkeypatch.setattr(bp, "read_commit", read_then_advance)
     monkeypatch.setattr(bp, "commit_build", record_build)
+    monkeypatch.setattr(cv, "MAX_TOTAL", float("inf"))
 
     assert bp.main(["--target", "claude", "--commit"]) == 0
     line = capsys.readouterr().out.splitlines()[0]

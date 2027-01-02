@@ -23,10 +23,10 @@ The plugin leaves out each skill's `tests/` and `evals/`, except the files in
 
 Claude's package holds `ci-speedup` and `sling`. The directory's **Validate** step
 times out on a larger plugin, so the package also drops changelog entries, two
-long documents, and the comments and docstrings in Python files. The build stops
-when the package is over `MAX_TOTAL`, just above the largest size known to pass. If it does,
-make the package smaller, or validate a larger build in the portal before you
-raise the limit.
+long documents, and the comments and docstrings in Python files. A release
+build stops when the package is over `MAX_TOTAL`, just above the largest size known
+to pass. If it does, make the package smaller, or validate a larger build in the
+portal before you raise the limit.
 
 ChatGPT and Codex get every skill but `ci-wrapped`, with a few edits, listed in
 `openai_version.py`. OpenAI doesn't allow a plugin to sell a digital service, so
