@@ -810,14 +810,15 @@ def test_collect_with_a_spent_log_budget_reports_what_it_left_unread(
         "findings": [],
     }, "o/r", max_runs=2, shallow_runs=2)
     stamp = doc["data_sources"]["shard_compile_probe_logs"]
-    # The critical-path check is read on top of the one log the budget allows, and
-    # the Go job is not reported, because only its log could have shown one package
-    # dominates.
+    # The critical-path check is read on top of the one log the budget allows. That log
+    # goes to the longer Go job, although its repeated work is unknown before the read.
     assert stamp == {"planned": 2, "returned": 2, "beyond_budget": 1}
     assert [p["job"] for p in doc["pr_critical_path"]["poles"]] == ["cargo tests"]
     assert "49m 50s" in _finding(doc, "cargo tests")["measured_evidence"]["note"]
-    assert not [f for f in doc["findings"] if f["pattern"] == "OPT24"
-                and "go tests" in f["affected_jobs"]]
+    assert _finding(doc, "go tests")["wall_clock_p50_s"] == 1000.0
+    jest = _finding(doc, "jest tests")
+    assert jest["wall_clock_p50_s"] == 0.0
+    assert "log was not read" in jest["wall_clock_unsized_reason"]
     report = bp.render(doc, captured_at="2026-11-07T00:00:00Z", bmf=True)
     findings_path = tmp_path / "findings.json"
     report_path = tmp_path / "report.md"
@@ -835,3 +836,38 @@ def test_collect_with_a_spent_log_budget_reports_what_it_left_unread(
     for wrong in ("11 more left unread", "0 more left unread"):
         assert vr._compile_probe_count_violation(
             report.replace("1 more left unread", wrong), findings_path)[0]
+
+
+def test_the_log_budget_holds_when_every_long_job_is_a_pr_check(monkeypatch) -> None:
+    names = [f"jest tests {chr(97 + i // 26)}{chr(97 + i % 26)}" for i in range(40)]
+
+    class _ManyChecksClient(_Client):
+        def json(self, endpoint: str, allow_missing: bool = False):
+            match = re.match(r"repos/o/r/actions/runs/(101|102)/jobs", endpoint)
+            if match:
+                self.queries += 1
+                run_id = int(match.group(1)) * 10
+                return {"jobs": [_job(name, run_id, 1000 + i, i)
+                                 for i, name in enumerate(names)]}
+            if re.match(r"repos/o/r/commits/[^/]+/check-runs", endpoint):
+                self.queries += 1
+                return {"check_runs": [
+                    {"name": name, "started_at": _iso(0), "completed_at": _iso(1000 + i)}
+                    for i, name in enumerate(names)]}
+            if endpoint.endswith("required_status_checks"):
+                self.queries += 1
+                return {"contexts": names}
+            return super().json(endpoint, allow_missing)
+
+    monkeypatch.setattr(cr, "GhClient", _ManyChecksClient)
+    doc = cr.collect({
+        "repo": "o/r", "skill_commit_sha": "installed:unversioned",
+        "workflow_job_graph": {_WORKFLOW: {
+            name.replace(" ", "-"): {"name": name, "needs": []} for name in names}},
+        "findings": [],
+    }, "o/r", max_runs=2, shallow_runs=2)
+    stamp = doc["data_sources"]["shard_compile_probe_logs"]
+    assert len(doc["pr_critical_path"]["poles"]) > cr._OPT79_REPO_LOG_BUDGET
+    assert cr._OPT79_REPO_LOG_BUDGET <= stamp["planned"] <= (
+        cr._OPT79_REPO_LOG_BUDGET + cr._DRILL_DISTINCT_MATRICES), stamp
+    assert stamp["planned"] + stamp["beyond_budget"] == len(names)

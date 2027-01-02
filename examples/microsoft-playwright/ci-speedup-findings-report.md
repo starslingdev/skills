@@ -23,15 +23,15 @@ Runner-minute budget: +0 of +50,656.225 runner-min/mo used (5% of 1,013,124.508 
 >
 > **41m 12s until all checks finish** - `Windows (firefox)` is the slowest check a typical PR waits on (~72m 57s), but it ran on only 4/20 sampled PRs, so a typical PR finishes in 41m 12s. 
 >
-> **⚠️ `.github/workflows/tests_webview_simulator.yml` changed ~176 days ago - this audit measures ONLY the new configuration on a thin sample.** Only 1 sampled run have run on the new configuration (the gate-bearing PRs are all post-change, so there is no pre-change gate run to measure the old config) - treat these numbers as provisional; re-run as post-change history accumulates for stable numbers.
+> **⚠️ `.github/workflows/tests_webview_simulator.yml` changed ~178 days ago - this audit measures ONLY the new configuration on a thin sample.** Only 1 sampled run have run on the new configuration (the gate-bearing PRs are all post-change, so there is no pre-change gate run to measure the old config) - treat these numbers as provisional; re-run as post-change history accumulates for stable numbers.
 >
-> **`.github/workflows/fix-flakes.yml` changed ~166 days ago - narrowed to the current configuration.** This audit measures only the 11 runs since that change; the 8 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
+> **`.github/workflows/fix-flakes.yml` changed ~168 days ago - narrowed to the current configuration.** This audit measures only the 11 runs since that change; the 8 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
 >
-> **`.github/workflows/publish_release.yml` changed ~168 days ago - narrowed to the current configuration.** This audit measures only the 14 runs since that change; the 6 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
+> **`.github/workflows/publish_release.yml` changed ~171 days ago - narrowed to the current configuration.** This audit measures only the 14 runs since that change; the 6 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
 >
-> **`.github/workflows/tests_bidi.yml` changed ~173 days ago - narrowed to the current configuration.** This audit measures only the 8 runs since that change; the 12 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
+> **`.github/workflows/tests_bidi.yml` changed ~175 days ago - narrowed to the current configuration.** This audit measures only the 8 runs since that change; the 12 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
 >
-> **`.github/workflows/tests_secondary.yml` changed ~180 days ago - narrowed to the current configuration.** This audit measures only the 18 runs since that change; the 2 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
+> **`.github/workflows/tests_secondary.yml` changed ~183 days ago - narrowed to the current configuration.** This audit measures only the 18 runs since that change; the 2 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
 >
 > **What gates next:** After this fix, CI is gated by `tests_secondary.yml / Test chrome on macos-latest` at ~3573 s.
 > This projection assumes the full headline saving is realized; a smaller fix may leave the current gate in place.
@@ -364,7 +364,7 @@ DELIVER & VERIFY
 
 **Frequency group:** Long but rarely the last to finish.
 
-**Rarely the merge gate - the actual slowest check a PR waits on, on only 1/20 sampled PRs.** Present on 5/20 PRs, but a slower concurrent check almost always gates ahead of it, so its 59m 33s is throughput/cost, not merge-wait. Speeding it helps only the PRs where it IS the pole - it won't move typical merge-wait.
+**Rarely the merge gate - the last check to finish on only 1/20 sampled PRs.** Present on 5/20 PRs, but another check usually finishes later. If that one waits for this check through `needs:`, its 59m 33s is still part of the wait and speeding it up helps. If they run side by side, speeding it up helps only the PRs where it finishes last.
 
 > **What a change here can buy (wall-clock):** this job's matrix legs run in parallel, so speeding **this one leg** saves only ~13m 32s (the next leg, `Test msedge on windows-latest`, is 46m 01s). Because the legs share one job config, a change that speeds *every* leg at once drops the whole matrix toward the next check, `Test msedge on windows-latest` (46m 01s), for up to **~13m 32s** of merge wait. Per-PR split: 0 on 19 of 20 PRs where another check runs longer; up to 13m 32s on the other 1 of 20 PRs.
 
@@ -400,7 +400,7 @@ REPO: microsoft/playwright (audited at commit 3827650)
 
 THE GATE
 - Workflow `tests_secondary.yml`, job `Test chrome on macos-latest`.
-- Rarely the merge pole - the actual slowest check a PR waits on, on only 1/20 sampled PRs (present on 5/20): P50 59m 33s. A slower concurrent check usually gates ahead, so speeding it helps only the PRs where it IS the pole, not typical merge-wait.
+- Rarely the merge pole - the last check to finish, on only 1/20 sampled PRs (present on 5/20): P50 59m 33s. Another check usually finishes later. If that one waits for this check through `needs:`, speeding this check up still shortens the wait; if they run side by side, it helps only the PRs where this one finishes last.
 
 Runner-minute effect: If the structural fix moves work to added jobs or machines, duplicated checkout and setup raise runner minutes; moving the same work without duplication is roughly level, and removing measured work lowers them.
 
@@ -451,7 +451,7 @@ DELIVER & VERIFY
 
 **Frequency group:** Long but rarely the last to finish.
 
-**Rarely the merge gate - the actual slowest check a PR waits on, on only 0/20 sampled PRs.** Present on 5/20 PRs, but a slower concurrent check almost always gates ahead of it, so its 46m 01s is throughput/cost, not merge-wait. Speeding it helps only the PRs where it IS the pole - it won't move typical merge-wait.
+**Rarely the merge gate - the last check to finish on only 0/20 sampled PRs.** Present on 5/20 PRs, but another check usually finishes later. If that one waits for this check through `needs:`, its 46m 01s is still part of the wait and speeding it up helps. If they run side by side, speeding it up helps only the PRs where it finishes last.
 
 ```text
 Where the job's ~46m 01s goes - every step, slowest first; they run in sequence and roughly add up to the job:
@@ -485,7 +485,7 @@ REPO: microsoft/playwright (audited at commit 3827650)
 
 THE GATE
 - Workflow `tests_secondary.yml`, job `Test msedge on windows-latest`.
-- Rarely the merge pole - the actual slowest check a PR waits on, on only 0/20 sampled PRs (present on 5/20): P50 46m 01s. A slower concurrent check usually gates ahead, so speeding it helps only the PRs where it IS the pole, not typical merge-wait.
+- Rarely the merge pole - the last check to finish, on only 0/20 sampled PRs (present on 5/20): P50 46m 01s. Another check usually finishes later. If that one waits for this check through `needs:`, speeding this check up still shortens the wait; if they run side by side, it helps only the PRs where this one finishes last.
 
 Runner-minute effect: If the structural fix moves work to added jobs or machines, duplicated checkout and setup raise runner minutes; moving the same work without duplication is roughly level, and removing measured work lowers them.
 
@@ -1646,7 +1646,7 @@ failure mode and how you have guarded it before shipping.
 
 | Source | Coverage | Used for |
 | --- | --- | --- |
-| ci-speedup static scan (skill commit `2f048be`, scripts tree `c5f5102c`) | All `.github/workflows/*.yml` under the analyzed tree (3827650) | Static pattern detection (full OPT catalog) |
+| ci-speedup static scan (skill commit `2f048be`, scripts tree `97aa5f10`) | All `.github/workflows/*.yml` under the analyzed tree (3827650) | Static pattern detection (full OPT catalog) |
 | gh runs/jobs API (timestamps) | 161 runs / 1630 jobs sampled | Critical-path + per-step P50 |
 | job logs | not run | Sampled only for a slow pole worth log-level inspection |
 | workflow YAML | 18 from the analyzed checkout | `on:` triggers, matrix/shard axes, job timeouts (detector inputs) |

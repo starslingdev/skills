@@ -28368,6 +28368,7 @@ def _detect_opt24_long_test_no_sharding(
     repo_root: "str | Path | None" = None,
     opt24_withheld: "list[dict[str, Any]] | None" = None,
     unprobed_bases: "set[str] | None" = None,
+    planning: bool = False,
 ) -> list[dict[str, Any]]:
     """Long test jobs with no sharding — catalog body OPT24.
 
@@ -28391,6 +28392,9 @@ def _detect_opt24_long_test_no_sharding(
     `unprobed_bases` names candidates whose log the repo-wide budget left unread. They stay
     listed with no saving credited: what each shard would repeat is unknown, not zero.
     A Go job still fails closed, because only its log shows that one package dominates.
+
+    `planning` sizes each candidate at its largest possible saving, before any log is read, so
+    the budget can rank a compiled job whose repeated work is still unknown.
     """
     sharded_bases = sharded_bases or set()
     # A matrix-fed `go test -run`/`-skip` split is an existing shard only when
@@ -28533,7 +28537,8 @@ def _detect_opt24_long_test_no_sharding(
             continue
         compile_note = ""
         unprobed = base in (unprobed_bases or ())
-        measure_first = unprobed or (compiled_kind is not None and pre_test_floor is None)
+        measure_first = not planning and (
+            unprobed or (compiled_kind is not None and pre_test_floor is None))
         go_extra_unsized = ""
         if go_package is not None:
             shardable = min(float(go_package["seconds"]), p50)
@@ -40298,7 +40303,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
         _provisional = _detect_opt24_long_test_no_sharding(
             _wf_path, _jobs_per_run, 0, vol_by_wf.get(_wf_path),
             sharded_bases=_sharded_bases(_wf_docs.get(_wf_path, {}), root),
-            wf_doc=_wf_docs.get(_wf_path, {}), repo_root=root)
+            wf_doc=_wf_docs.get(_wf_path, {}), repo_root=root, planning=True)
         for _finding in _provisional:
             _opt24_plan.extend(
                 (float(_finding.get("wall_clock_p50_s") or 0.0), _wf_path,
@@ -40307,11 +40312,12 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     _opt24_probe_jobs, _opt24_unread = _opt24_trim_probe_plan(
         _opt24_plan, _OPT79_REPO_LOG_BUDGET,
         {(str(_pole.get("workflow_file") or ""), _matrix_base_name(str(_pole.get("job") or "")))
-         for _pole in ((findings_doc.get("pr_critical_path") or {}).get("poles") or [])})
+         for _pole in drill_poles})
     # A critical matrix leg may already be sharded and therefore never be an
     # OPT24 candidate. Probe one representative leg so its compile/collection
-    # time inside the divided-work step can be disclosed without guessing.
-    for _pole in ((findings_doc.get("pr_critical_path") or {}).get("poles") or []):
+    # time inside the divided-work step can be disclosed without guessing. Only the
+    # checks the report shows are read: `poles` holds every mapped PR check.
+    for _pole in drill_poles:
         _wf_path = str(_pole.get("workflow_file") or "")
         _job_name = str(_pole.get("job") or "")
         _jobs_per_run = jobs_per_run_by_wf.get(_wf_path) or []

@@ -841,7 +841,7 @@ job fetches → the detector loop's run-list family → the rerun-attempt `filte
 listings → the workflow `contents` reads, the cache-evidence logs, the cache push-probe
 logs, the OPT79 net-negative-cache probe logs (up to 24 job logs in one prefetch
 wave, issued without `--with-logs`), the OPT24 test-compile probe logs (up to 24, plus one
-per critical-path check), and the pole drill logs.
+per reported critical-path check), and the pole drill logs.
 
 **Peak memory: the JSON waves are flat, the LOG waves are a bounded window.** The JSON
 responses (run lists, job listings) are retained by the consumer for the rest of the pass
@@ -2590,7 +2590,7 @@ gh usage is frugal: one workflow-list, one total-count per workflow, one
 job-list per sampled run (default 8), one log per hottest cache job under
 `--with-logs`, up to 24 job logs for the OPT79 net-negative-cache probe (one
 prefetch wave, no `--with-logs` needed), up to 24 more (plus one per
-critical-path check) for the OPT24 test-compile probe, and - only for a job that has already cleared every cheap OPT80
+reported critical-path check) for the OPT24 test-compile probe, and - only for a job that has already cleared every cheap OPT80
 gate - up to four job logs for that job's tail runs (`_OPT80_LOG_PROBE_MAX`),
 newest-first. No per-step API calls (step timings come from the job JSON).
 *How* those calls are issued (one shared pool, bounded prefetch waves, a token-wide
