@@ -17852,12 +17852,6 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         floor_p50 = _makespan_p50
     merge_dur = _clock(floor_p50)
     slowest_dur = _clock(slowest_p50)
-    # Issue #66 fix 2: stash the typical merge wait on every pole so `_floor_note` can
-    # reconcile a per-pole recoverable ceiling that exceeds it (a fix cannot give back more
-    # than a TYPICAL PR waits — the excess is the pole's slow-mode/minority figure). Set here,
-    # once floor_p50 is final, on the same pole dicts the per-pole loop renders below.
-    for _p in pole_wfs:
-        _p["_typical_wait_s"] = floor_p50
     floor_lowered = floor_p50 != slowest_p50
     gate_is_slowest = (not src) or floor_name == gate_check
     # ENG-1 PR-N2: when the per-PR chain facts show the typical gate is a
@@ -17910,7 +17904,23 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         chain_active and _dvg is not None and _makespan_p50 > 0
         and _dvg < -_CHAIN_MAKESPAN_DIVERGENCE_PCT
         and _makespan_p50 > _chain_total + 0.5)
+    # The same gap exists without one common chain: PRs take different paths, and the slowest
+    # single check's time leaves out every check that ran before or after it. The figure is the
+    # time some check was running (`busy_p50_s`), not the makespan: with no `needs:` chain tying
+    # the checks together, the makespan can hold hours between two pushes or before a re-run.
+    _busy_p50 = _num(_chs.get("busy_p50_s")) or 0.0
+    _wall_diverges = bool(
+        not chain_active and floor_p50 and _busy_p50 > 0
+        and (floor_p50 - _busy_p50) / _busy_p50 * 100.0 < -_CHAIN_MAKESPAN_DIVERGENCE_PCT)
+    # Issue #66 fix 2: stash the typical merge wait on every pole so `_floor_note` can
+    # reconcile a per-pole recoverable ceiling that exceeds it (a fix cannot give back more
+    # than a TYPICAL PR waits — the excess is the pole's slow-mode/minority figure). Set here,
+    # once the wait is final, on the same pole dicts the per-pole loop renders below.
+    _typical_wait = _busy_p50 if _wall_diverges else floor_p50
+    for _p in pole_wfs:
+        _p["_typical_wait_s"] = _typical_wait
     _wall_dur = (_clock(_makespan_p50) if _chain_diverges else
+                 _clock(_busy_p50) if _wall_diverges else
                  _clock(_chain_total) if chain_active else merge_dur)
     if chain_active:
         merge_dur = _clock(_chain_total)
@@ -17975,6 +17985,11 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                  f"another, so their times add up (the longest path on "
                  f"{int(_chs.get('modal_n') or 0)}/{int(_chs.get('n') or 0)} "
                  "sampled PRs). "))))
+    elif _wall_diverges:
+        # Names no check, so like the generic sentence below it is not a claim. It gives no reason
+        # for the difference: one long check outside the ranked poles can cause it too.
+        lead = (f"**{_wall_dur} until all checks finish.** That is how long a typical PR has "
+                "checks running (p50, idle gaps left out). ")
     elif not npop:
         # Framing-family exclusion (plan 007): a generic mechanics sentence ("waits on the
         # slowest concurrent check") that names no specific check — there is no check-name
@@ -18084,9 +18099,11 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
     # `minority_slow` is "slower than the top pole's OWN p50", which is that wait only when the
     # gate is a single check: on a `needs:` chain the headline wait is the chain total, and the
     # top pole may be a short chain stage, so an 11s check read "slower" than a 4m32s chain.
-    # Keep only checks genuinely slower than the chain total there.
-    _ms_lead = ([c for c in minority_slow if (_num(c.get("p50_s")) or 0.0) > _chain_total]
-                if chain_active else minority_slow)
+    # Keep only checks genuinely slower than the headlined wait there, and likewise when the
+    # headline is the time checks were running.
+    _ms_lead = ([c for c in minority_slow if (_num(c.get("p50_s")) or 0.0)
+                 > (_chain_total if chain_active else _busy_p50)]
+                if chain_active or _wall_diverges else minority_slow)
     if _ms_lead:
         ms = _ms_lead[0]
         ms_name = str(ms.get("name", ""))
@@ -18166,7 +18183,7 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
     # The PR-floor demotion banner sits right under the coverage warning: it reframes
     # everything below as the PR-floor, so it must be read before the bottom line.
     _shown_wait = (_makespan_p50 if _chain_diverges else
-                   _chain_total if chain_active else floor_p50) or 0.0
+                   _chain_total if chain_active else _typical_wait) or 0.0
     # Both waits run from the first job's start. The commit clock starts earlier, at
     # workflow creation, so comparing against it would hide a later check behind a queue.
     _outside, _outside_leads = _outside_required_lines(doc, cp, _shown_wait)
@@ -18242,25 +18259,25 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         # Issue #66 fix 2: a headline win above the typical wait co-renders the
         # slow-mode/minority reconciliation (else "~6m28s recoverable" beside a "~2m46s"
         # typical wait reads as saving more than the whole wait).
-        out += [f"> **Bottom line.** A typical PR waits **{merge_dur}** for all checks "
+        out += [f"> **Bottom line.** A typical PR waits **{_wall_dur}** for all checks "
                 f"to finish. The biggest single measured win is **~{_clock(win)}** off "
                 f"the slowest fixable check, `{win_check}` — see [Long pole 1]"
                 "(#pole-1) for the drill-down to the biggest lever."
-                + _recoverable_reconciliation(win, floor_p50), ""]
+                + _recoverable_reconciliation(win, _typical_wait), ""]
     elif nwf == 0:
         # All-managed/external gate: there are no file-backed poles, so the report
         # renders ZERO "## Long pole" drill-downs. Don't point the reader at drill-downs
         # that don't exist — say plainly there's no workflow to drill (mirrors the lead).
-        out += [f"> **Bottom line.** A typical PR waits **{merge_dur}** for all checks "
+        out += [f"> **Bottom line.** A typical PR waits **{_wall_dur}** for all checks "
                 "to finish, but every gating check is a managed/external check with no "
                 "editable workflow file — there is no workflow to drill or diff.", ""]
     elif all_poles_withheld:
-        out += [f"> **Bottom line.** A typical PR waits **{merge_dur}** for all checks "
+        out += [f"> **Bottom line.** A typical PR waits **{_wall_dur}** for all checks "
                 "to finish; the pole sections below keep the PR check-run gates visible "
                 "and explain why step timing is withheld until a developer-event job "
                 "sample exists.", ""]
     else:
-        out += [f"> **Bottom line.** A typical PR waits **{merge_dur}** for all checks "
+        out += [f"> **Bottom line.** A typical PR waits **{_wall_dur}** for all checks "
                 "to finish; the per-pole drill-downs below trace where that time goes.",
                 ""]
     # A developer waits from the first workflow's creation until the commit's

@@ -202,3 +202,62 @@ def test_guard_skips_a_legacy_artifact_without_a_makespan(tmp_path):
     c = vr.check_headline_wait_is_divergence_correct(bp.render(doc), _write(tmp_path, doc), None)
     assert c.skipped and c.ok, c.detail
     assert "no chain_facts makespan stamped" in c.detail
+
+
+# --------------------------------------------------------------------------- #
+# C. No common chain - PRs take different paths, so one check's time leaves out
+#    every check that ran before or after it.
+# --------------------------------------------------------------------------- #
+def _no_common_chain_doc(busy_s: float, *, b_present: int = 20) -> dict:
+    """20 PRs whose slowest check is `B` (800s), with checks running for `busy_s`. A day passes
+    between the first check and the last, as with a later push or a merge queue."""
+    doc = _doc(86_400.0)
+    cp = doc["pr_critical_path"]
+    for f in cp["chain_facts"]:
+        f.update({"chain": ["B"], "member_spans_s": {"B": 800.0}, "chain_s": 800.0,
+                  "busy_s": busy_s})
+    cp["chain_summary"].update({"modal_chain": ["B"], "chain_p50_s": 800.0, "busy_p50_s": busy_s})
+    cp["populations"] = [
+        [0.05, [["A", 100.0], ["B", 800.0]] if i < b_present else [["A", 100.0]]]
+        for i in range(20)]
+    cp["check_present_n_pr"] = 20
+    return doc
+
+
+def test_without_a_common_chain_the_headline_is_the_time_checks_run(tmp_path):
+    vr = _vr()
+    doc = _no_common_chain_doc(1600.0)          # 26m40s of checks, 13m20s for the slowest
+    md = bp.render(doc)
+    assert "A typical PR waits **26m 40s**" in _bottom_line(md), _bottom_line(md)
+    lead = _chain_lead(md)
+    assert "**26m 40s until all checks finish.**" in lead, lead
+    path = _write(tmp_path, doc)
+    c = vr.check_headline_wait_is_divergence_correct(md, path, None)
+    assert c.ok and not c.skipped, c.detail
+    assert vr.check_headline_wait_within_makespan(md, path, None).ok
+
+
+def test_without_a_common_chain_every_section_uses_the_same_wait():
+    md = bp.render(_no_common_chain_doc(1600.0, b_present=8))   # median PR's slowest is A, 1m40s
+    assert "**26m 40s until all checks finish.**" in _chain_lead(md), _chain_lead(md)
+    assert "1m 40s typical merge wait" not in md
+
+
+def test_without_a_common_chain_a_close_wait_keeps_the_single_check_headline(tmp_path):
+    vr = _vr()
+    doc = _no_common_chain_doc(900.0)           # 11% above the check: within the threshold
+    md = bp.render(doc)
+    assert "A typical PR waits **13m 20s** for all checks to finish" in _bottom_line(md)
+    assert "idle gaps left out" not in md
+    c = vr.check_headline_wait_is_divergence_correct(md, _write(tmp_path, doc), None)
+    assert c.ok and not c.skipped, c.detail
+
+
+def test_guard_FAILS_when_one_checks_time_is_headlined_as_the_wait(tmp_path):
+    vr = _vr()
+    bad = "> **Bottom line.** A typical PR waits **13m 20s** for all checks to finish.\n"
+    doc = _no_common_chain_doc(1600.0)
+    doc["pr_critical_path"]["populations"] = []     # the collector leaves this empty at times
+    c = vr.check_headline_wait_is_divergence_correct(bad, _write(tmp_path, doc), None)
+    assert not c.ok and not c.skipped, c.detail
+    assert "26m 40s" in c.detail
