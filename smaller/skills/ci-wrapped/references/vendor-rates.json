@@ -1,0 +1,180 @@
+{
+  "_comment": [
+    "Third-party runner prices ci-wrapped prices jobs at. One entry per vendor; each size",
+    "names OS, arch and vCPU so a job's labels resolve to exactly one price. effectiveFrom /",
+    "effectiveTo bound the period a price applies to (null = open); a job dated outside every",
+    "period is left unpriced, never priced at a neighbouring rate. checkedAt is the date (UTC)",
+    "each price was last read off pricingUrl."
+  ],
+  "vendors": [
+    {
+      "vendor": "Blacksmith",
+      "labelPrefix": "blacksmith",
+      "pricingUrl": "https://www.blacksmith.sh/pricing",
+      "pricingSource": "the vCPU slider on the pricing page (per-size data attributes)",
+      "archivedCopySha256": "335dbc0ecb72d5fa7730616f2513b2d3d42e3011e95820e5ea20388343830f8e",
+      "generallyAvailableSince": null,
+      "gaSource": "not published; https://www.ycombinator.com/companies/blacksmith lists Founded 2024, Batch Winter 2024 (read 2026-12-15)",
+      "billingIncrement": "minute",
+      "billingIncrementSource": "StarSling owner confirmation, 2026-11-17 (each job rounded up to the whole minute); the pricing page does not state it",
+      "minimumChargeMinutes": 1,
+      "freeMinutesPerMonth": 3000,
+      "freeMinutesSource": "https://www.blacksmith.sh/pricing",
+      "sizes": [
+        {
+          "os": "linux",
+          "arch": "x64",
+          "vcpu": 2,
+          "usdPerMin": 0.004,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "checkedAt": "2026-12-15"
+        },
+        {
+          "os": "linux",
+          "arch": "x64",
+          "vcpu": 4,
+          "usdPerMin": 0.008,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "checkedAt": "2026-12-15"
+        },
+        {
+          "os": "linux",
+          "arch": "x64",
+          "vcpu": 8,
+          "usdPerMin": 0.016,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "checkedAt": "2026-12-15"
+        },
+        {
+          "os": "linux",
+          "arch": "x64",
+          "vcpu": 16,
+          "usdPerMin": 0.032,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "checkedAt": "2026-12-15"
+        },
+        {
+          "os": "linux",
+          "arch": "x64",
+          "vcpu": 32,
+          "usdPerMin": 0.064,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "checkedAt": "2026-12-15"
+        },
+        {
+          "os": "linux",
+          "arch": "arm64",
+          "vcpu": 2,
+          "usdPerMin": 0.0025,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "checkedAt": "2026-12-15"
+        },
+        {
+          "os": "linux",
+          "arch": "arm64",
+          "vcpu": 4,
+          "usdPerMin": 0.005,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "checkedAt": "2026-12-15"
+        },
+        {
+          "os": "linux",
+          "arch": "arm64",
+          "vcpu": 8,
+          "usdPerMin": 0.01,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "checkedAt": "2026-12-15"
+        },
+        {
+          "os": "linux",
+          "arch": "arm64",
+          "vcpu": 16,
+          "usdPerMin": 0.02,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "checkedAt": "2026-12-15"
+        },
+        {
+          "os": "linux",
+          "arch": "arm64",
+          "vcpu": 32,
+          "usdPerMin": 0.04,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "checkedAt": "2026-12-15"
+        },
+        {
+          "os": "windows",
+          "arch": "x64",
+          "vcpu": 2,
+          "usdPerMin": 0.008,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "checkedAt": "2026-12-15"
+        },
+        {
+          "os": "windows",
+          "arch": "x64",
+          "vcpu": 4,
+          "usdPerMin": 0.016,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "checkedAt": "2026-12-15"
+        },
+        {
+          "os": "windows",
+          "arch": "x64",
+          "vcpu": 8,
+          "usdPerMin": 0.032,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "checkedAt": "2026-12-15"
+        },
+        {
+          "os": "windows",
+          "arch": "x64",
+          "vcpu": 16,
+          "usdPerMin": 0.064,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "checkedAt": "2026-12-15"
+        },
+        {
+          "os": "windows",
+          "arch": "x64",
+          "vcpu": 32,
+          "usdPerMin": 0.128,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "checkedAt": "2026-12-15"
+        },
+        {
+          "os": "macos",
+          "arch": "arm64",
+          "vcpu": 6,
+          "usdPerMin": 0.08,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "checkedAt": "2026-12-15"
+        },
+        {
+          "os": "macos",
+          "arch": "arm64",
+          "vcpu": 12,
+          "usdPerMin": 0.16,
+          "effectiveFrom": null,
+          "effectiveTo": null,
+          "checkedAt": "2026-12-15"
+        }
+      ]
+    }
+  ]
+}
