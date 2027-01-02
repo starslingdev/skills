@@ -257,14 +257,14 @@ def advance_verification(
         from pr_waterfall import render_waterfall, waterfall_options
 
         waterfall_options(waterfall)
-    env = os.environ if environ is None else environ
+    setting = os.getenv if environ is None else environ.get
     try:
-        target_runs = max(0, min(4, int(env.get("CI_SPEEDUP_VERIFY_RUNS", "2"))))
+        target_runs = max(0, min(4, int(setting("CI_SPEEDUP_VERIFY_RUNS", "2"))))
     except ValueError:
         target_runs = 2
     try:
         variance_pct = max(0.0, float(
-            env.get("CI_SPEEDUP_VERIFY_VARIANCE_PCT", "20")))
+            setting("CI_SPEEDUP_VERIFY_VARIANCE_PCT", "20")))
     except ValueError:
         variance_pct = 20.0
     if target_runs == 0:

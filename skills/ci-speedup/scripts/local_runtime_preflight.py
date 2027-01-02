@@ -196,11 +196,12 @@ def verify(root, runtime, workflow=None):
     strongest = max(pins, key=lambda pin: len(pin[1]))[1]
     if any(not _compatible(strongest, expected) for _, expected in pins):
         raise ValueError(f"conflicting {runtime} version pins")
-    env = dict(os.environ, RUSTUP_AUTO_INSTALL="0", COREPACK_ENABLE_NETWORK="0",
-               COREPACK_ENABLE_AUTO_PIN="0", npm_config_offline="true",
-               npm_config_manage_package_manager_versions="false", GOTOOLCHAIN="local")
+    # Inherited by the version command below, so that it never downloads anything.
+    os.environ.update(RUSTUP_AUTO_INSTALL="0", COREPACK_ENABLE_NETWORK="0",
+                      COREPACK_ENABLE_AUTO_PIN="0", npm_config_offline="true",
+                      npm_config_manage_package_manager_versions="false", GOTOOLCHAIN="local")
     try:
-        result = subprocess.run(_BINARIES[runtime], cwd=root, env=env, capture_output=True,
+        result = subprocess.run(_BINARIES[runtime], cwd=root, capture_output=True,
                                 text=True, check=False, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         raise ValueError(f"the local {runtime} binary could not report its version") from None

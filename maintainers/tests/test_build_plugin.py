@@ -23,6 +23,7 @@ try:
 finally:
     sys.path.pop(0)
 ov = bp.openai_version
+cv = bp.claude_version
 
 
 def _staged_source(repo: Path, index_copy: Path) -> dict[str, bytes]:
@@ -55,17 +56,60 @@ def test_the_committed_plugin_is_accepted(source, target):
 
 
 @pytest.mark.parametrize("target", bp.TARGETS)
-def test_it_holds_every_skill_and_no_development_files(source, target):
+def test_it_holds_its_skills_and_no_development_files(source, target):
     tree = bp.plugin_tree(source, target)
     skills = {path.split("/")[1] for path in source if path.startswith("skills/")}
-    left_out = {ov.LEFT_OUT_SKILL} if target == "openai" else set()
-    assert left_out < skills
-    assert {p.split("/")[1] for p in tree if p.startswith("skills/")} == skills - left_out
+    held = set(cv.SKILLS) if target == "claude" else skills - {ov.LEFT_OUT_SKILL}
+    assert held < skills
+    assert {p.split("/")[1] for p in tree if p.startswith("skills/")} == held
     dev = {p for p in tree if p.split("/")[2:3] in (["tests"], ["evals"])}
-    assert dev == set(bp.KEPT)
+    assert dev == {path for path in bp.KEPT if path.split("/")[1] in held}
     assert not [p for p in tree if p.startswith(("maintainers/", ".github/"))]
     if target == "claude":
-        assert all(tree[p] == bp.tag_signup(source[p]) for p in tree if p.startswith("skills/"))
+        changed = {p for p in tree if p.startswith("skills/") and tree[p] != bp.tag_signup(source[p])}
+        assert {p for p in changed if not p.endswith((".py", "/CHANGELOG.md"))} == set(cv._ELSEWHERE)
+
+
+@pytest.mark.parametrize("before, after", [
+    (b"#!/usr/bin/env python3\n# note\nx = 1  # kept\n", b"#!/usr/bin/env python3\nx = 1  # kept\n"),
+    (b'def f():\n    """Doc."""\n    return 1\n', b"def f():\n    return 1\n"),
+    (b'class A(E):\n    """Doc\n    more."""\n', b"class A(E):\n    pass\n"),
+    (b'"""Help."""\nprint(__doc__)\n', b'"""Help."""\nprint(__doc__)\n'),
+    (b'x = """\n# text\n"""\n', b'x = """\n# text\n"""\n'),
+    ('s = "é\x0c"\n# note\nt = 2\n'.encode(), 's = "é\x0c"\nt = 2\n'.encode()),
+])
+def test_only_comments_and_docstrings_leave_the_python(before, after):
+    assert cv.slim(before) == after
+    assert isinstance(cv.slim(bp.Executable(before)), bp.Executable)
+
+
+def test_a_docstring_beside_code_stops_the_claude_build(source):
+    path = "skills/ci-speedup/scripts/odd.py"
+    with pytest.raises(bp.BuildError, match="shares its line"):
+        bp.plugin_tree({**source, path: b'def f(): "Doc."; return 1\n'}, "claude")
+
+
+def test_a_change_to_the_code_stops_the_claude_build(monkeypatch):
+    token = cv.tokenize.TokenInfo(cv.tokenize.COMMENT, "x = 1", (1, 0), (1, 5), "x = 1")
+    monkeypatch.setattr(cv.tokenize, "generate_tokens", lambda read: [token])
+    with pytest.raises(ValueError, match="changed the code"):
+        cv.slim(b"x = 1\ny = 2\n")
+
+
+@pytest.mark.parametrize("first", [b"", b"#!/usr/bin/env python3\n"])
+def test_python_in_another_encoding_stops_the_claude_build(first):
+    with pytest.raises(ValueError, match="encoding"):
+        cv.slim(first + b"# -*- coding: latin-1 -*-\n")
+    assert cv.slim(first + b"# -*- coding: utf-8 -*-\nx = 1\n") == first + b"x = 1\n"
+
+
+def test_a_package_too_big_for_claude_is_built_but_not_released(small_repo, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(bp, "REPO", small_repo)
+    monkeypatch.setattr(cv, "MAX_TOTAL", 1000)
+    assert bp.main(["--target", "claude", "--commit"]) == 1
+    assert "that Claude's directory is known to check" in capsys.readouterr().err
+    assert bp.main(["--target", "claude", "--out", str(tmp_path / "trial")]) == 0
+    assert "too big to release" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("link, expected", [
@@ -92,7 +136,7 @@ def test_each_directory_gets_its_own_manifest_and_icon(source):
     assert b["skills"] == "./skills/" and "displayName" not in b
     assert b["requires_local_executor"] is True and "requires_local_executor" not in a
     assert "description" not in b["interface"]
-    assert claude["README.md"] == source[bp.SOURCE + "LISTING.md"]
+    assert claude["README.md"] == source[bp.SOURCE + "claude-listing.md"]
     for tree in (claude, openai):
         assert tree["LICENSE"] == source["LICENSE"]
     assert claude[".claude-plugin/icon.png"] == openai["assets/icon.png"] != b""
@@ -169,17 +213,20 @@ def test_every_replaced_passage_is_pinned():
     assert {len(edit) for edit in edits} == {3, 5}
 
 
-def test_the_openai_changelog_names_the_same_release_without_entries(source, tmp_path):
+def test_each_changelog_names_the_same_release_without_entries(source, tmp_path):
     for target in bp.TARGETS:
         bp.write_folder(bp.plugin_tree(source, target), tmp_path / target)
+    bp.write_folder({p: d for p, d in source.items() if p.startswith("skills/ci-speedup/")},
+                    tmp_path / "source")
     skill = "skills/ci-speedup"
     code = ("import sys, pathlib; sys.path.insert(0, sys.argv[1] + '/scripts'); "
             "import installed_skill as i; print(i.latest_release(pathlib.Path(sys.argv[1])))")
     names = {subprocess.run([sys.executable, "-c", code, str(tmp_path / target / skill)],
                             check=True, capture_output=True, text=True).stdout
-             for target in bp.TARGETS}
+             for target in (*bp.TARGETS, "source")}
     assert len(names) == 1 and names != {"None\n"}
-    assert "(#" not in (tmp_path / "openai" / skill / "CHANGELOG.md").read_text()
+    for target in bp.TARGETS:
+        assert "(#" not in (tmp_path / target / skill / "CHANGELOG.md").read_text()
 
 
 def test_reworded_text_stops_the_openai_build(source):
@@ -231,11 +278,12 @@ def test_the_icon_fits_both_directories(source):
 
 
 @pytest.mark.parametrize("path", [
-    "skills/ci-score/SKILL.md", "skills/ci-secure/references/ci-gate.md", "maintainers/plugin/LISTING.md"])
+    "skills/ci-speedup/SKILL.md", "skills/sling/references/command-reference.md",
+    "maintainers/plugin/claude-listing.md"])
 def test_a_link_into_a_left_out_file_is_refused(source, path):
     broken = {**source, path: source[path] + b"\nSee [the tests](tests/conftest.py).\n"}
     found = bp.problems(bp.plugin_tree(broken, "claude"), "claude")
-    shipped = "README.md" if path.endswith("LISTING.md") else path
+    shipped = "README.md" if path.endswith("listing.md") else path
     assert found == [f"{shipped} links to tests/conftest.py"]
 
 
@@ -341,13 +389,14 @@ def small_repo(source, tmp_path) -> Path:
 
 
 def test_a_release_commit_holds_only_the_plugin_and_moves_nothing(small_repo):
-    tree = bp.plugin_tree(bp.read_commit("HEAD", small_repo), "claude")
+    run = "skills/sling/run.sh"
+    tree = {**bp.plugin_tree(bp.read_commit("HEAD", small_repo), "claude"), run: bp.Executable(b"#!/bin/sh\n")}
     before = _git(small_repo, "for-each-ref"), _git(small_repo, "status", "--porcelain")
     first = bp.commit_build(tree, "HEAD", small_repo)
     assert (_git(small_repo, "for-each-ref"), _git(small_repo, "status", "--porcelain")) == before
     names = _git(small_repo, "ls-tree", "-r", "--name-only", first).splitlines()
     assert sorted(names) == sorted(tree)
-    assert _git(small_repo, "ls-tree", first, "skills/ci-secure/scripts/run.py").startswith("100755")
+    assert _git(small_repo, "ls-tree", first, run).startswith("100755")
     assert _git(small_repo, "rev-list", "--count", first) == "1"
 
     _git(small_repo, "push", "-q", "origin", f"{first}:refs/heads/{bp.BRANCH}")
@@ -413,6 +462,7 @@ def test_the_release_records_the_commit_it_read_if_head_moves(small_repo, monkey
     monkeypatch.setattr(bp, "REPO", small_repo)
     monkeypatch.setattr(bp, "read_commit", read_then_advance)
     monkeypatch.setattr(bp, "commit_build", record_build)
+    monkeypatch.setattr(cv, "MAX_TOTAL", float("inf"))
 
     assert bp.main(["--target", "claude", "--commit"]) == 0
     line = capsys.readouterr().out.splitlines()[0]

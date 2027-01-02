@@ -42,13 +42,13 @@ _MAX_COMPARED_PATHS = 500  # report-defaults: internal
 
 def _git(root: Path, *args: str, timeout: int = _GIT_TIMEOUT_S) -> subprocess.CompletedProcess[str] | None:
     """Run git non-interactively; None when git is missing or the call times out."""
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    os.environ["GIT_TERMINAL_PROMPT"] = "0"  # inherited by git: fail, never ask for a password
     try:
         # Paths come back as raw bytes (`status -z`, `ls-tree -z`): surrogateescape
         # keeps any filename round-trippable instead of raising UnicodeDecodeError.
         return subprocess.run(["git", "-C", str(root), *args], capture_output=True,
                               encoding="utf-8", errors="surrogateescape",
-                              timeout=timeout, env=env)
+                              timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return None
 

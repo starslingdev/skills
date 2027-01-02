@@ -7090,7 +7090,7 @@ impact: HIGH
 class: data-driven
 detector: runtime-ts-loader-profile
 risk: MEDIUM
-affected_files: "scripts/**/*.ts,test/**/*.ts,tests/**/*.ts,.github/workflows/*.yml,.github/workflows/*.yaml,package.json"
+affected_files: "scripts/**/*.ts, test/**/*.ts, tests/**/*.ts, .github/workflows/*.yml, .github/workflows/*.yaml, package.json"
 fix_strategy: runtime-typescript-transpilation-on-the-long-pole
 title_template: "Runtime TypeScript Transpilation on the Long Pole"
 -->

@@ -186,10 +186,10 @@ def select_timing_source(repo: "str | None", *, runner: Runner = run_sling,
     owner: sling reports only on organizations its GitHub App is installed on,
     and a data command for any other one exits 4. So a one-row, `--repo`-scoped
     `sling runs list` follows it, and its rows must belong to `repo`."""
-    env = os.environ if environ is None else environ
+    setting = os.getenv if environ is None else environ.get
     if not live:
         return SourceDecision(SOURCE_GH, "offline_replay")
-    if str(env.get("CI_SPEEDUP_TIMING_SOURCE") or "").strip().lower() == SOURCE_GH:
+    if str(setting("CI_SPEEDUP_TIMING_SOURCE") or "").strip().lower() == SOURCE_GH:
         return SourceDecision(SOURCE_GH, "opted_out")
     if not repo or repo.count("/") != 1 or not all(repo.split("/")):
         return SourceDecision(SOURCE_GH, "invalid_repo")

@@ -1,8 +1,8 @@
 {
   "name": "starsling",
   "displayName": "StarSling",
-  "version": "1.0.1",
-  "description": "Find out why GitHub Actions is slow, grade your CI configuration, scan workflows for critical security holes, and see your year in CI. Built for repositories that run on GitHub Actions.",
+  "version": "1.0.2",
+  "description": "Find out why GitHub Actions is slow and what to fix first, measured from your own workflows and recent runs. With a StarSling account, also ask about any run, failure or CI bill.",
   "author": {
     "name": "StarSling",
     "url": "https://starsling.dev"
@@ -15,7 +15,6 @@
     "ci",
     "ci-cd",
     "performance",
-    "security",
     "devops"
   ]
 }

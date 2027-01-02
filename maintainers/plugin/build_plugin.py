@@ -5,7 +5,8 @@
     python3 maintainers/plugin/build_plugin.py --target claude --commit
     python3 maintainers/plugin/build_plugin.py --target openai --zip FILE
 
-One plugin holds every skill under `skills/`. The build reads a commit
+One plugin is built from the skills under `skills/`. `claude_version.py` and
+`openai_version.py` say what each directory's copy leaves out. The build reads a commit
 (`--rev`, default HEAD), never the working tree, so an uncommitted or ignored
 file cannot ship. RELEASING.md says how the output reaches each directory.
 """
@@ -26,6 +27,7 @@ from pathlib import Path
 
 import yaml
 
+import claude_version
 import openai_version
 
 REPO = Path(__file__).resolve().parents[2]
@@ -149,6 +151,11 @@ def plugin_tree(source: dict[str, bytes], target: str) -> dict[str, bytes]:
     manifest = json.loads(source[SOURCE + "plugin.json"])
     icon = source[SOURCE + "assets/icon.png"]
     if target == "claude":
+        try:
+            tree = claude_version.claude_tree(tree)
+        except (SyntaxError, ValueError) as error:
+            raise BuildError(f"claude_version.py: {error}") from None
+        tree["README.md"] = source[SOURCE + "claude-listing.md"]
         tree[".claude-plugin/plugin.json"] = _json(manifest)
         tree[".claude-plugin/icon.png"] = icon
     else:
@@ -241,6 +248,16 @@ def reviewer_holds(tree: dict[str, bytes]) -> list[str]:
     return held
 
 
+def oversize(tree: dict[str, bytes]) -> str | None:
+    """Why Claude's directory would time out on this package. This stops a release, not
+    other builds, so a larger one can still be tried in the portal."""
+    total = sum(map(len, tree.values()))
+    if total <= claude_version.MAX_TOTAL:
+        return None
+    return (f"the plugin is {total / 1e6:.2f} MB, over the "
+            f"{claude_version.MAX_TOTAL / 1e6:.2f} MB that Claude's directory is known to check in time")
+
+
 def _mode(data: bytes) -> int:
     return 0o755 if isinstance(data, Executable) else 0o644
 
@@ -319,6 +336,9 @@ def main(argv: list[str] | None = None) -> int:
         found = problems(tree, args.target)
         if found:
             raise BuildError("not built:\n  " + "\n  ".join(found))
+        too_big = oversize(tree) if args.target == "claude" else None
+        if args.commit and too_big:
+            raise BuildError(f"not built:\n  {too_big}")
         if args.commit:
             made = f"commit {commit_build(tree, source, REPO)}"
         elif args.out:
@@ -336,6 +356,8 @@ def main(argv: list[str] | None = None) -> int:
     size = sum(map(len, tree.values())) / 1024 / 1024
     print(f"built {args.target} plugin: {len(tree)} files, {size:.1f} MiB -> {made}")
     if args.target == "claude":
+        if too_big:
+            print(f"too big to release: {too_big}")
         for line in reviewer_holds(tree):
             print(f"a reviewer will check: {line}")
     return 0
