@@ -5,7 +5,8 @@
     python3 maintainers/plugin/build_plugin.py --target claude --commit
     python3 maintainers/plugin/build_plugin.py --target openai --zip FILE
 
-One plugin holds every skill under `skills/`. The build reads a commit
+One plugin is built from the skills under `skills/`. `claude_version.py` and
+`openai_version.py` say what each directory's copy leaves out. The build reads a commit
 (`--rev`, default HEAD), never the working tree, so an uncommitted or ignored
 file cannot ship. RELEASING.md says how the output reaches each directory.
 """
@@ -26,6 +27,7 @@ from pathlib import Path
 
 import yaml
 
+import claude_version
 import openai_version
 
 REPO = Path(__file__).resolve().parents[2]
@@ -149,6 +151,11 @@ def plugin_tree(source: dict[str, bytes], target: str) -> dict[str, bytes]:
     manifest = json.loads(source[SOURCE + "plugin.json"])
     icon = source[SOURCE + "assets/icon.png"]
     if target == "claude":
+        try:
+            tree = claude_version.claude_tree(tree)
+        except (SyntaxError, ValueError) as error:
+            raise BuildError(f"claude_version.py: {error}") from None
+        tree["README.md"] = source[SOURCE + "claude-listing.md"]
         tree[".claude-plugin/plugin.json"] = _json(manifest)
         tree[".claude-plugin/icon.png"] = icon
     else:
@@ -195,6 +202,10 @@ def problems(tree: dict[str, bytes], target: str) -> list[str]:
     """What a directory would refuse, plus links that broke in packaging."""
     found = broken_links(tree)
     found += [f"{path} is over 5 MiB" for path, data in tree.items() if len(data) > MAX_FILE]
+    total = sum(map(len, tree.values()))
+    if target == "claude" and total > claude_version.MAX_TOTAL:
+        found.append(f"the plugin is {total / 1e6:.2f} MB, over the "
+                     f"{claude_version.MAX_TOTAL / 1e6:.2f} MB that Claude's directory can check")
     folder = ".claude-plugin" if target == "claude" else ".codex-plugin"
     manifest = json.loads(tree[f"{folder}/plugin.json"])
     try:

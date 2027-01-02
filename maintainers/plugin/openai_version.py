@@ -148,10 +148,13 @@ def _apply(tree: dict[str, bytes], edits: tuple) -> None:
         tree[path] = type(tree[path])((text[:start] + new + text[stop:]).encode())
 
 
-def _release_names(changelog: bytes, pending: bool) -> bytes:
-    """A changelog without its entries, which quote prices. A skill reads its release
-    name from the first dated heading, and whether anything came after it."""
-    text = changelog.decode("utf-8")
+def release_names(path: str, shared: dict[str, bytes]) -> bytes:
+    """The changelog at `path` without its entries, which are long and quote prices. A
+    skill reads its release name from the first dated heading, and whether anything came
+    after it."""
+    text = shared[path].decode("utf-8")
+    pending = any(name.startswith(path[:-len("CHANGELOG.md")] + "changelog.d/")
+                  and not name.endswith("/README.md") for name in shared)
     releases = re.findall(r"^## +\[?v?\d.*$", text, re.M)
     unreleased = text[:text.index(releases[0])] if releases else text
     pending = pending or re.search(r"^\s*[-*] ", unreleased, re.M) is not None
@@ -166,9 +169,7 @@ def openai_tree(shared: dict[str, bytes]) -> dict[str, bytes]:
             if not path.startswith(f"skills/{LEFT_OUT_SKILL}/")
             and "/changelog.d/" not in path}
     for path in [path for path in tree if path.endswith("/CHANGELOG.md")]:
-        pending = any(name.startswith(path[:-len("CHANGELOG.md")] + "changelog.d/")
-                      and not name.endswith("/README.md") for name in shared)
-        tree[path] = _release_names(tree[path], pending)
+        tree[path] = release_names(path, shared)
     _apply(tree, _LISTING_EDITS + _NEUTRAL_EDITS + _SAMPLE_EDITS)
     if _FACTS in tree or _TRIAL in tree:
         _apply(tree, _OFFER_EDITS)
