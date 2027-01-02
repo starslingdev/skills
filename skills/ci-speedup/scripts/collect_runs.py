@@ -27695,7 +27695,7 @@ def _detect_shared_substep(
                 demote = (
                     f"off the typical merge-gating critical path — the cluster jobs are the actual "
                     f"slowest check a PR waits on, on only ~{pole_max}/{present_n_pr} sampled PRs "
-                    f"(a slower concurrent check gates ahead of them), so the spine demotes them; "
+                    f"(another check usually finishes later), so the spine demotes them; "
                     f"this is a runner-minute (bill) saving, not developer wall-clock")
             else:
                 # (b2) WORKFLOW-level minority: the whole workflow is the per-PR slowest on only a
@@ -28367,6 +28367,8 @@ def _detect_opt24_long_test_no_sharding(
     logs_by_job_id: "dict[Any, str] | None" = None,
     repo_root: "str | Path | None" = None,
     opt24_withheld: "list[dict[str, Any]] | None" = None,
+    unprobed_bases: "set[str] | None" = None,
+    planning: bool = False,
 ) -> list[dict[str, Any]]:
     """Long test jobs with no sharding — catalog body OPT24.
 
@@ -28386,6 +28388,13 @@ def _detect_opt24_long_test_no_sharding(
     Those leave no literal `shard`/`partition` token in the rendered job name, so the
     name-only heuristic below can't see them — without this they were false-positived
     as 'no shard axis observed' on a job that is already split.
+
+    `unprobed_bases` names candidates whose log the repo-wide budget left unread. They stay
+    listed with no saving credited: what each shard would repeat is unknown, not zero.
+    A Go job still fails closed, because only its log shows that one package dominates.
+
+    `planning` sizes each candidate at its largest possible saving, before any log is read, so
+    the budget can rank a compiled job whose repeated work is still unknown.
     """
     sharded_bases = sharded_bases or set()
     # A matrix-fed `go test -run`/`-skip` split is an existing shard only when
@@ -28527,7 +28536,9 @@ def _detect_opt24_long_test_no_sharding(
                 and logs_by_job_id is not None):
             continue
         compile_note = ""
-        measure_first = compiled_kind is not None and pre_test_floor is None
+        unprobed = base in (unprobed_bases or ())
+        measure_first = not planning and (
+            unprobed or (compiled_kind is not None and pre_test_floor is None))
         go_extra_unsized = ""
         if go_package is not None:
             shardable = min(float(go_package["seconds"]), p50)
@@ -28568,6 +28579,10 @@ def _detect_opt24_long_test_no_sharding(
         elif measure_first:
             wc = 0.0
             compile_note = (
+                "This job's log was not read, because the log budget went to jobs whose "
+                "possible saving is at least as large. Measure the work every shard would repeat before "
+                "choosing a shard count; no saving is credited yet."
+            ) if unprobed else (
                 f"This {compiled_kind} test step has no measurable pre-test compile "
                 "split. Measure that repeated floor before choosing a shard count; no saving "
                 "is credited yet."
@@ -28670,7 +28685,8 @@ def _detect_opt24_long_test_no_sharding(
             if is_global_pole:
                 why = (f"The run waits on `{base}` because no concurrent job takes as "
                        f"long; splitting it across parallel shards parallelizes the long "
-                       f"pole, cutting the critical path by ~{wc_eff:.0f}s")
+                       + ("pole, by an amount not measured yet" if measure_first else
+                          f"pole, cutting the critical path by ~{wc_eff:.0f}s"))
             else:
                 why = (f"`{parallel_longer[0][0]}` runs concurrently and is at least as "
                        f"long, so sharding `{base}` alone doesn't cut the run's wall-clock "
@@ -28695,8 +28711,10 @@ def _detect_opt24_long_test_no_sharding(
                          f"over {len(samples)} sampled runs — no `shard`/`partition` "
                          f"axis in any sampled job name."),
                 note=("The link opens the slowest observed run's job log. Sharding "
-                      "splits this work across parallel jobs, cutting the critical "
-                      f"path by ~{wc:.0f}s (does not reduce runner-minutes)."))
+                      "splits this work across parallel jobs, "
+                      + ("by an amount not measured yet" if measure_first else
+                         f"cutting the critical path by ~{wc:.0f}s")
+                      + " (does not reduce runner-minutes)."))
         if compile_note:
             me["note"] = f"{me['note']} {compile_note}"
         if partition_note:
@@ -28760,6 +28778,11 @@ def _detect_opt24_long_test_no_sharding(
                 pre_test_floor + separate_setup, 1)
         elif measure_first:
             finding["pre_test_floor_unmeasured"] = True
+            if not siblings or is_global_pole:
+                finding["wall_clock_unsized_reason"] = (
+                    "this job's log was not read, so the work every shard would repeat is unknown"
+                    if unprobed else
+                    "the compile work every shard would repeat has not been measured")
         elif go_extra_unsized:
             # The repeated floor is unmeasurable; pricing only the separate
             # steps would give the monthly line a smaller base than the shard
@@ -28780,6 +28803,25 @@ def _detect_opt24_long_test_no_sharding(
                     "runner_minute_setup_floor_s"]
         out.append(finding)
     return out
+
+
+def _opt24_trim_probe_plan(
+    plan: "list[tuple[float, str, str, dict[str, Any]]]", budget: int,
+    reserved: "set[tuple[str, str]] | None" = None,
+) -> "tuple[list[dict[str, Any]], dict[str, set[str]]]":
+    """The repo-wide OPT24 log plan `(possible saving, workflow, job base, job)` cut to
+    `budget`, largest saving first: `(jobs to read, {workflow: bases left unread})`.
+    `reserved` `(workflow, job base)` pairs, the critical-path checks, are read on top of it.
+
+    The plan has one log per long test job, with no ceiling, so a repository with hundreds of
+    them spent hundreds of downloads here and could reach the data pass's time limit."""
+    kept = [row for row in plan if (row[1], row[2]) in (reserved or ())]
+    ordered = sorted((row for row in plan if (row[1], row[2]) not in (reserved or ())),
+                     key=lambda row: -row[0])
+    unread: dict[str, set[str]] = {}
+    for _saving, wf, base, _job in ordered[budget:]:
+        unread.setdefault(wf, set()).add(base)
+    return [row[3] for row in kept + ordered[:budget]], unread
 
 
 def _opt24_representative_log_jobs(
@@ -40254,20 +40296,28 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     # detector's cheap gates pass, then fetch all selected logs in one wave. A compiled
     # step whose probe is absent or does not expose a measurable split is left visible
     # but uncredited; unknown never becomes an assumed-zero compile floor.
-    _opt24_probe_jobs: list[dict[str, Any]] = []
+    _opt24_plan: list[tuple[float, str, str, dict[str, Any]]] = []
     for _wf_path, _jobs_per_run in jobs_per_run_by_wf.items():
         if not _jobs_per_run:
             continue
         _provisional = _detect_opt24_long_test_no_sharding(
             _wf_path, _jobs_per_run, 0, vol_by_wf.get(_wf_path),
             sharded_bases=_sharded_bases(_wf_docs.get(_wf_path, {}), root),
-            wf_doc=_wf_docs.get(_wf_path, {}), repo_root=root)
-        _opt24_probe_jobs.extend(
-            _opt24_representative_log_jobs(_jobs_per_run, _provisional))
+            wf_doc=_wf_docs.get(_wf_path, {}), repo_root=root, planning=True)
+        for _finding in _provisional:
+            _opt24_plan.extend(
+                (float(_finding.get("wall_clock_p50_s") or 0.0), _wf_path,
+                 str(_finding["affected_jobs"][0]), _job)
+                for _job in _opt24_representative_log_jobs(_jobs_per_run, [_finding]))
+    _opt24_probe_jobs, _opt24_unread = _opt24_trim_probe_plan(
+        _opt24_plan, _OPT79_REPO_LOG_BUDGET,
+        {(str(_pole.get("workflow_file") or ""), _matrix_base_name(str(_pole.get("job") or "")))
+         for _pole in drill_poles})
     # A critical matrix leg may already be sharded and therefore never be an
     # OPT24 candidate. Probe one representative leg so its compile/collection
-    # time inside the divided-work step can be disclosed without guessing.
-    for _pole in ((findings_doc.get("pr_critical_path") or {}).get("poles") or []):
+    # time inside the divided-work step can be disclosed without guessing. Only the
+    # checks the report shows are read: `poles` holds every mapped PR check.
+    for _pole in drill_poles:
         _wf_path = str(_pole.get("workflow_file") or "")
         _job_name = str(_pole.get("job") or "")
         _jobs_per_run = jobs_per_run_by_wf.get(_wf_path) or []
@@ -40306,6 +40356,7 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
     _opt24_probe_stamp = {
         "planned": len(_opt24_probe_jobs),
         "returned": len(opt24_logs),
+        "beyond_budget": sum(len(bases) for bases in _opt24_unread.values()),
     }
     for _pole in ((findings_doc.get("pr_critical_path") or {}).get("poles") or []):
         _wf_path = str(_pole.get("workflow_file") or "")
@@ -40378,7 +40429,8 @@ def collect(findings_doc: dict[str, Any], repo: str | None,
             wf_doc=_wf_docs.get(wf_path, {}),
             overlap_withheld=_overlap_withheld,
             logs_by_job_id=opt24_logs, repo_root=root,
-            opt24_withheld=_opt24_withheld)
+            opt24_withheld=_opt24_withheld,
+            unprobed_bases=_opt24_unread.get(wf_path))
         next_id = max(next_id, max((int(f["id"][1:]) for f in new), default=next_id))
         findings.extend(new)
 

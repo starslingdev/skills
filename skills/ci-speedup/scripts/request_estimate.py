@@ -163,7 +163,7 @@ def _log_reads(f: Facts, every: bool) -> int:
     total = (
         cr._OPT79_REPO_LOG_BUDGET                        # OPT79 cache probes (repo budget)
         + w * cr._OPT80_LOG_PROBE_MAX                    # OPT80 checkout tail runs
-        + f.workflows                                    # OPT24 shard-floor representatives
+        + cr._OPT79_REPO_LOG_BUDGET + cr._DRILL_DISTINCT_MATRICES  # OPT24 compile probes
         + w * _OPT112_LOGS_PER_KEY                       # OPT112 Go cache trim
         + 2 * cr._CACHE_PUSH_PROBE_MAX                   # cache distribution / path sample
         + 1                                              # default-branch push representative

@@ -163,7 +163,7 @@
         "npop": 20,
         "dur": "59m 33s"
       },
-      "rendered": "**Rarely the merge gate - the actual slowest check a PR waits on, on only 1/20 sampled PRs.** Present on 5/20 PRs, but a slower concurrent check almost always gates ahead of it, so its 59m 33s is throughput/cost, not merge-wait. Speeding it helps only the PRs where it IS the pole - it won't move typical merge-wait."
+      "rendered": "**Rarely the merge gate - the last check to finish on only 1/20 sampled PRs.** Present on 5/20 PRs, but another check usually finishes later. If that one waits for this check through `needs:`, its 59m 33s is still part of the wait and speeding it up helps. If they run side by side, speeding it up helps only the PRs where it finishes last."
     },
     {
       "kind": "pole_gate_prompt",
@@ -174,7 +174,7 @@
         "npop": 20,
         "demoted": true
       },
-      "rendered": "Rarely the merge pole - the actual slowest check a PR waits on, on only 1/20 sampled PRs (present on 5/20): P50 59m 33s. A slower concurrent check usually gates ahead, so speeding it helps only the PRs where it IS the pole, not typical merge-wait."
+      "rendered": "Rarely the merge pole - the last check to finish, on only 1/20 sampled PRs (present on 5/20): P50 59m 33s. Another check usually finishes later. If that one waits for this check through `needs:`, speeding this check up still shortens the wait; if they run side by side, it helps only the PRs where this one finishes last."
     },
     {
       "kind": "pole_role_line",
@@ -185,7 +185,7 @@
         "npop": 20,
         "dur": "46m 01s"
       },
-      "rendered": "**Rarely the merge gate - the actual slowest check a PR waits on, on only 0/20 sampled PRs.** Present on 5/20 PRs, but a slower concurrent check almost always gates ahead of it, so its 46m 01s is throughput/cost, not merge-wait. Speeding it helps only the PRs where it IS the pole - it won't move typical merge-wait."
+      "rendered": "**Rarely the merge gate - the last check to finish on only 0/20 sampled PRs.** Present on 5/20 PRs, but another check usually finishes later. If that one waits for this check through `needs:`, its 46m 01s is still part of the wait and speeding it up helps. If they run side by side, speeding it up helps only the PRs where it finishes last."
     },
     {
       "kind": "pole_gate_prompt",
@@ -196,7 +196,7 @@
         "npop": 20,
         "demoted": true
       },
-      "rendered": "Rarely the merge pole - the actual slowest check a PR waits on, on only 0/20 sampled PRs (present on 5/20): P50 46m 01s. A slower concurrent check usually gates ahead, so speeding it helps only the PRs where it IS the pole, not typical merge-wait."
+      "rendered": "Rarely the merge pole - the last check to finish, on only 0/20 sampled PRs (present on 5/20): P50 46m 01s. Another check usually finishes later. If that one waits for this check through `needs:`, speeding this check up still shortens the wait; if they run side by side, it helps only the PRs where this one finishes last."
     }
   ],
   "families_migrated": [

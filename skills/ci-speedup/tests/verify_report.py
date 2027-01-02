@@ -1469,6 +1469,11 @@ def _compile_probe_count_violation(report: str, findings_path: Path | None
         if not pair or (int(pair.group(1)), int(pair.group(2))) != (returned, planned):
             return (f"Data sources test-compile probe cell {cell!r} does not state "
                     f"that {returned} of {planned} planned log(s) returned content"), ""
+    beyond = probe.get("beyond_budget", 0)
+    stated = re.search(r"(\d+) more left unread", cell)
+    if (int(stated.group(1)) if stated else 0) != beyond:
+        return (f"Data sources test-compile probe cell {cell!r} disagrees with the "
+                f"{beyond} log(s) the budget left unread"), ""
     return None, f"; test-compile probe count honest ({returned}/{planned} returned)"
 
 
@@ -4976,8 +4981,8 @@ def _rare_demoted_check_names(data: dict) -> set[str]:
     (3.10, windows-latest)`, present 11/11, `pole_n` 0). The latter's job/matrix IS on the
     critical path every PR (a sibling leg gates, and an OPT73/OPT24 across the matrix legitimately
     cuts wall-clock), so its "sits ON the critical path" framing is TRUE, not a contradiction —
-    `_ms_freq_demoted` gives it a DIFFERENT footnote ("throughput/cost, a heavier check gates
-    ahead"), never the "a typical PR doesn't wait on it" wording this class is about. A required
+    `_ms_freq_demoted` gives it a DIFFERENT footnote ("rarely the last to finish"),
+    never the "a typical PR doesn't wait on it" wording this class is about. A required
     check is never demoted. Empty when there is no `checks[]` list to judge."""
     cp = _as_dict(data.get("pr_critical_path"))
     checks = [c for c in _as_list(cp.get("checks")) if isinstance(c, dict)]
@@ -6683,11 +6688,13 @@ def check_saving_within_measured_compute(report: str, findings_path: Path | None
 # runs standalone against any committed report), so it carries its own copy. The coupling test
 # `test_framing_vocabulary_stays_coupled_to_claims` pins this tuple equal to `claims.FRAMING_VOCABULARY`
 # so the two can't drift. Matched CASE-INSENSITIVELY (the agent-prompt gate line capitalizes
-# "Slowest ..."). The three phrases are mutually non-substring, so an occurrence counts once.
+# "Slowest ..."). The phrases are mutually non-substring, so an occurrence counts once.
 _FRAMING_VOCABULARY = (
     "slowest check a typical PR waits on",
     "slowest check a PR waits on",
-    "slowest a PR waits on",
+    "the last check to finish",
+    "sampled PRs but rarely the last to finish",
+    "it's rarely the last to finish",
     "wall-clock-neutral runner spend",
     "wall-clock-neutral runner capacity",
     "machine-derived proof",
@@ -15075,7 +15082,7 @@ def check_pole_groups_and_bottom_agree(report: str, findings_path: Path | None) 
             failures.append(f"`{label}` has an unreadable duration {duration_text!r}")
         if group == "rare-last" and not (
                 "ran on few PRs" in tail
-                or "a slower check usually ran alongside" in tail
+                or "another check usually finished later" in tail
                 or "feeds the terminal `needs:` gate" in tail
                 or "runs in the measured `needs:` chain" in tail):
             failures.append(f"`{label}` has no reason in the rare-last group")

@@ -21,9 +21,9 @@ Runner-minute budget: +0 of +26.137 runner-min/mo used (5% of 522.741 measured r
 >
 > **34s until all checks finish** - `Windows` is the slowest check a typical PR waits on. 
 >
-> **`.github/workflows/tests.yaml` changed ~269 days ago - narrowed to the current configuration.** This audit measures only the 9 runs since that change; the 11 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
+> **`.github/workflows/tests.yaml` changed ~271 days ago - narrowed to the current configuration.** This audit measures only the 9 runs since that change; the 11 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
 >
-> **`.github/workflows/zizmor.yaml` changed ~270 days ago - narrowed to the current configuration.** This audit measures only the 6 runs since that change; the 4 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
+> **`.github/workflows/zizmor.yaml` changed ~273 days ago - narrowed to the current configuration.** This audit measures only the 6 runs since that change; the 4 earlier runs measured the retired configuration and were excluded so no drill-down blends the two.
 >
 > **What gates next:** After this fix, CI is gated by `tests.yaml / PyPy` at ~26 s.
 > This projection assumes the full headline saving is realized; a smaller fix may leave the current gate in place.
@@ -48,8 +48,8 @@ Runner-minute budget: +0 of +26.137 runner-min/mo used (5% of 522.741 measured r
 
 **Long but rarely the last to finish** - finished last on fewer than 2 sampled PRs; longest first, with why:
 
-3. 🟡 [PyPy](#pole-3) - P50 26s · finishes last on 0/20 PRs · a slower check usually ran alongside · rarely the merge pole
-4. 🟡 [3.14t](#pole-4) - P50 25s · finishes last on 0/20 PRs · a slower check usually ran alongside · rarely the merge pole
+3. 🟡 [PyPy](#pole-3) - P50 26s · finishes last on 0/20 PRs · another check usually finished later · rarely the merge pole
+4. 🟡 [3.14t](#pole-4) - P50 25s · finishes last on 0/20 PRs · another check usually finished later · rarely the merge pole
 5. 🟡 [3.9](#pole-5) - P50 24s · finishes last on 0/20 PRs · ran on few PRs · rarely the merge pole
 
 **💸 Runner-minute reductions** - ~3 min/mo of measured, merge-safe runner-minute savings, backed by a 12-row cost spine (+7 more runner-minute rows hidden): [section](#runner-minute-reductions).
@@ -262,7 +262,7 @@ DELIVER & VERIFY
 
 **Frequency group:** Long but rarely the last to finish.
 
-**Rarely the merge gate - the actual slowest check a PR waits on, on only 0/20 sampled PRs.** Present on 18/20 PRs, but a slower concurrent check almost always gates ahead of it, so its 26s is throughput/cost, not merge-wait. Speeding it helps only the PRs where it IS the pole - it won't move typical merge-wait.
+**Rarely the merge gate - the last check to finish on only 0/20 sampled PRs.** Present on 18/20 PRs, but another check usually finishes later. If that one waits for this check through `needs:`, its 26s is still part of the wait and speeding it up helps. If they run side by side, speeding it up helps only the PRs where it finishes last.
 
 ```text
 Where the job's ~26s goes - every step, slowest first - each step's P50 is measured on its own, so they sum to ~35s vs the job's own 26s P50; read the bars as proportions, not an exact sum:
@@ -297,7 +297,7 @@ REPO: pallets/flask (audited at commit 36e4a82)
 
 THE GATE
 - Workflow `tests.yaml`, job `PyPy`.
-- Rarely the merge pole - the actual slowest check a PR waits on, on only 0/20 sampled PRs (present on 18/20): P50 26s. A slower concurrent check usually gates ahead, so speeding it helps only the PRs where it IS the pole, not typical merge-wait.
+- Rarely the merge pole - the last check to finish, on only 0/20 sampled PRs (present on 18/20): P50 26s. Another check usually finishes later. If that one waits for this check through `needs:`, speeding this check up still shortens the wait; if they run side by side, it helps only the PRs where this one finishes last.
 
 Runner-minute effect: If the structural fix moves work to added jobs or machines, duplicated checkout and setup raise runner minutes; moving the same work without duplication is roughly level, and removing measured work lowers them.
 
@@ -345,7 +345,7 @@ DELIVER & VERIFY
 
 **Frequency group:** Long but rarely the last to finish.
 
-**Rarely the merge gate - the actual slowest check a PR waits on, on only 0/20 sampled PRs.** Present on 18/20 PRs, but a slower concurrent check almost always gates ahead of it, so its 25s is throughput/cost, not merge-wait. Speeding it helps only the PRs where it IS the pole - it won't move typical merge-wait.
+**Rarely the merge gate - the last check to finish on only 0/20 sampled PRs.** Present on 18/20 PRs, but another check usually finishes later. If that one waits for this check through `needs:`, its 25s is still part of the wait and speeding it up helps. If they run side by side, speeding it up helps only the PRs where it finishes last.
 
 ```text
 Where the job's ~25s goes - every step, slowest first; they run in sequence and roughly add up to the job:
@@ -381,7 +381,7 @@ REPO: pallets/flask (audited at commit 36e4a82)
 
 THE GATE
 - Workflow `tests.yaml`, job `3.14t`.
-- Rarely the merge pole - the actual slowest check a PR waits on, on only 0/20 sampled PRs (present on 18/20): P50 25s. A slower concurrent check usually gates ahead, so speeding it helps only the PRs where it IS the pole, not typical merge-wait.
+- Rarely the merge pole - the last check to finish, on only 0/20 sampled PRs (present on 18/20): P50 25s. Another check usually finishes later. If that one waits for this check through `needs:`, speeding this check up still shortens the wait; if they run side by side, it helps only the PRs where this one finishes last.
 
 Runner-minute effect: If the structural fix moves work to added jobs or machines, duplicated checkout and setup raise runner minutes; moving the same work without duplication is roughly level, and removing measured work lowers them.
 
@@ -429,7 +429,7 @@ DELIVER & VERIFY
 
 **Frequency group:** Long but rarely the last to finish.
 
-**Rarely the merge gate - the actual slowest check a PR waits on, on only 0/20 sampled PRs.** Present on 4/20 PRs, but a slower concurrent check almost always gates ahead of it, so its 24s is throughput/cost, not merge-wait. Speeding it helps only the PRs where it IS the pole - it won't move typical merge-wait.
+**Rarely the merge gate - the last check to finish on only 0/20 sampled PRs.** Present on 4/20 PRs, but another check usually finishes later. If that one waits for this check through `needs:`, its 24s is still part of the wait and speeding it up helps. If they run side by side, speeding it up helps only the PRs where it finishes last.
 
 ```text
 Where the job's ~24s goes - every step, slowest first; they run in sequence and roughly add up to the job:
@@ -463,7 +463,7 @@ REPO: pallets/flask (audited at commit 36e4a82)
 
 THE GATE
 - Workflow `tests.yaml`, job `3.9`.
-- Rarely the merge pole - the actual slowest check a PR waits on, on only 0/20 sampled PRs (present on 4/20): P50 24s. A slower concurrent check usually gates ahead, so speeding it helps only the PRs where it IS the pole, not typical merge-wait.
+- Rarely the merge pole - the last check to finish, on only 0/20 sampled PRs (present on 4/20): P50 24s. Another check usually finishes later. If that one waits for this check through `needs:`, speeding this check up still shortens the wait; if they run side by side, it helps only the PRs where this one finishes last.
 
 Runner-minute effect: If the structural fix moves work to added jobs or machines, duplicated checkout and setup raise runner minutes; moving the same work without duplication is roughly level, and removing measured work lowers them.
 
@@ -759,7 +759,7 @@ failure mode and how you have guarded it before shipping.
 
 | Source | Coverage | Used for |
 | --- | --- | --- |
-| ci-speedup static scan (skill commit `2f048be`, scripts tree `c5f5102c`) | All `.github/workflows/*.yml` under the analyzed tree (36e4a82) | Static pattern detection (full OPT catalog) |
+| ci-speedup static scan (skill commit `2f048be`, scripts tree `97aa5f10`) | All `.github/workflows/*.yml` under the analyzed tree (36e4a82) | Static pattern detection (full OPT catalog) |
 | gh runs/jobs API (timestamps) | 47 runs / 152 jobs sampled | Critical-path + per-step P50 |
 | job logs | 1 job log(s) sampled | Step internals + cross-run magnitude (deeper levels) |
 | workflow YAML | 5 from the analyzed checkout | `on:` triggers, matrix/shard axes, job timeouts (detector inputs) |
