@@ -21,6 +21,7 @@ _SHELL_LOOP = re.compile(
     r"(?:;[ \t]*do[ \t]*\n|\n[ \t]*do[ \t]*\n)(.*?)^[ \t]*done\b"
 )  # report-defaults: internal
 _SHELL_CALL = re.compile(r"^[ \t]*(?:[A-Za-z_]\w*=\$\()?((?:gh|curl)\s+[^\n]+)")  # report-defaults: internal
+_API = "https://api.github.com/"  # report-defaults: internal
 _API_ROUTE = r"/(?:actions/runs(?:[/\s?\"']|$)|check-runs(?:[\s?\"']|$))"  # report-defaults: internal
 _COMPLETION_TEST = re.compile(
     r"(?m)^\s*(?:if\s+)?(?:\[|test\s|case\s).*(?:completed|status|conclusion)"
@@ -47,9 +48,9 @@ def _shell_status_call(line: str) -> bool:
     # Data flags can turn an implicit GET into a POST.
     if re.search(r"(?:^|\s)(?:-f|-F|-d|--(?:raw-field|field|data[\w-]*|input))(?:[=\s]|$)", command):
         return False
-    routes = rf"(?:^|[\s\"'])(?:/?repos|https://api\.github\.com/repos)/[^\s\"']+{_API_ROUTE}"
+    routes = rf"(?:^|[\s\"'])(?:/|{re.escape(_API)})?repos/[^\s\"']+{_API_ROUTE}"
     return bool(re.match(r"(?:gh\s+api|curl)\b", command) and re.search(routes, command)
-                and (not command.startswith("curl") or "https://api.github.com/" in command))
+                and (not command.startswith("curl") or _API in command))
 
 
 _SHELL_BUILTIN = re.compile(

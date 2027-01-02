@@ -4,7 +4,7 @@ impact: HIGH
 class: data-driven
 detector: runtime-ts-loader-profile
 risk: MEDIUM
-affected_files: 'scripts/**/*.ts,test/**/*.ts,tests/**/*.ts,.github/workflows/*.yml,.github/workflows/*.yaml,package.json'
+affected_files: 'scripts/**/*.ts, test/**/*.ts, tests/**/*.ts, .github/workflows/*.yml, .github/workflows/*.yaml, package.json'
 fix_strategy: runtime-typescript-transpilation-on-the-long-pole
 title_template: 'Runtime TypeScript Transpilation on the Long Pole'
 category: 11
@@ -23,7 +23,7 @@ any fallback to runtime transpilation fail loudly.
 1. The step is on a measured long pole: its measured p50 is at least 20 seconds
    and at least 15% of the pole job's p50 (the OPT83 step floors).
 2. The step's workflow `run:` command, resolved through `package.json` scripts
-   the same way OPT84 reads them (`pnpm test` -> `tsx --test src/app.test.ts`),
+   the same way OPT84 reads them (`pnpm test` -> `tsx --test src/*.test.ts`),
    starts a runtime TypeScript loader: the `tsx`, `ts-node` or `ts-node-esm`
    binary (directly or through `npx`, `pnpm exec`, `yarn`, `bunx`); `node` with
    `--loader`, `--experimental-loader`, `--import`, `-r` or `--require` naming
