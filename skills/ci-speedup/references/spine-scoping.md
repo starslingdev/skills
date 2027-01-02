@@ -81,8 +81,8 @@ second case is the bug this replaced a "present on a majority" rule to fix: on a
 path-partitioned monorepo every heavy suite runs on a minority of PRs, so a majority
 cutoff buried them all and crowned an always-present check that was the actual
 bottleneck on 0 of 100 sampled PRs. Demoted poles are still surfaced, labelled by why they
-were demoted: *rarely the merge gate — the actual slowest check a PR waits on, on
-only N/npop sampled PRs* (pre-`pole_n` findings fall back to the legacy presence
+were demoted: *rarely the merge gate — the last check to finish on only N/npop
+sampled PRs* (pre-`pole_n` findings fall back to the legacy presence
 wording, *opt-in / rare — ran on only N/M sampled PRs*). A required check is exempt.
 The signal is per-PR (`pole_n` per check); ranking happens in `collect_runs`, so the
 headline, drilled poles, structural findings, and the data-pass summary all agree,

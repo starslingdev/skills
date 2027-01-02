@@ -765,3 +765,73 @@ def test_go_per_run_cost_verifies_when_monthly_volume_is_unmeasured(
     go = _finding(doc, "go tests")
     assert go["go_shard_extra_runner_s"] == 900.0
     assert go["runner_minute_effect"]["direction"] == "unsized"
+
+
+def test_the_log_budget_goes_to_the_largest_savings_and_names_the_rest():
+    plan = [(float(i), "a.yml" if i % 2 else "b.yml", f"t{i}", {"id": i}) for i in range(6)]
+    kept, unread = cr._opt24_trim_probe_plan(plan, 4)
+    assert [job["id"] for job in kept] == [5, 4, 3, 2]
+    assert unread == {"a.yml": {"t1"}, "b.yml": {"t0"}}
+    assert cr._opt24_trim_probe_plan(plan, 6)[1] == {}
+    # A critical-path check is read on top of the budget, however small its saving.
+    kept, unread = cr._opt24_trim_probe_plan(plan, 1, {("b.yml", "t0")})
+    assert [job["id"] for job in kept] == [0, 5]
+    assert "t0" not in unread["b.yml"]
+
+
+def test_a_job_whose_log_the_budget_left_unread_is_listed_without_a_saving():
+    runs = [[{"id": i, "name": "unit tests", "conclusion": "success",
+              "started_at": "2026-01-01T00:00:00Z", "completed_at": "2026-01-01T00:10:00Z",
+              "html_url": f"https://example.invalid/{i}"}] for i in range(4)]
+    credited, = cr._detect_opt24_long_test_no_sharding("ci.yml", runs, 0, logs_by_job_id={})
+    assert credited["wall_clock_p50_s"] == 300.0
+    unread, = cr._detect_opt24_long_test_no_sharding(
+        "ci.yml", runs, 0, logs_by_job_id={}, unprobed_bases={"unit tests"})
+    assert unread["wall_clock_p50_s"] == 0.0
+    assert "log was not read" in unread["evidence"]
+    assert "log was not read" in unread["wall_clock_unsized_reason"]
+    assert "critical path by ~0s" not in unread["measured_evidence"]["note"]
+
+
+def test_collect_with_a_spent_log_budget_reports_what_it_left_unread(
+        monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(cr, "GhClient", _Client)
+    monkeypatch.setattr(cr, "_OPT79_REPO_LOG_BUDGET", 1)
+    doc = cr.collect({
+        "repo": "o/r",
+        "skill_commit_sha": "installed:unversioned",
+        "workflow_job_graph": {
+            _WORKFLOW: {
+                "cargo-tests": {"name": "cargo tests", "needs": []},
+                "go-tests": {"name": "go tests", "needs": ["cargo-tests"]},
+                "jest-tests": {"name": "jest tests", "needs": ["go-tests"]},
+            },
+        },
+        "findings": [],
+    }, "o/r", max_runs=2, shallow_runs=2)
+    stamp = doc["data_sources"]["shard_compile_probe_logs"]
+    # The critical-path check is read on top of the one log the budget allows, and
+    # the Go job is not reported, because only its log could have shown one package
+    # dominates.
+    assert stamp == {"planned": 2, "returned": 2, "beyond_budget": 1}
+    assert [p["job"] for p in doc["pr_critical_path"]["poles"]] == ["cargo tests"]
+    assert "49m 50s" in _finding(doc, "cargo tests")["measured_evidence"]["note"]
+    assert not [f for f in doc["findings"] if f["pattern"] == "OPT24"
+                and "go tests" in f["affected_jobs"]]
+    report = bp.render(doc, captured_at="2026-11-07T00:00:00Z", bmf=True)
+    findings_path = tmp_path / "findings.json"
+    report_path = tmp_path / "report.md"
+    findings_path.write_text(json.dumps(doc), encoding="utf-8")
+    report_path.write_text(report, encoding="utf-8")
+    assert bp._LAST_CLAIMS is not None
+    report_path.with_name(report_path.name + ".claims.json").write_text(
+        json.dumps(bp._LAST_CLAIMS.to_json()), encoding="utf-8")
+    failures = [check for check in vr.run_checks(
+        report, report_path, findings_path, skill_repo=None)
+        if not check.skipped and not check.ok]
+    assert failures == [], [(check.name, check.detail) for check in failures]
+    assert "1 more left unread by the log budget" in report
+    # The row is checked against the findings in both directions.
+    for wrong in ("11 more left unread", "0 more left unread"):
+        assert vr._compile_probe_count_violation(
+            report.replace("1 more left unread", wrong), findings_path)[0]

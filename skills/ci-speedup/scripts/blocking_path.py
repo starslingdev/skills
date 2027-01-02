@@ -6394,7 +6394,7 @@ def _pole_gate_prompt_claim(check: str, wf: str, dur: str, gate_count: int, npop
     pole the header framed as a gate (the blocker / a chain member / a typical pole — `_demoted_gate_
     framing` absent or False) keeps the typical-gate line ("… P50 {dur}; its workflow gates N/npop").
     A pole the header DEMOTED (`_demoted_gate_framing` True — the caddy goreleaser-check class: pole_n
-    0, present on a majority, a slower concurrent check gates ahead every PR, so the header reads
+    0, present on a majority, another check finishes later on every PR, so the header reads
     "Rarely the merge gate") instead gets the "Rarely the merge pole" line and DROPS the workflow
     gate-count — that count is a SIBLING check's frequency (ci.yml's 20/20 is driven by the required
     `test` matrix), never this pole's, so attributing it next to a pole that's the slowest on 0/npop
@@ -6436,9 +6436,10 @@ def _pole_gate_prompt_claim(check: str, wf: str, dur: str, gate_count: int, npop
         kind="pole_gate_prompt", subject=check,
         fields={"dur": dur, "gate_count": gate_count, "npop": npop, "demoted": True},
         rendered=_strip_emdashes(
-            f"Rarely the merge pole - the actual slowest check a PR waits on{_freq}{_prestxt}: "
-            f"P50 {dur}. A slower concurrent check usually gates ahead, so speeding it helps only "
-            "the PRs where it IS the pole, not typical merge-wait."))
+            f"Rarely the merge pole - the last check to finish{_freq}{_prestxt}: P50 {dur}. "
+            "Another check usually finishes later. If that one waits for this check through "
+            "`needs:`, speeding this check up still shortens the wait; if they run side by side, "
+            "it helps only the PRs where this one finishes last."))
     _unconfirmed_claim = claims.Claim(
         kind="pole_gate_prompt", subject=check,
         fields={"dur": dur, "required_reachable": False},
@@ -9451,7 +9452,7 @@ def _toc_block(pole_wfs: list[dict[str, Any]], wf_gate: dict[str, int],
                     "runs in the measured `needs:` chain"
                     if p.get("_chain_member") else
                     "ran on few PRs" if present <= npop * _RARE_PRESENCE_FRAC else
-                    "a slower check usually ran alongside")
+                    "another check usually finished later")
                 frequency += f" · {reason}"
             lead = (f"Slow mode {dur} (P50 {p50_dur})"
                     if abs(head_s - (_num(p.get("p50_s")) or 0.0)) > 0.5
@@ -10437,6 +10438,9 @@ def _data_sources_footer(doc: dict[str, Any], repo: str,
         _returned = _returned if isinstance(_returned, int) else 0
         cov = (f"{_planned} job log(s) read" if _returned == _planned
                else f"{_returned} of {_planned} job log(s) returned content")
+        _beyond = _compile_probe.get("beyond_budget")
+        if isinstance(_beyond, int) and _beyond > 0:
+            cov += f" ({_beyond} more left unread by the log budget)"
         rows.append(("test compile log probe", cov,
                      "Separating repeated pre-test compilation from shardable test work"))
     # WHICH workflow YAML fed the detectors. `collect_runs` stamps this, and until now
@@ -18126,9 +18130,9 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                     rendered=_strip_emdashes(
                         f"(`{_clean_label(ms_name)}` is slower (~{ms_slow}) and runs on "
                         f"{present.get(ms_name, 0)}/{npop} sampled PRs, but it's rarely the "
-                        "actual slowest check a PR waits on — a heavier concurrent check gates "
-                        "ahead of it — so its time is throughput/cost, not merge-wait; unless "
-                        f"it's a *required* status check it isn't the gate here.{_seebelow}) ")))
+                        "last to finish: another check usually finishes later. If that one waits "
+                        "for it through `needs:`, its time is still part of the wait."
+                        f"{_seebelow}) ")))
             elif _req_scoped:
                 lead += (f"(`{_clean_label(ms_name)}` is slower (~{ms_slow}) and is a "
                          f"*required* gate, but it ran on only {present.get(ms_name, 0)}/{npop} "
@@ -18818,7 +18822,7 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
         if _file_ms_freq:
             # Claims layer (minority_slow_note): the PLURAL frequency-demoted twin of the
             # singular `_ms_freq_demoted` minority_slow_note fragment above. It omits the word
-            # "check", so its family phrase is "slowest a PR waits on" (its own
+            # "check", so its family phrase is "... but rarely the last to finish" (its own
             # FRAMING_VOCABULARY template). `subject` is the joined minority check names. The
             # STATIC text has no em dash, but `_fmt_ms` interpolates check NAMES that can carry
             # dash glyphs — so strip at construction for manifest<->report parity (the report
@@ -18829,9 +18833,9 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                 subject=", ".join(str(c.get("name", "")) for c in _file_ms_freq),
                 fields={"n": len(_file_ms_freq)},
                 rendered=_strip_emdashes(
-                    "workflow check(s) present on most sampled PRs but rarely the actual "
-                    "slowest a PR waits on (a heavier concurrent check gates ahead of "
-                    f"them): {_fmt_ms(_file_ms_freq)}"))))
+                    "workflow check(s) present on most sampled PRs but rarely the last to "
+                    "finish (their time still counts where a later check waits for them "
+                    f"through `needs:`): {_fmt_ms(_file_ms_freq)}"))))
         if _file_ms_pres:
             if _req_scoped:
                 notes.append("*required* check(s) that ran on a minority of sampled PRs "
@@ -18854,12 +18858,16 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
             if _ext_ms:
                 _tail += (" The external / AI review check(s) have no workflow file to fix — "
                           "make them non-blocking rather than the long pole.")
-        else:
-            _tail = ("Unless one is a *required* status check it does not gate the merge — treat "
-                     "it as throughput/cost (an opt-in job) or make an external check "
+        elif _file_ms_pres or _ext_ms:
+            # The first group is not opt-in work, so the advice must not cover it.
+            _which = ("one of the opt-in or external checks" if _file_ms_freq else "one")
+            _tail = (f"Unless {_which} is a *required* status check it does not gate the merge — "
+                     "treat it as throughput/cost (an opt-in job) or make an external check "
                      "non-blocking, rather than the long pole.")
+        else:
+            _tail = ""
         out += [f"> Also slower on **some** of the sampled PRs (not the typical path, not "
-                f"in the Contents critical path): {'; '.join(notes)}. {_tail}", ""]
+                f"in the Contents critical path): {'; '.join(notes)}. {_tail}".rstrip(), ""]
 
     # Scan ALL typical checks (not just the poles listed in Contents): the whole point is
     # a check whose SLOW mode would rank it as a top gate but whose median ranks it low and
@@ -19108,8 +19116,8 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                 # the frequency reason. A check present on every PR but never the slowest (`pole_n`
                 # low) is the exact expo/expo `check-packages` case; narrating "opt-in / rare — ran
                 # on 20/20" here would contradict its own presence count. Speeding it helps only the
-                # PRs where it IS the pole; it doesn't move typical merge-wait (a concurrent check
-                # gates ahead of it).
+                # PRs where it IS the pole; it doesn't move typical merge-wait when the later
+                # check ran beside it. When the later check `needs:` it, it does, so say both.
                 _pn = int(_pole_n.get(str(p.get("check", ""))) or 0)
                 # Claims layer (pole_role_line): the rare/minority role. `subject` is this
                 # pole's OWN check name — deliberately NOT the stamped gate (this pole is
@@ -19121,11 +19129,11 @@ def _render_core(doc: dict[str, Any], logs: dict[str, str] | None = None,
                     kind="pole_role_line", subject=check,
                     fields={"pole_n": _pn, "present": _pc, "npop": npop, "dur": dur},
                     rendered=_strip_emdashes(
-                        f"**Rarely the merge gate — the actual slowest check a PR waits on, on "
-                        f"only {_pn}/{npop} sampled PRs.** Present on {_pc}/{npop} PRs, but a "
-                        f"slower concurrent check almost always gates ahead of it, so its {dur} is "
-                        "throughput/cost, not merge-wait. Speeding it helps only the PRs where it "
-                        "IS the pole — it won't move typical merge-wait.")))
+                        f"**Rarely the merge gate — the last check to finish on only {_pn}/{npop} "
+                        f"sampled PRs.** Present on {_pc}/{npop} PRs, but another check usually "
+                        f"finishes later. If that one waits for this check through `needs:`, its "
+                        f"{dur} is still part of the wait and speeding it up helps. If they run "
+                        "side by side, speeding it up helps only the PRs where it finishes last.")))
             else:
                 role = (f"**Opt-in / rare — ran on only {_pc}/{npop} sampled PRs.** Not a check "
                         f"a typical PR waits on, so its {dur} is throughput/cost, not merge-wait. "

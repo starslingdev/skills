@@ -47,8 +47,8 @@ from typing import Any
 #                       waits on: ..."). May legitimately render in more than one
 #                       prompt block, so its manifest<->prose bind is "appears >=1
 #                       time", never exactly-once.
-#   minority_slow_note — the minority-slow prose fragment ("... rarely the actual
-#                       slowest check a PR waits on ...") and its plural twin.
+#   minority_slow_note — the minority-slow prose fragment ("... it's rarely the
+#                       last to finish ...") and its plural twin.
 #   tier2_headline     — the Bottom-line subordinate Tier-2 sentence, or its
 #                       modeled-but-unpromoted fallback.
 #   tier2_section_lead — the Tier-2 section lead with total credited runner-minutes.
@@ -71,19 +71,21 @@ KNOWN_KINDS: tuple[str, ...] = (
 #     `blocking_path.py` outside a `Claim(...)` construction.
 # Both consumers embed their own copy of these phrases and match CASE-INSENSITIVELY
 # (the agent-prompt gate line capitalizes "Slowest ..."); coupling tests pin the
-# embedded copies to this tuple so the copies can't drift. The three phrases are
+# embedded copies to this tuple so the copies can't drift. The phrases are
 # mutually non-substring (none contains another), so a report occurrence is counted
 # under exactly one phrase — "... a typical PR waits on" (the typical-gate lead,
-# role label, and prompt line), "... a PR waits on" (the npop=0 role and the
-# minority-slow fragment), and "slowest a PR waits on" (the pluralized minority
-# note, which omits "check"). `verify_report.py` embeds its own copy as
+# role label, and prompt line), "... a PR waits on" (the npop=0 role), "the last
+# check to finish" (the demoted role and its prompt line), and the two "rarely the
+# last to finish" forms (the minority-slow fragment and its plural). `verify_report.py` embeds its own copy as
 # `_FRAMING_VOCABULARY` (it imports no engine module); the coupling test
 # `test_framing_vocabulary_stays_coupled_to_claims` pins the two tuples equal so
 # they can't drift.
 FRAMING_VOCABULARY: tuple[str, ...] = (
     "slowest check a typical PR waits on",
     "slowest check a PR waits on",
-    "slowest a PR waits on",
+    "the last check to finish",
+    "sampled PRs but rarely the last to finish",
+    "it's rarely the last to finish",
     "wall-clock-neutral runner spend",
     "wall-clock-neutral runner capacity",
     "machine-derived proof",

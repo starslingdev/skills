@@ -840,7 +840,8 @@ sample flattened across workflows → one wave per deepen round → the triage-r
 job fetches → the detector loop's run-list family → the rerun-attempt `filter=all`
 listings → the workflow `contents` reads, the cache-evidence logs, the cache push-probe
 logs, the OPT79 net-negative-cache probe logs (up to 24 job logs in one prefetch
-wave, issued without `--with-logs`), and the pole drill logs.
+wave, issued without `--with-logs`), the OPT24 test-compile probe logs (up to 24, plus one
+per critical-path check), and the pole drill logs.
 
 **Peak memory: the JSON waves are flat, the LOG waves are a bounded window.** The JSON
 responses (run lists, job listings) are retained by the consumer for the rest of the pass
@@ -2588,7 +2589,8 @@ before the timestamp.
 gh usage is frugal: one workflow-list, one total-count per workflow, one
 job-list per sampled run (default 8), one log per hottest cache job under
 `--with-logs`, up to 24 job logs for the OPT79 net-negative-cache probe (one
-prefetch wave, no `--with-logs` needed), and - only for a job that has already cleared every cheap OPT80
+prefetch wave, no `--with-logs` needed), up to 24 more (plus one per
+critical-path check) for the OPT24 test-compile probe, and - only for a job that has already cleared every cheap OPT80
 gate - up to four job logs for that job's tail runs (`_OPT80_LOG_PROBE_MAX`),
 newest-first. No per-step API calls (step timings come from the job JSON).
 *How* those calls are issued (one shared pool, bounded prefetch waves, a token-wide
@@ -3177,8 +3179,8 @@ the same `pole_n >= _POLE_RECUR_FLOOR`), **and** the `run.py` data-pass summary 
 `populations` and FAILs a headline that gates < floor PRs while a genuine gate was passed over
 — the class-detector that makes this a class fix (it independently flagged a second victim,
 `Photoroom`, across the dogfood corpus). The renderer applies the matching split and labels the
-demoted pole by why it was demoted — reading `pole_n`, *"Rarely the merge gate — the actual
-slowest check a PR waits on, on only N/npop sampled PRs"* — falling back to the legacy
+demoted pole by why it was demoted — reading `pole_n`, *"Rarely the merge gate — the last
+check to finish on only N/npop sampled PRs"* — falling back to the legacy
 `present_on` presence wording (*"opt-in / rare — ran on only N/M sampled PRs"*) only for
 pre-`pole_n` findings. Live-confirmed on `expo/expo`
 (headline `check-packages` 2.9m/pole-on-0 → the real `ios-test-e2e` 26m + `playwright-windows`
@@ -3973,7 +3975,7 @@ displayed location is the on-path job even for older bundles' order. The presenc
 matrix leg present on EVERY PR but rarely the single slowest (requests `build (3.10,
 windows-latest)`, `pole_n` 0 on 11/11 PRs) is NOT opt-in — its matrix IS on the critical path every
 PR, so an OPT73/OPT24 across it legitimately cuts wall-clock, and `_ms_freq_demoted` gives it a
-different ("throughput/cost, a heavier check gates ahead") footnote.
+different ("rarely the last to finish") footnote.
 `tests/verify_report.py::check_dropped_check_not_framed_on_path` re-derives BOTH the hard-dropped
 set (any framing context) and the opt-in/rare set (`_rare_demoted_check_names`, from
 `checks[].pole_n`/presence) and asserts neither is framed on-path — the rare set scoped to the

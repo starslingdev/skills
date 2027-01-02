@@ -4164,7 +4164,9 @@ def test_gate_frequency_claim_without_populations_fails(tmp_path: Path):
 _FRAMING_LINT_TEMPLATES = (
     "slowest check a typical PR waits on",
     "slowest check a PR waits on",
-    "slowest a PR waits on",
+    "the last check to finish",
+    "sampled PRs but rarely the last to finish",
+    "it's rarely the last to finish",
     "wall-clock-neutral runner spend",
     "wall-clock-neutral runner capacity",
     "machine-derived proof",
@@ -8234,7 +8236,7 @@ def test_coverage_passes_on_fresh_minority_render_with_unicode_dash_name(tmp_pat
     doc, dash_name = _minority_slow_doc_dash()
     report = bp.render(doc)
     # sanity: the render actually exercised the plural minority_slow_note fragment (4963).
-    assert "present on most sampled PRs but rarely the actual slowest" in report
+    assert "present on most sampled PRs but rarely the last to finish" in report
     manifest = bp._LAST_CLAIMS.to_json()
     rp = tmp_path / "report.md"
     rp.write_text(report, encoding="utf-8")

@@ -7866,6 +7866,10 @@ def test_render_frequency_demoted_pole_states_frequency_not_presence():
     # The honest frequency reason is stated, with the pole_n (0/20) and the true presence (20/20).
     assert "Rarely the merge gate" in out
     assert "0/20 sampled PRs" in out and "Present on 20/20 PRs" in out
+    # Finishing last on 0 PRs doesn't say why: the later check may `needs:` this one, and then its
+    # time is part of the wait. The report must not call it cost only.
+    assert "is still part of the wait" in out
+    assert "not merge-wait" not in out and "won't move typical merge-wait" not in out
 
 
 def _minority_slow_doc(bench_present=20, bench_pole_n=1):
@@ -7906,8 +7910,9 @@ def test_render_minority_slow_frequency_demoted_states_frequency_not_presence():
     assert "ran on a minority of sampled PRs" not in out
     assert "ran on only 20/20" not in out
     # lead-in + summary both use the frequency framing.
-    assert "runs on 20/20 sampled PRs, but it's rarely the actual slowest" in out
-    assert "present on most sampled PRs but rarely the actual slowest" in out
+    assert "runs on 20/20 sampled PRs, but it's rarely the last to finish" in out
+    assert "not merge-wait" not in out and "does not gate the merge" not in out
+    assert "present on most sampled PRs but rarely the last to finish" in out
 
 
 def test_render_minority_slow_genuine_minority_keeps_opt_in_wording():
@@ -7989,7 +7994,7 @@ def test_poles_render_in_two_duration_ordered_groups_and_bottom_names_pole_one()
         row = next(line for line in contents.splitlines() if f"[{check}]" in line)
         assert f"P50 {p50}" in row and f"finishes last on {gates} PRs" in row
     d_row = next(line for line in contents.splitlines() if "[D]" in line)
-    assert "a slower check usually ran alongside" in d_row
+    assert "another check usually finished later" in d_row
     assert "**Frequency group:** Checks that hold up most PRs." in _pole_section(report, "A")
     assert "**Frequency group:** Long but rarely the last to finish." in _pole_section(
         report, "D")
@@ -8043,7 +8048,7 @@ def test_needs_chain_member_is_not_said_to_run_alongside_a_slower_check(tmp_path
         '<a id="long-pole-map"', 1)[0]
     b_row = next(line for line in contents.splitlines() if "[B]" in line)
     assert "runs in the measured `needs:` chain" in b_row
-    assert "a slower check usually ran alongside" not in b_row
+    assert "another check usually finished later" not in b_row
     findings = tmp_path / "findings.json"
     findings.write_text(json.dumps(doc), encoding="utf-8")
     check = _load_vr().check_pole_groups_and_bottom_agree(report, findings)
@@ -8116,7 +8121,7 @@ def test_one_of_one_last_finisher_is_not_called_rare():
         "<a id=\"long-pole-map\"", 1)[0]
     a_row = next(line for line in contents.splitlines() if "[A]" in line)
     assert contents.index("Checks that hold up most PRs") < contents.index(a_row)
-    assert "rarely" not in a_row and "slower check usually ran alongside" not in a_row
+    assert "rarely" not in a_row and "another check usually finished later" not in a_row
 
 
 def test_unconfirmed_check_cannot_become_long_pole_one():
@@ -8149,7 +8154,7 @@ def test_verifier_rejects_pole_group_order_bottom_disagreement_and_missing_rare_
     variants = [
         clean.replace(a_row + "\n" + b_row, b_row + "\n" + a_row),
         clean.replace("Long pole 1, `A`", "Long pole 1, `B`"),
-        clean.replace(" · a slower check usually ran alongside", ""),
+        clean.replace(" · another check usually finished later", ""),
         clean.replace("[A](#pole-1)", "[Z](#pole-1)").replace(
             "Long pole 1, `A`", "Long pole 1, `Z`"),
         clean.replace("at least 2 sampled PRs", "at least 3 sampled PRs").replace(
@@ -8191,7 +8196,7 @@ def test_verifier_rejects_a_forged_terminal_needs_reason(tmp_path):
     doc = _pole_order_agreement_doc()
     clean = bp.render(doc)
     tampered = clean.replace(
-        "a slower check usually ran alongside",
+        "another check usually finished later",
         "feeds the terminal `needs:` gate",
         1,
     )
@@ -9137,7 +9142,7 @@ def test_aggregation_upstream_names_its_terminal_gate_reason():
     upstream_row = next(line for line in contents.splitlines()
                         if "[stable - x86_64-linux]" in line)
     assert "feeds the terminal `needs:` gate" in upstream_row
-    assert "a slower check usually ran alongside" not in upstream_row
+    assert "another check usually finished later" not in upstream_row
 
 
 def test_aggregation_frequency_and_reason_follow_the_retained_matrix_representative(tmp_path):
